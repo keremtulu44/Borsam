@@ -99,7 +99,7 @@ export default {
       return json({
         ok: true,
         service: 'borsam-mcp',
-        version: '7.0.0',
+        version: '7.1.0',
         configured: Boolean(env?.MCP_TOKEN || env?.READONLY_TOKEN),
         bist: bistStatus(),
         phone: ps,

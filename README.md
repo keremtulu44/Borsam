@@ -1,6 +1,16 @@
-# Borsam v7 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
+# Borsam v7.1 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
 
 Bu klasör, **Borsam v7** için **7/24 çalışan ücretsiz bulut MCP sunucusu + telefon WebSocket köprüsüdür**.
+
+## v7.1 Doğrulanmış İyileştirmeler
+- **Tek veri serisi:** `get_full_analysis`, `get_scorecard`, `get_support_resistance` ve `scan_bist` artık aynı 220 mumluk temizlenmiş seri ve `full-v1` skor profilini kullanır (aynı hisse için farklı skor/EMA/temas sayısı kalktı).
+- **Skor kalibrasyonu:** Hacim teyidi yokken tavan skor 85 ile sınırlanır; `confidence`, `volumeConfirmed`, `capped` eklenir.
+- **Çizim doğrulaması:** `draw_layer` / `draw_custom_sketch` yanıtında `drawn` + `rendered` nesne sayısı döner; 0 ise `isError: true`, `render_failed`. APK tarafında `pxToPoint(..., 'price')` düzeltmesiyle `yapi` (YT/YD/AT/AD) etiketleri görünür olur.
+- **Kare metası:** `capture_chart_image` artık `capturedAt`, `deviceClock`, `timezone`, `frameHash`, `stale` döndürür.
+- **Kullanım kolaylığı:** `draw_layer({"layer":"clean"})` ön ayarı, `clipToViewport` (varsayılan true), zayıf trend kesikli çizim, `draw_custom_sketch` için bar indeksi/kimliksiz nokta normalizasyonu.
+- **İstemci uyumu:** Cloudflare 1010 için `/llms.txt` ve `/guide` içinde açık `User-Agent` notu (ör. `curl/8.5.0`); tüm araçlarda `ok` + `meta` alanları.
+
+> **Not:** `borsam-v7.apk` değiştirilmedi; telefon tarafı düzeltmeleri yeni APK derlenip yüklendiğinde etkinleşir. Temiz kaynak paketi Google Drive'da (`borsam-v7-kaynak.zip`) güncellendi.
 
 ## Özellikler
 - **7/24 Bulut Araçları:** `search_assets`, `get_market_status`, `get_quote`, `get_candles`, `get_full_analysis`, `get_scorecard`, `get_support_resistance`, `get_structure`, `get_fvg`, `get_order_blocks`, `get_patterns`, `get_fibonacci`, `get_trendlines`, `scan_bist` (`BIST 30` / `BIST 50`).

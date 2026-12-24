@@ -16,6 +16,13 @@ export function buildLlmsTxt(origin) {
 1. **Bulut araçları (7/24 — telefon kapalı olsa da çalışır):** search_assets, get_market_status, get_quote, get_candles, get_full_analysis, get_scorecard, get_support_resistance, get_structure, get_fvg, get_order_blocks, get_patterns, get_fibonacci, get_trendlines, scan_bist.
 2. **Telefon araçları (Borsam APK bağlı ve açık / split screen iken):** get_phone_status, open_asset, draw_layer, draw_custom_sketch, clear_drawings, capture_chart_image, get_watchlist, toggle_watchlist, manage_alerts.
 3. Yatırım tavsiyesi değildir; veriler Yahoo Finance kaynaklı gecikmeli verilerdir.
+
+## İstemci Uyumluluğu (Önemli)
+- **User-Agent zorunlu:** Cloudflare Browser Integrity Check, Python \`urllib\` gibi varsayılan UA gönderen istemcileri \`HTTP 403 / error_code 1010 (browser_signature_banned)\` ile engelleyebilir. \`User-Agent: curl/8.5.0\` veya uygulama adınızı içeren açık bir UA ekleyin. Bu engel Worker'a ulaşmadan Cloudflare kenarında oluşur; bu yüzden JSON-RPC \`error\` zarfına dönüştürülemez. Kalıcı çözüm: Cloudflare dashboard → Security → WAF / Browser Integrity Check kuralında \`/mcp\` ve \`/api/*\` için istisna tanımlayın.
+- Her istekte \`Authorization: Bearer <TOKEN>\` ve \`Accept: application/json, text/event-stream\` gönderin; \`initialize\` sonrası \`notifications/initialized\` (id'siz) göndermek önerilir.
+- **Tutarlı veri:** \`get_full_analysis\`, \`get_scorecard\`, \`get_support_resistance\` ve \`scan_bist\` aynı 220 mumluk temizlenmiş seriyi ve aynı \`full-v1\` skor profilini kullanır. Tüm yanıtlarda \`ok\`, \`meta\` (\`asOf\`, \`fetchedAt\`, \`delayed\`, \`timezone\`, \`scoringProfile\`, \`seriesLimit\`, \`cleanTailApplied\`) bulunur.
+- **Render teyidi:** \`draw_layer\` / \`draw_custom_sketch\` yanıtında \`drawn\` ve \`rendered\` nesne sayısı döner; 0 ise \`isError: true\` + \`render_failed\`. Piksel doğrulaması için \`capture_chart_image\` (meta: \`capturedAt\`, \`frameHash\`, \`deviceClock\`, \`timezone\`, \`stale\`) kullanılır.
+- **Temiz ön ayar:** \`draw_layer({"layer":"clean"})\` → \`destek + bosluk + orderblock + fibonacci\` katmanlarını tek seferde çizer; \`clipToViewport: true\` (varsayılan) eksen patlamasını önler.
 `;
 }
 
@@ -47,8 +54,18 @@ curl -X POST ${base}/mcp \\
 - GET ${base}/api/scan/bist30?preset=oversold&minScore=50&limit=10
 - POST ${base}/api/phone/command  body: {"method":"draw_layer","params":{"layer":"destek","symbol":"THYAO"}}
 
+## MCP İstek Örneği (açık User-Agent ile)
+\`\`\`bash
+curl -X POST ${base}/mcp \\
+  -H "User-Agent: curl/8.5.0" \\
+  -H "Authorization: Bearer <TOKEN>" \\
+  -H "Accept: application/json, text/event-stream" \\
+  -H "Content-Type: application/json" \\
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"draw_layer","arguments":{"layer":"clean","symbol":"THYAO"}}}'
+\`\`\`
+
 ## Önerilen Ajan İş Akışları
-1. **Tam Hisse Analizi:** \`get_full_analysis\` -> \`get_phone_status\` -> (ön plandaysa) \`open_asset\` -> \`draw_layer\` ("destek", "yapi", "bosluk") -> \`capture_chart_image\` -> Türkçe yorum.
+1. **Tam Hisse Analizi:** \`get_full_analysis\` -> \`get_phone_status\` -> (ön plandaysa) \`open_asset\` -> \`draw_layer\` ("clean" veya "destek", "yapi", "bosluk") -> \`capture_chart_image\` -> Türkçe yorum.
 2. **BIST Fırsat Taraması:** \`scan_bist(universe="bist50", preset="all")\` -> RSI/hacim/skor kombinasyonu -> en iyi 5 adayın \`get_full_analysis\` detayı -> gerekçe, destek/direnç, risk notu.
 `;
 }
@@ -59,7 +76,7 @@ export function buildOpenApi(origin) {
     openapi: '3.1.0',
     info: {
       title: 'Borsam v7 Hybrid MCP & REST API',
-      version: '7.0.0',
+      version: '7.1.0',
       description: 'BIST 30/50 tarayıcı, teknik analiz motoru ve Android telefon grafik köprüsü.',
     },
     servers: [{ url: base }],
