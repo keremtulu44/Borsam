@@ -1,0 +1,19 @@
+name = "borsam-mcp"
+main = "src/index.js"
+compatibility_date = "2026-04-01"
+
+[observability]
+enabled = true
+
+# SQLite-backed Durable Object (Workers Free planda desteklenir, WebSocket Hibernation ile uyku maliyeti yok)
+[[durable_objects.bindings]]
+name = "PHONE_RELAY"
+class_name = "PhoneRelay"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PhoneRelay"]
+
+# Gizli anahtarlar (Dashboard -> Settings -> Variables and Secrets veya CLI `wrangler secret put`):
+#   MCP_TOKEN      -> Tam yetkili token (AI MCP + Telefon ws:// köprüsü + REST kontrol)
+#   READONLY_TOKEN -> (Opsiyonel) Sadece analiz/tarama/kılavuz okuyabilen kısıtlı token

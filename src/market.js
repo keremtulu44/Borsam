@@ -1,0 +1,281 @@
+// Cloudflare Workers uyumlu piyasa verisi + BIST 30 / BIST 50 tarayıcı.
+// Doğrudan Yahoo Finance'a çıkar; edge IP engellenirse otomatik olarak bağlı telefondan (proxy_yahoo) çeker.
+import { ALL_ASSETS, findAsset, trPlain, ONS_GRAM } from './lib/assets.js';
+import {
+  cleanTail, rsi, emaSeries, bollinger, performance, sma,
+  structure, supportResistance, round,
+} from './lib/analysis.js';
+import { scorecard } from './lib/scorecard.js';
+
+export const BIST30 = [
+  'AKBNK', 'ALARK', 'ARCLK', 'ASELS', 'ASTOR', 'BIMAS', 'BRSAN', 'EKGYO', 'ENKAI', 'EREGL',
+  'FROTO', 'GARAN', 'GUBRF', 'HEKTS', 'ISCTR', 'KCHOL', 'KONTR', 'KRDMD', 'MGROS', 'OYAKC',
+  'PETKM', 'PGSUS', 'SAHOL', 'SASA', 'SISE', 'TCELL', 'THYAO', 'TOASO', 'TUPRS', 'YKBNK',
+];
+
+export const BIST50 = [
+  ...BIST30,
+  'AEFES', 'AKSEN', 'ANSGR', 'CCOLA', 'CIMSA', 'DOAS', 'DOHOL', 'ENJSA', 'EUPWR', 'HALKB',
+  'MAVI', 'MIATK', 'ODAS', 'OTKAR', 'SOKM', 'TAVHL', 'TKFEN', 'TSKB', 'TTKOM', 'ULKER',
+];
+
+export const UNIVERSES = {
+  bist30: { id: 'bist30', label: 'BIST 30', codes: BIST30 },
+  bist50: { id: 'bist50', label: 'BIST 50', codes: BIST50 },
+};
+
+const MIN = 60_000, DAY = 86_400_000, TRT = 3 * 3600_000, OPEN = 9.5 * 3600_000;
+const FRAMES = {
+  1: ['1m', MIN, 6], 5: ['5m', 5 * MIN, 59], 15: ['15m', 15 * MIN, 59], 30: ['30m', 30 * MIN, 59],
+  60: ['60m', 60 * MIN, 729], 120: ['60m', 120 * MIN, 729], 240: ['60m', 240 * MIN, 729],
+  D: ['1d', DAY, 36500], W: ['1wk', 7 * DAY, 36500], M: ['1mo', 30 * DAY, 36500],
+};
+
+export const normTf = (tf = 'D') => {
+  const t = String(tf ?? 'D').toUpperCase().replace(/^1([DWM])$/, '$1');
+  return FRAMES[t] ? t : 'D';
+};
+
+const dayStart = (t) => Math.floor((t + TRT) / DAY) * DAY - TRT;
+function bucketBist(t, tf) {
+  const d = dayStart(t);
+  if (tf === 'D') return d + OPEN;
+  if (tf === 'W') return d - ((new Date(d + TRT).getUTCDay() + 6) % 7) * DAY + OPEN;
+  if (tf === 'M') { const x = new Date(d + TRT); return Date.UTC(x.getUTCFullYear(), x.getUTCMonth(), 1) - TRT + OPEN; }
+  const span = FRAMES[tf][1], base = d + (span >= 60 * MIN ? OPEN : 0);
+  return base + Math.floor((t - base) / span) * span;
+}
+function bucketGlobal(t, tf) {
+  if (tf === 'D') return Math.floor(t / DAY) * DAY;
+  if (tf === 'W') { const d = Math.floor(t / DAY) * DAY; return d - ((new Date(d).getUTCDay() + 6) % 7) * DAY; }
+  if (tf === 'M') { const x = new Date(t); return Date.UTC(x.getUTCFullYear(), x.getUTCMonth(), 1); }
+  const span = FRAMES[tf][1];
+  return Math.floor(t / span) * span;
+}
+
+const cents = (x) => (x == null ? null : Math.round(x * 100) / 100);
+function toBars(json, tf, isBist) {
+  const r = json?.chart?.result?.[0], q = r?.indicators?.quote?.[0];
+  if (!r?.timestamp || !q) return [];
+  const map = new Map();
+  const bk = isBist ? bucketBist : bucketGlobal;
+  r.timestamp.forEach((s, i) => {
+    const o = q.open[i], h = q.high[i], l = q.low[i], c = q.close[i], v = q.volume?.[i] ?? 0;
+    if (c == null || o == null || h == null || l == null) return;
+    const time = bk(s * 1000, tf), p = map.get(time);
+    const rr = isBist ? cents : (x) => x;
+    if (!p) map.set(time, { time, open: rr(o), high: rr(Math.max(o, h, l, c)), low: rr(Math.min(o, h, l, c)), close: rr(c), volume: v });
+    else { p.high = rr(Math.max(p.high, h, c)); p.low = rr(Math.min(p.low, l, c)); p.close = rr(c); p.volume += v; }
+  });
+  return [...map.values()].sort((a, b) => a.time - b.time);
+}
+
+function gramFrom(onsBars, fxBars) {
+  const fxBy = new Map(fxBars.map((b) => [b.time, b.close]));
+  const fxSorted = [...fxBy.entries()].sort((a, b) => a[0] - b[0]);
+  let fi = 0, lastFx = fxSorted[0]?.[1];
+  if (!lastFx) return [];
+  const out = [];
+  for (const b of onsBars) {
+    while (fi < fxSorted.length && fxSorted[fi][0] <= b.time) lastFx = fxSorted[fi++][1];
+    const k = lastFx / ONS_GRAM;
+    out.push({
+      time: b.time, open: cents(b.open * k), high: cents(b.high * k),
+      low: cents(b.low * k), close: cents(b.close * k), volume: b.volume ?? 0,
+    });
+  }
+  return out;
+}
+
+const cache = new Map();
+const CACHE_TTL = 45_000;
+const CACHE_MAX = 200;
+// Yalnızca Yahoo chart uç noktası ve bilinen sorgu parametreleri (path traversal / query injection / SSRF engeli).
+const YAHOO_PATH_RE = /^\/v8\/finance\/chart\/[A-Za-z0-9._=%~-]+\?interval=(1m|5m|15m|30m|60m|1d|1wk|1mo)&period1=\d{1,12}&period2=\d{1,12}&includePrePost=false$/;
+
+export function validateYahooPath(path) {
+  return typeof path === 'string' && YAHOO_PATH_RE.test(path)
+    && !path.includes('..') && !path.includes('//') && !path.includes('\\') && !path.includes('@');
+}
+
+function cacheSet(key, value) {
+  if (cache.has(key)) cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
+}
+
+async function fetchYahooJson(path, phoneCall = null) {
+  if (!validateYahooPath(path)) throw new Error('Geçersiz Yahoo Finance yolu.');
+  const url = `https://query1.finance.yahoo.com${path}`;
+  const ua = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36';
+  try {
+    const res = await fetch(url, { headers: { 'User-Agent': ua, Accept: 'application/json' } });
+    if (res.ok) return await res.json();
+    throw new Error(`Yahoo HTTP ${res.status}`);
+  } catch (err) {
+    // Bulut edge IP engellenirse bağlı telefon köprüsü üzerinden dene!
+    if (typeof phoneCall === 'function') {
+      try {
+        const res = await phoneCall('proxy_yahoo', { path }, 12_000);
+        if (res?.chart) return res;
+      } catch { /* fallback başarısız */ }
+    }
+    throw err;
+  }
+}
+
+export async function getBars(query, tf = 'D', limit = 180, { phoneCall = null, fetchFn = null } = {}) {
+  const asset = typeof query === 'object' ? query : findAsset(query);
+  if (!asset) throw new Error(`Varlık bulunamadı: ${query}`);
+  const f = normTf(tf);
+  const lim = Math.min(400, Math.max(30, Number(limit) || 180));
+  const cKey = `${asset.id}:${f}:${lim}`;
+  const hit = cache.get(cKey);
+  if (hit && Date.now() - hit.at < CACHE_TTL && !fetchFn) return { asset, tf: f, bars: hit.bars };
+
+  const [interval, span, days] = FRAMES[f];
+  const now = Date.now();
+  const oldest = days > 5000 ? Date.UTC(2000, 0, 1) : now - days * DAY;
+  const stretch = f === 'D' ? 1.6 : f === 'W' || f === 'M' ? 1.25 : 2.5;
+  const from = Math.max(oldest, now - lim * span * stretch - 4 * DAY);
+  const to = now + MIN;
+  const mkPath = (sym) => `/v8/finance/chart/${encodeURIComponent(sym)}?interval=${interval}&period1=${Math.floor(from / 1000)}&period2=${Math.ceil(to / 1000)}&includePrePost=false`;
+  const grab = fetchFn ?? ((p) => fetchYahooJson(p, phoneCall));
+
+  let bars = [];
+  if (asset.synthetic === 'gram') {
+    const [ons, fx] = await Promise.all([grab(mkPath('GC=F')), grab(mkPath('USDTRY=X'))]);
+    bars = gramFrom(toBars(ons, f, false), toBars(fx, f, false));
+  } else {
+    const json = await grab(mkPath(asset.yahoo));
+    bars = toBars(json, f, asset.market === 'BIST');
+  }
+  const finalBars = bars.slice(-lim);
+  if (!fetchFn && finalBars.length) cacheSet(cKey, { at: Date.now(), bars: finalBars });
+  return { asset, tf: f, bars: finalBars };
+}
+
+export async function getQuote(query, opts = {}) {
+  const { asset, bars } = await getBars(query, 'D', 40, opts);
+  if (!bars.length) throw new Error(`Fiyat alınamadı: ${asset.code}`);
+  const lastBar = bars.at(-1);
+  const prevBar = bars.at(-2) ?? lastBar;
+  const change = prevBar.close > 0 ? round(((lastBar.close / prevBar.close) - 1) * 100) : 0;
+  return {
+    id: asset.id,
+    code: asset.code,
+    name: asset.name,
+    market: asset.market,
+    currency: asset.currency,
+    price: round(lastBar.close),
+    prevClose: round(prevBar.close),
+    changePct: change,
+    high: round(lastBar.high),
+    low: round(lastBar.low),
+    volume: lastBar.volume ?? 0,
+    time: new Date(lastBar.time).toISOString(),
+  };
+}
+
+export function searchAssets(query, limit = 20) {
+  const q = trPlain(query ?? '').trim();
+  const lim = Math.min(60, Math.max(1, Number(limit) || 20));
+  if (!q) return ALL_ASSETS.slice(0, lim).map(({ id, code, name, market, kind, currency }) => ({ id, code, name, market, kind, currency }));
+  const starts = ALL_ASSETS.filter((a) => trPlain(a.code).startsWith(q));
+  const rest = ALL_ASSETS.filter((a) => !trPlain(a.code).startsWith(q) && (trPlain(a.name).includes(q) || trPlain(a.id).includes(q)));
+  return [...starts, ...rest].slice(0, lim).map(({ id, code, name, market, kind, currency }) => ({ id, code, name, market, kind, currency }));
+}
+
+export function computeScanRow(code, allBars) {
+  const asset = findAsset(`BIST:${code}`);
+  if (!asset || !Array.isArray(allBars) || allBars.length < 30) return null;
+  const { bars } = cleanTail(allBars);
+  if (bars.length < 25) return null;
+  const closes = bars.map((b) => b.close);
+  const price = closes.at(-1);
+  const prev = closes.at(-2);
+  const dayPct = prev > 0 ? round(((price / prev) - 1) * 100) : null;
+  const perf = performance(bars);
+  const r14 = rsi(closes, 14);
+  const e20 = bars.length >= 20 ? emaSeries(closes, 20).at(-1) : null;
+  const e50 = bars.length >= 50 ? emaSeries(closes, 50).at(-1) : null;
+  const bol = bollinger(closes, 20, 2);
+  const vols = bars.map((b) => b.volume ?? 0);
+  const v20 = sma(vols.slice(0, -1), 20);
+  const volRatio = v20 > 0 ? round((vols.at(-1) ?? 0) / v20) : null;
+  const sc = scorecard(bars);
+  const st = structure(bars);
+  const sr = supportResistance(bars, { perSide: 1 });
+  const sup = sr.find((z) => z.side === 'support');
+  const res = sr.find((z) => z.side === 'resistance');
+  return {
+    id: asset.id, code: asset.code, name: asset.name,
+    price: round(price), changePct: dayPct, weekPct: perf.hafta, monthPct: perf.ay,
+    rsi14: r14 == null ? null : Math.round(r14),
+    volumeRatio: volRatio,
+    ema20: e20 == null ? null : round(e20),
+    ema50: e50 == null ? null : round(e50),
+    emaBull: e20 != null && e50 != null ? e20 >= e50 : null,
+    bollingerWidthPct: bol?.genislikYuzde ?? null,
+    squeeze: bol?.genislikYuzde != null ? bol.genislikYuzde < 9 : false,
+    score: sc?.score ?? null, scoreLabel: sc?.label ?? null,
+    structureTrend: st.trend,
+    support: sup ? round(sup.high) : null,
+    resistance: res ? round(res.low) : null,
+    isTavan: dayPct != null && dayPct >= 9.2,
+    isTaban: dayPct != null && dayPct <= -9.2,
+  };
+}
+
+export async function scanBist(universe = 'bist30', filters = {}, opts = {}) {
+  const u = UNIVERSES[String(universe ?? 'bist30').toLowerCase()] ?? UNIVERSES.bist30;
+  const codes = u.codes;
+  const rows = [];
+  let idx = 0;
+  // Cloudflare Workers eşzamanlı çıkış limiti 6 olduğu için 4 paralel güvenli.
+  const worker = async () => {
+    while (idx < codes.length) {
+      const code = codes[idx++];
+      try {
+        const { bars } = await getBars(`BIST:${code}`, 'D', 120, opts);
+        const row = computeScanRow(code, bars);
+        if (row) rows.push(row);
+      } catch { /* tek sembol hatası tüm taramayı durdurmaz */ }
+    }
+  };
+  await Promise.all(Array.from({ length: 4 }, worker));
+
+  const preset = String(filters.preset ?? 'all');
+  const minRsi = filters.minRsi == null || filters.minRsi === '' ? null : Number(filters.minRsi);
+  const maxRsi = filters.maxRsi == null || filters.maxRsi === '' ? null : Number(filters.maxRsi);
+  const minVol = filters.minVolumeRatio == null || filters.minVolumeRatio === '' ? null : Number(filters.minVolumeRatio);
+  const minScore = filters.minScore == null || filters.minScore === '' ? null : Number(filters.minScore);
+
+  let out = rows.filter((r) => {
+    if (minRsi != null && (r.rsi14 == null || r.rsi14 < minRsi)) return false;
+    if (maxRsi != null && (r.rsi14 == null || r.rsi14 > maxRsi)) return false;
+    if (minVol != null && (r.volumeRatio == null || r.volumeRatio < minVol)) return false;
+    if (minScore != null && (r.score == null || r.score < minScore)) return false;
+    return true;
+  });
+  if (preset === 'gainers') out = out.sort((a, b) => (b.changePct ?? -999) - (a.changePct ?? -999));
+  else if (preset === 'losers') out = out.sort((a, b) => (a.changePct ?? 999) - (b.changePct ?? 999));
+  else if (preset === 'volume') out = out.filter((r) => (r.volumeRatio ?? 0) >= 1.5).sort((a, b) => (b.volumeRatio ?? 0) - (a.volumeRatio ?? 0));
+  else if (preset === 'score') out = out.filter((r) => (r.score ?? 0) >= 65).sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+  else if (preset === 'oversold') out = out.filter((r) => r.rsi14 != null && r.rsi14 < 35).sort((a, b) => a.rsi14 - b.rsi14);
+  else if (preset === 'overbought') out = out.filter((r) => r.rsi14 != null && r.rsi14 > 70).sort((a, b) => b.rsi14 - a.rsi14);
+  else if (preset === 'ema') out = out.filter((r) => r.emaBull === true).sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+  else if (preset === 'squeeze') out = out.filter((r) => r.squeeze).sort((a, b) => (a.bollingerWidthPct ?? 99) - (b.bollingerWidthPct ?? 99));
+  else out = out.sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
+
+  const breadth = {
+    total: rows.length,
+    up: rows.filter((r) => (r.changePct ?? 0) > 0.05).length,
+    down: rows.filter((r) => (r.changePct ?? 0) < -0.05).length,
+    flat: rows.filter((r) => Math.abs(r.changePct ?? 0) <= 0.05).length,
+    tavan: rows.filter((r) => r.isTavan).length,
+    taban: rows.filter((r) => r.isTaban).length,
+  };
+  const limit = Math.min(50, Math.max(1, Number(filters.limit) || out.length || 30));
+  return { universe: u.id, label: u.label, scannedAt: new Date().toISOString(), breadth, matched: out.length, results: out.slice(0, limit) };
+}
