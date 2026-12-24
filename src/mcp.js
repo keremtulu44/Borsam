@@ -3,14 +3,16 @@
 // + 4 Resource + 2 Prompt.
 import {
   getBars, getQuote, searchAssets, scanBist, ANALYSIS_LIMIT,
+  closedBars, seriesMeta, barCloseAt,
 } from './market.js';
 import {
-  facts, supportResistance, trendLines, channel, fibonacci,
-  structure, patterns, fairValueGaps, orderBlocks, round, cleanTail,
+  facts, supportResistance, zoneSet, trendLines, channel, fibonacci,
+  structure, patterns, fairValueGaps, orderBlocks, round, cleanTail, isSyntheticBar,
 } from './lib/analysis.js';
 import { scorecard } from './lib/scorecard.js';
 import { bistStatus } from './lib/market-status.js';
 import { buildLlmsFull } from './guide.js';
+import { okEnvelope, failEnvelope } from './lib/envelope.js';
 
 export const MCP_TOOLS = [
   // ---------- Piyasa (Bulut 7/24) ----------
@@ -196,7 +198,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'open_asset',
-    description: 'Telefondaki Borsam uygulamasında belirtilen varlığın grafiğini açar (opsiyonel zaman dilimiyle).',
+    description: 'Telefondaki Borsam uygulamasında belirtilen varlığın grafiğini açar (opsiyonel zaman dilimiyle). Zaman dilimi uygulanamazsa ok:true, timeframeApplied:false ve warnings döner; hata fırlatmaz (A3).',
     group: 'phone',
     mutating: true,
     inputSchema: {
@@ -210,7 +212,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'draw_layer',
-    description: 'Telefondaki aktif grafikte canlı çizim katmanı çizer. Katmanlar: destek, trend, kanal, fibonacci, yapi, formasyon, bosluk, orderblock, likidite, plan; veya "clean" ön ayarı (destek + bosluk + orderblock + fibonacci). Yanıt drawn/rendered nesne sayısını doğrular; 0 ise isError döner.',
+    description: 'Telefondaki aktif grafikte canlı çizim katmanı çizer. Katmanlar: destek, trend, kanal, fibonacci, yapi, formasyon, bosluk, orderblock, likidite, plan; veya "clean" ön ayarı (destek + bosluk + orderblock + fibonacci). "destek" bulut get_full_analysis.supportResistance ile aynı tek zone motorunu kullanır. Filtreler: minTouches, exclude (ör. ["fibonacci"]), maxDistancePct. E2: ≥%70 örtüşen bölgeler birleştirilir ve trend/kanal sınırı çift çizilmez. E3: color hex (#rrggbb) veya semantic ("bull"|"bear"|"neutral"); verilmezse fiyatın bölgeye göre konumundan otomatik renk (üstte=kırmızı, altta=yeşil, nötr=mavi). E4: bar koordinatları yüklenen serideki mutlak indekstir; barsBack/barsForward son bardan göreli konum sağlar; aralık dışı render_failed döner.',
     group: 'phone',
     mutating: true,
     inputSchema: {
@@ -219,13 +221,20 @@ export const MCP_TOOLS = [
         layer: { type: 'string', enum: ['destek', 'trend', 'kanal', 'fibonacci', 'yapi', 'formasyon', 'bosluk', 'orderblock', 'likidite', 'plan', 'clean'] },
         symbol: { type: 'string', description: 'Opsiyonel: önce bu varlığı aç' },
         clipToViewport: { type: 'boolean', default: true, description: 'Görünür fiyat aralığı dışına taşan uç noktaları kırpar (eksen patlamasını önler)' },
+        minTouches: { type: 'integer', minimum: 1, description: 'Yalnızca bu temas sayısına ulaşan destek/direnç bölgeleri' },
+        exclude: { type: 'array', items: { type: 'string' }, description: 'Çizilmeyecek alt katmanlar (ör. ["fibonacci"])' },
+        maxDistancePct: { type: 'number', minimum: 0, description: 'Fiyata göre maksimum yüzdesel uzaklık' },
+        barsBack: { type: 'integer', minimum: 0, description: 'Son bardan geriye göreli bar penceresi (E4)' },
+        barsForward: { type: 'integer', minimum: 0, description: 'Son bardan ileriye göreli bar penceresi (E4)' },
+        color: { type: 'string', description: 'Hex renk (#rrggbb) veya semantic: bull|bear|neutral (E3)' },
+        semantic: { type: 'string', enum: ['bull', 'bear', 'neutral'], description: 'Semantik renk (E3)' },
       },
       required: ['layer'],
     },
   },
   {
     name: 'draw_custom_sketch',
-    description: 'Telefondaki grafikte özel bölge/çizgi/seviye/not çizer. Koordinatlar items içinde (from/to/at/points) veya ayrı points dizisinde {id,time,price} olarak verilebilir; eksik kimlikler otomatik atanır. Yanıt drawn nesne sayısını doğrular.',
+    description: 'Telefondaki grafikte özel zone/line/level/arrow/note/path/channel/fib/scenario çizer. Koordinatlar items içinde (from/to/at/points) veya ayrı points dizisinde {id,bar|time,price} olarak verilebilir. bar mutlak indeks veya barsBack/barsForward ile son bardan görelidir; aralık dışı render_failed + failedIndex + reason + field döner. arrow: points:[{bar,price},{bar,price}], color|semantic, dashed, labelPosition:"start|mid|end", probability:0.25 → "%25" etiketi. Renk hex (#rrggbb) veya semantic "bull"|"bear"|"neutral"; verilmezse otomatik (üstte=bear, altta=bull).',
     group: 'phone',
     mutating: true,
     inputSchema: {
@@ -233,14 +242,16 @@ export const MCP_TOOLS = [
       properties: {
         items: {
           type: 'array',
-          description: '[{kind:"zone"|"line"|"level"|"note"|"path"|"channel"|"fib"|"scenario", label|name, tone:"up"|"down"|"warn", from, to, at, through, points:[{id,time,price}|"P1"]}]',
+          description: '[{kind:"zone"|"line"|"level"|"arrow"|"note"|"path"|"channel"|"fib"|"scenario", label|name, color:"#rrggbb"|tone, semantic:"bull"|"bear"|"neutral", dashed, labelPosition:"start"|"mid"|"end", probability:0..1, from, to, at, through, points:[{id,bar|time,price,purpose}|"P1"]}]',
           items: { type: 'object' },
         },
         points: {
           type: 'array',
-          description: 'Opsiyonel ortak nokta kataloğu: [{id:"P1", time: epochMs, price: number}]',
+          description: 'Opsiyonel ortak nokta kataloğu: [{id:"P1", bar: number|time: epochMs, price: number}]',
           items: { type: 'object' },
         },
+        barsBack: { type: 'integer', minimum: 0, description: 'bar koordinatlarını son bardan geriye göreli yorumla (E4)' },
+        barsForward: { type: 'integer', minimum: 0, description: 'bar koordinatlarını son bardan ileriye göreli yorumla (E4)' },
       },
       required: ['items'],
     },
@@ -318,149 +329,326 @@ const MCP_PROMPTS = [
   },
 ];
 
-const asText = (obj) => ({ content: [{ type: 'text', text: typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2) }] });
+// Tek mum serisi + tek skor profili: tüm analiz araçları aynı kapanmış, temizlenmiş 220 mum penceresini kullanır.
+const analysisBars = (bars, tf) => closedBars(bars, tf);
+const analysisMeta = (bars, { tf = 'D', clean, scorecard: sc, isBist = true, rawBars = null, extra = {} } = {}) => {
+  const c = clean ?? cleanTail(analysisBars(bars, tf));
+  return seriesMeta(rawBars ?? bars, {
+    tf, clean: c, scorecard: sc, isBist, seriesLimit: ANALYSIS_LIMIT,
+    extra: { syntheticBarsExcluded: (rawBars ?? bars).filter(isSyntheticBar).length, ...extra },
+  });
+};
+const okData = (data, meta = {}, warnings = []) => okEnvelope(data, meta, warnings);
+const failData = (error, extra = {}, meta = {}, warnings = []) => failEnvelope(error, extra, meta, warnings);
 
-// Tek mum serisi + tek skor profili: tüm analiz araçları aynı temizlenmiş 220 mum penceresini kullanır.
-const analysisBars = (bars) => cleanTail(bars).bars;
-const seriesMeta = (bars, extra = {}) => ({
-  source: 'Yahoo Finance (Cloudflare Worker)',
-  delayed: true,
-  timezone: 'Europe/Istanbul',
-  scoringProfile: 'full-v1',
-  seriesLimit: ANALYSIS_LIMIT,
-  barCount: bars.length,
-  fetchedAt: new Date().toISOString(),
-  asOf: bars.length ? new Date(bars.at(-1).time).toISOString() : null,
-  cleanTailApplied: true,
-  disclaimer: 'Veriler gecikmelidir; yatırım tavsiyesi değildir.',
-  ...extra,
-});
-const okData = (data) => asText({ ok: true, ...data });
-const failData = (error, extra = {}) => ({ isError: true, ...asText({ ok: false, error, ...extra }) });
+const SKETCH_KINDS = new Set(['zone', 'line', 'level', 'arrow', 'note', 'path', 'channel', 'fib', 'scenario']);
+const KIND_ALIAS = { box: 'zone', rect: 'zone', trend: 'line', hline: 'level', hray: 'level', polyline: 'path', fibonacci: 'fib' };
+
+/** A1/A2/E4: telefon komutundan önce şema ve (mümkünse) bar aralığı doğrulaması. */
+function validateSketch(args, bars = null) {
+  const items = Array.isArray(args.items) ? args.items : [];
+  const failures = [];
+  const n = bars?.length ?? null;
+  let processed = 0;
+  const checkBar = (val, field, index, kind) => {
+    if (val == null || typeof val !== 'object') return;
+    const raw = val.bar ?? val.index;
+    if (raw == null || n == null) return;
+    const num = Number(raw);
+    if (!Number.isFinite(num)) { failures.push({ index, kind, field, reason: 'bad_bar' }); return; }
+    const offset = Number.isFinite(Number(args.barsBack)) ? -Number(args.barsBack)
+      : Number.isFinite(Number(args.barsForward)) ? Number(args.barsForward) : null;
+    const resolved = offset != null ? n - 1 + offset + num : num;
+    if (resolved < 0 || resolved >= n) failures.push({ index, kind, field, reason: 'out_of_range' });
+  };
+  items.forEach((it, index) => {
+    const rawKind = String(it?.kind ?? '').toLowerCase();
+    const kind = KIND_ALIAS[rawKind] ?? rawKind;
+    if (!SKETCH_KINDS.has(kind)) {
+      failures.push({ index, kind: rawKind || null, field: `items[${index}].kind`, reason: 'unsupported_kind' });
+      return;
+    }
+    processed++;
+    checkBar(it, `items[${index}].from`, index, kind);
+    checkBar(it, `items[${index}].to`, index, kind);
+    checkBar(it, `items[${index}].at`, index, kind);
+    (Array.isArray(it.points) ? it.points : []).forEach((pt, pi) => checkBar(pt, `items[${index}].points[${pi}].bar`, index, kind));
+  });
+  (Array.isArray(args.points) ? args.points : []).forEach((pt, pi) => checkBar(pt, `points[${pi}].bar`, 0, 'point'));
+  return { processed, skipped: items.length - processed, failures };
+}
+
+/** D6/D7: tüm telefon çizim araçlarının ortak yanıt biçimi. */
+const drawEnvelope = (res, { tool, args, symbol, timeframe, meta = {} }) => {
+  const drawn = Number.isFinite(res?.drawn) ? res.drawn : null;
+  const rendered = Number.isFinite(res?.rendered) ? res.rendered : drawn;
+  const warnings = Array.isArray(res?.warnings) ? res.warnings : [];
+  const common = {
+    ok: res?.ok !== false,
+    symbol: res?.symbol ?? symbol ?? null,
+    timeframe: res?.timeframe ?? timeframe ?? null,
+    drawn: drawn ?? 0,
+    rendered: rendered ?? 0,
+    warnings,
+    processed: res?.processed ?? null,
+    skipped: res?.skipped ?? null,
+  };
+  const noPattern = res?.reason === 'no_pattern' || res?.reason === 'empty_result';
+  const reason = res?.reason ?? null;
+  if (res?.ok === false || res?.error === 'render_failed') {
+    return failData('render_failed', {
+      ...common,
+      tool,
+      failedIndex: res?.failedIndex ?? null,
+      reason: res?.reason && res.reason !== 'render_failed' ? res.reason : (res?.failures?.[0]?.reason ?? 'render_failed'),
+      field: res?.field ?? res?.failures?.[0]?.field ?? null,
+      failures: res?.failures ?? [],
+    }, meta, warnings);
+  }
+  if (rendered === 0 && !noPattern) {
+    const first = res?.failures?.[0] ?? null;
+    return failData('render_failed', {
+      ...common,
+      tool,
+      failedIndex: res?.failedIndex ?? first?.index ?? null,
+      reason: first?.reason ?? 'render_failed',
+      field: first?.field ?? null,
+      failures: res?.failures ?? [],
+    }, meta, warnings);
+  }
+  const { base64: _b64, mimeType: _mime, bytes: _bytes, ok: _ok, drawn: _d, rendered: _r, symbol: _s, timeframe: _tf, warnings: _w, processed: _p, skipped: _sk, summary: _sum, ...extraFields } = res ?? {};
+  const payload = {
+    ...extraFields,
+    ...common,
+    tool,
+    ...(noPattern ? { reason: 'no_pattern' } : {}),
+    ...(res?.summary ? { summary: res.summary } : {}),
+    ...(res?.failures?.length ? { failures: res.failures } : {}),
+    ...(res?.zoneEngine ? { zoneEngine: res.zoneEngine } : {}),
+    meta: {
+      ...meta,
+      drawn: common.drawn, rendered: common.rendered,
+      phoneRenderConfirmed: common.rendered > 0,
+      note: 'Grafikteki çizim nesnesi sayısı teyidi; piksel doğrulaması için capture_chart_image kullanın.',
+    },
+  };
+  return okData(payload, meta, warnings);
+};
 
 export async function runTool(name, args = {}, ctx = {}) {
   const { phoneCall, phoneStatus, role = 'full', fetchFn = null } = ctx;
   const spec = MCP_TOOLS.find((t) => t.name === name);
-  if (!spec) return { isError: true, ...asText({ error: `Bilinmeyen araç: ${name}` }) };
+  if (!spec) return failEnvelope(`Bilinmeyen araç: ${name}`, { tool: name });
   // Telefon köprüsü (okuma dahil: ekran görüntüsü/takip listesi) yalnızca tam yetkili MCP_TOKEN ile açılır.
   if (role !== 'full' && (spec.group === 'phone' || spec.mutating)) {
-    return { isError: true, ...asText({ error: `Bu araç (${name}) tam yetkili MCP_TOKEN ister. READONLY_TOKEN ile çağrılamaz.` }) };
+    return failEnvelope(`Bu araç (${name}) tam yetkili MCP_TOKEN ister. READONLY_TOKEN ile çağrılamaz.`, { tool: name });
   }
 
   const mOpts = { phoneCall, fetchFn };
   try {
-    if (name === 'search_assets') return okData({ results: searchAssets(args.query, args.limit), meta: { source: 'Borsam varlık kataloğu', delayed: false, timezone: 'Europe/Istanbul' } });
-    if (name === 'get_market_status') return okData({ bist: bistStatus(), phone: await phoneStatus(), note: 'Yatırım tavsiyesi değildir.', meta: { source: 'BIST seans takvimi', delayed: true, timezone: 'Europe/Istanbul' } });
+    if (name === 'search_assets') {
+      return okData({ results: searchAssets(args.query, args.limit) }, { source: 'Borsam varlık kataloğu', delayed: false });
+    }
+    if (name === 'get_market_status') {
+      return okData({ bist: bistStatus(), phone: await phoneStatus(), note: 'Yatırım tavsiyesi değildir.' }, { source: 'BIST seans takvimi' });
+    }
     if (name === 'get_quote') return okData(await getQuote(args.symbol, mOpts));
     if (name === 'get_candles') {
       const { asset, tf, bars } = await getBars(args.symbol, args.timeframe, args.limit, mOpts);
-      return okData({ symbol: asset.id, timeframe: tf, count: bars.length, candles: bars, meta: seriesMeta(bars, { cleanTailApplied: false, seriesLimit: null }) });
+      const clean = cleanTail(bars);
+      return okData({
+        symbol: asset.id, timeframe: tf, count: bars.length, candles: bars,
+        meta: seriesMeta(bars, { tf, clean, isBist: asset.market === 'BIST', seriesLimit: null, cleanTailAppliedOverride: false, extra: { cleanTailApplied: Boolean(clean.cleanTailApplied) } }),
+      }, {}, clean.syntheticBarsExcluded ? [`${clean.syntheticBarsExcluded} adet sıfır hacimli yer tutucu bar tespit edildi; göstergeler bunları kullanmaz.`] : []);
     }
-    // Tüm teknik analiz araçları aynı 220 mumluk, bölünme sonrası temizlenmiş seriyi kullanır.
+    // Tüm teknik analiz araçları aynı kapanmış, yer tutuculardan arındırılmış 220 mumluk seriyi kullanır.
     const analyze = async () => {
       const { asset, tf, bars } = await getBars(args.symbol, args.timeframe, ANALYSIS_LIMIT, mOpts);
-      return { asset, tf, bars: analysisBars(bars) };
+      const clean = cleanTail(analysisBars(bars, tf));
+      return { asset, tf, bars: clean.bars, clean, rawBars: bars };
     };
+    const warnSynthetic = (clean) => clean.syntheticBarsExcluded
+      ? [`${clean.syntheticBarsExcluded} adet sıfır hacimli yer tutucu bar göstergelerden çıkarıldı.`] : [];
     if (name === 'get_scorecard') {
-      const { asset, tf, bars } = await analyze();
-      return okData({ symbol: asset.id, timeframe: tf, scorecard: scorecard(bars), meta: seriesMeta(bars) });
+      const { asset, tf, bars, clean, rawBars } = await analyze();
+      const sc = scorecard(bars);
+      return okData(
+        { symbol: asset.id, timeframe: tf, scorecard: sc, meta: analysisMeta(clean.bars, { tf, clean, rawBars, scorecard: sc, isBist: asset.market === 'BIST' }) },
+        {}, warnSynthetic(clean),
+      );
     }
     if (name === 'get_support_resistance') {
-      const { asset, tf, bars } = await analyze();
-      return okData({ symbol: asset.id, timeframe: tf, zones: supportResistance(bars).map((z) => ({ side: z.side, low: round(z.low), high: round(z.high), touches: z.touches })), meta: seriesMeta(bars) });
+      const { asset, tf, bars, clean, rawBars } = await analyze();
+      const z = zoneSet(bars);
+      return okData({
+        symbol: asset.id, timeframe: tf,
+        zones: z.zones.map((x) => ({ side: x.side, low: x.low, high: x.high, touches: x.touches })),
+        zonesFrom: z.zonesFrom, barsUsed: z.barsUsed, asOf: z.asOf,
+        meta: analysisMeta(bars, { tf, clean, rawBars, isBist: asset.market === 'BIST' }),
+      }, {}, warnSynthetic(clean));
     }
     if (name === 'get_structure') {
-      const { asset, tf, bars } = await analyze();
-      return okData({ symbol: asset.id, timeframe: tf, structure: structure(bars), meta: seriesMeta(bars) });
+      const { asset, tf, bars, clean, rawBars } = await analyze();
+      return okData({ symbol: asset.id, timeframe: tf, structure: structure(bars), meta: analysisMeta(bars, { tf, clean, rawBars, isBist: asset.market === 'BIST' }) }, {}, warnSynthetic(clean));
     }
     if (name === 'get_fvg') {
-      const { asset, tf, bars } = await analyze();
+      const { asset, tf, bars, clean, rawBars } = await analyze();
       const g = fairValueGaps(bars, { max: 4 });
-      return okData({ symbol: asset.id, timeframe: tf, fvg: g.map((z) => ({ up: z.up, low: round(z.low), high: round(z.high), time: z.time })), fvgMeta: { limit: 4, returned: g.length }, meta: seriesMeta(bars) });
+      return okData({ symbol: asset.id, timeframe: tf, fvg: g.map((z) => ({ up: z.up, low: round(z.low), high: round(z.high), time: z.time })), fvgMeta: { limit: 4, returned: g.length }, meta: analysisMeta(bars, { tf, clean, rawBars, isBist: asset.market === 'BIST' }) }, {}, warnSynthetic(clean));
     }
     if (name === 'get_order_blocks') {
-      const { asset, tf, bars } = await analyze();
-      return okData({ symbol: asset.id, timeframe: tf, orderBlocks: orderBlocks(bars, { perSide: 2 }).map((z) => ({ up: z.up, low: round(z.low), high: round(z.high), time: z.time })), meta: seriesMeta(bars) });
+      const { asset, tf, bars, clean, rawBars } = await analyze();
+      return okData({ symbol: asset.id, timeframe: tf, orderBlocks: orderBlocks(bars, { perSide: 2 }).map((z) => ({ up: z.up, low: round(z.low), high: round(z.high), time: z.time })), meta: analysisMeta(bars, { tf, clean, rawBars, isBist: asset.market === 'BIST' }) }, {}, warnSynthetic(clean));
     }
     if (name === 'get_patterns') {
-      const { asset, tf, bars } = await analyze();
-      return okData({ symbol: asset.id, timeframe: tf, patterns: patterns(bars), meta: seriesMeta(bars) });
+      const { asset, tf, bars, clean, rawBars } = await analyze();
+      return okData({ symbol: asset.id, timeframe: tf, patterns: patterns(bars), meta: analysisMeta(bars, { tf, clean, rawBars, isBist: asset.market === 'BIST' }) }, {}, warnSynthetic(clean));
     }
     if (name === 'get_fibonacci') {
-      const { asset, tf, bars } = await analyze();
-      return okData({ symbol: asset.id, timeframe: tf, fibonacci: fibonacci(bars), meta: seriesMeta(bars) });
+      const { asset, tf, bars, clean, rawBars } = await analyze();
+      return okData({ symbol: asset.id, timeframe: tf, fibonacci: fibonacci(bars), meta: analysisMeta(bars, { tf, clean, rawBars, isBist: asset.market === 'BIST' }) }, {}, warnSynthetic(clean));
     }
     if (name === 'get_trendlines') {
-      const { asset, tf, bars } = await analyze();
-      return okData({ symbol: asset.id, timeframe: tf, trendLines: trendLines(bars), channel: channel(bars), meta: seriesMeta(bars) });
+      const { asset, tf, bars, clean, rawBars } = await analyze();
+      return okData({ symbol: asset.id, timeframe: tf, trendLines: trendLines(bars), channel: channel(bars), meta: analysisMeta(bars, { tf, clean, rawBars, isBist: asset.market === 'BIST' }) }, {}, warnSynthetic(clean));
     }
     if (name === 'get_full_analysis') {
-      const { asset, tf, bars } = await analyze();
+      const { asset, tf, bars, clean, rawBars } = await analyze();
       const fvg = fairValueGaps(bars, { max: 4 });
+      const sc = scorecard(bars);
+      const z = zoneSet(bars);
       return okData({
-        symbol: asset.id,
-        name: asset.name,
-        timeframe: tf,
-        bist: bistStatus(),
-        facts: facts(bars),
-        scorecard: scorecard(bars),
-        supportResistance: supportResistance(bars).map((z) => ({ side: z.side, low: round(z.low), high: round(z.high), touches: z.touches })),
+        symbol: asset.id, name: asset.name, timeframe: tf, bist: bistStatus(),
+        facts: facts(bars), scorecard: sc,
+        supportResistance: z.zones.map((x) => ({ side: x.side, low: x.low, high: x.high, touches: x.touches })),
+        zonesFrom: z.zonesFrom, barsUsed: z.barsUsed,
         structure: structure(bars),
-        fvg: fvg.map((z) => ({ up: z.up, low: round(z.low), high: round(z.high) })),
+        fvg: fvg.map((x) => ({ up: x.up, low: round(x.low), high: round(x.high) })),
         fvgMeta: { limit: 4, returned: fvg.length },
-        orderBlocks: orderBlocks(bars, { perSide: 2 }).map((z) => ({ up: z.up, low: round(z.low), high: round(z.high) })),
-        patterns: patterns(bars),
-        fibonacci: fibonacci(bars),
+        orderBlocks: orderBlocks(bars, { perSide: 2 }).map((x) => ({ up: x.up, low: round(x.low), high: round(x.high) })),
+        patterns: patterns(bars), fibonacci: fibonacci(bars),
         disclaimer: 'Veriler gecikmelidir; yatırım tavsiyesi değildir.',
-        meta: seriesMeta(bars),
-      });
+        meta: analysisMeta(bars, { tf, clean, rawBars, scorecard: sc, isBist: asset.market === 'BIST' }),
+      }, {}, warnSynthetic(clean));
     }
-    if (name === 'scan_bist') return okData(await scanBist(args.universe ?? 'bist30', args, mOpts));
-    if (name === 'get_phone_status') return okData(await phoneStatus());
+    if (name === 'scan_bist') {
+      const scan = await scanBist(args.universe ?? 'bist30', args, mOpts);
+      return okData(scan, scan.meta ?? {});
+    }
+    if (name === 'get_phone_status') {
+      const st = await phoneStatus();
+      return okData(st, { source: 'Borsam Telefon Köprüsü', delayed: false });
+    }
 
-    // Telefon köprüsü araçları
+    // ---------- Telefon köprüsü araçları ----------
     if (name === 'capture_chart_image') {
       const res = await phoneCall('capture_chart_image', args, 20_000);
       if (typeof res?.base64 === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(res.base64) && res.base64.length <= 4 * 1024 * 1024 * 4 / 3) {
-        const ageMs = res.capturedAt && Number.isFinite(Date.parse(res.capturedAt)) ? Date.now() - Date.parse(res.capturedAt) : null;
-        const stale = ageMs != null && ageMs > 5000;
+        const now = Date.now();
+        const deviceMs = res.deviceClock && Number.isFinite(Date.parse(res.deviceClock)) ? Date.parse(res.deviceClock) : null;
+        const chartMs = res.chartClock && Number.isFinite(Date.parse(res.chartClock)) ? Date.parse(res.chartClock) : null;
+        const capturedMs = res.capturedAt && Number.isFinite(Date.parse(res.capturedAt)) ? Date.parse(res.capturedAt) : deviceMs;
+        const spanMs = Number.isFinite(Number(res.barSpanMs)) && Number(res.barSpanMs) > 0 ? Number(res.barSpanMs) : 900_000;
+        const deviceSkewMs = deviceMs != null ? Math.abs(now - deviceMs) : null;
+        const chartAgeMs = chartMs != null ? Math.abs(now - chartMs) : null;
+        // D2: |now-deviceClock| > 5s VEYA |now-chartClock| > 2 bar ise stale.
+        const stale = (deviceSkewMs != null && deviceSkewMs > 5000) || (chartAgeMs != null && chartAgeMs > 2 * spanMs);
+        const warnings = stale ? ['Kare tazeliği şüpheli (deviceClock >5s veya chartClock >2 bar); capture_chart_image yeniden çağrılmalı.'] : [];
         const meta = {
+          asOf: res.chartClock ?? res.asOf ?? null,
+          fetchedAt: new Date(now).toISOString(),
+          delayed: true,
+          timezone: res.timezone ?? 'Europe/Istanbul',
+          source: 'Borsam Telefon Grafik Köprüsü',
+          scoringProfile: 'full-v1',
           symbol: res.symbol, timeframe: res.timeframe, bytes: res.bytes,
-          capturedAt: res.capturedAt ?? null, deviceClock: res.deviceClock ?? null,
-          timezone: res.timezone ?? 'Europe/Istanbul', frameHash: res.frameHash ?? null,
-          ageMs, stale,
-          warnings: stale ? ['Kare 5 saniyeden eski; capture_chart_image yeniden çağrılmalı.'] : [],
+          capturedAt: res.capturedAt ?? null,
+          deviceClock: res.deviceClock ?? null,
+          chartClock: res.chartClock ?? null,
+          barSpanMs: spanMs,
+          frameHash: res.frameHash ?? null,
+          deviceSkewMs, chartAgeMs,
+          stale,
         };
+        const envelopeText = JSON.stringify({ ok: true, ...meta, data: meta, meta, _meta: meta, warnings, error: null });
         return {
           content: [
             { type: 'image', data: res.base64, mimeType: res.mimeType || 'image/jpeg' },
-            { type: 'text', text: JSON.stringify(meta) },
+            { type: 'text', text: envelopeText },
           ],
         };
       }
       if (res?.base64) return failData('Ekran görüntüsü geçersiz veya 4 MiB sınırını aşıyor.');
-      return okData(res);
+      return okData(res, { source: 'Borsam Telefon Grafik Köprüsü' });
     }
-    // Çizim sonrası nesne sayısı teyidi: 0 nesne çizildiyse ok:true dönme (H-01).
-    if (name === 'draw_layer' || name === 'draw_custom_sketch') {
-      const res = await phoneCall(name, args, 18_000);
-      const drawn = Number.isFinite(res?.drawn) ? res.drawn : null;
-      const rendered = Number.isFinite(res?.rendered) ? res.rendered : drawn;
-      if (res?.ok === false || rendered === 0) {
-        return failData('render_failed', { tool: name, drawn, rendered, phone: res });
+
+    if (name === 'open_asset') {
+      let res;
+      try {
+        res = await phoneCall('open_asset', args, 18_000);
+      } catch (e) {
+        // A3: eski APK'da IQ(...).setTimeframe yoksa grafik yine de açılmış sayılır; hata fırlatılmaz.
+        if (/setTimeframe is not a function/i.test(e?.message ?? '')) {
+          return okData({
+            ok: true, symbol: args.symbol, timeframe: args.timeframe ?? null, timeframeApplied: false,
+            warnings: ['Zaman dilimi uygulanamadı (setTimeframe desteklenmiyor); varlık açıldı.'],
+          }, { source: 'Borsam Telefon Grafik Köprüsü' }, ['Zaman dilimi uygulanamadı (setTimeframe desteklenmiyor); varlık açıldı.']);
+        }
+        throw e;
       }
+      const warnings = Array.isArray(res?.warnings) ? res.warnings : [];
       return okData({
-        ...res,
-        meta: {
-          drawn, rendered,
-          phoneRenderConfirmed: rendered != null && rendered > 0,
-          note: 'Grafikteki çizim nesnesi sayısı teyidi; piksel doğrulaması için capture_chart_image kullanın.',
-        },
+        ok: res?.ok !== false,
+        symbol: res?.symbol ?? args.symbol,
+        timeframe: res?.timeframe ?? args.timeframe ?? null,
+        timeframeApplied: res?.timeframeApplied ?? Boolean(args.timeframe && res?.timeframe === args.timeframe),
+        warnings,
+      }, { source: 'Borsam Telefon Grafik Köprüsü' }, warnings);
+    }
+
+    if (name === 'draw_layer' || name === 'draw_custom_sketch') {
+      let bars = null;
+      try {
+        const st = await phoneStatus();
+        const sym = args.symbol ?? st?.activeAsset;
+        if (sym) bars = (await getBars(sym, 'D', ANALYSIS_LIMIT, mOpts)).bars;
+      } catch { /* bar doğrulaması opsiyonel */ }
+      const check = name === 'draw_custom_sketch' ? validateSketch(args, bars) : null;
+      if (check?.failures?.length) {
+        const first = check.failures[0];
+        return failData('render_failed', {
+          tool: name, ok: false, drawn: 0, rendered: 0,
+          processed: check.processed, skipped: check.skipped,
+          failedIndex: first.index, reason: first.reason, field: first.field,
+          failures: check.failures, warnings: [], symbol: null, timeframe: null,
+        });
+      }
+      const res = await phoneCall(name, args, 18_000);
+      const st = await phoneStatus().catch(() => ({}));
+      return drawEnvelope(res, {
+        tool: name, args,
+        symbol: args.symbol ?? st?.activeAsset ?? null,
+        timeframe: st?.activeTf ?? null,
+        meta: { source: 'Borsam Telefon Grafik Köprüsü', ...(check ? { processed: check.processed, skipped: check.skipped } : {}) },
       });
     }
-    return okData(await phoneCall(name, args, 18_000));
+
+    if (name === 'clear_drawings') {
+      const res = await phoneCall('clear_drawings', args, 18_000);
+      const st = await phoneStatus().catch(() => ({}));
+      const warnings = Array.isArray(res?.warnings) ? res.warnings : [];
+      return okData({
+        ok: res?.ok !== false,
+        symbol: res?.symbol ?? st?.activeAsset ?? null,
+        timeframe: res?.timeframe ?? st?.activeTf ?? null,
+        drawn: 0, rendered: 0, cleared: res?.cleared ?? 0, warnings,
+      }, { source: 'Borsam Telefon Grafik Köprüsü' }, warnings);
+    }
+
+    const res = await phoneCall(name, args, 18_000);
+    return okData(res, { source: 'Borsam Telefon Grafik Köprüsü' });
   } catch (e) {
-    return { isError: true, ...asText({ error: e.message || String(e), tool: name }) };
+    return failEnvelope(e.message || String(e), { tool: name });
   }
 }
 

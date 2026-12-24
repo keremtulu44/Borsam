@@ -1,6 +1,14 @@
-# Borsam v7.1 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
+# Borsam v7.1 / APK 8.0 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
 
 Bu klasör, **Borsam v7** için **7/24 çalışan ücretsiz bulut MCP sunucusu + telefon WebSocket köprüsüdür**.
+
+## 24.12.2026 Tespit Listesi (A1–E4) — Tamamlandı
+- **A1–A3 Çizim:** `line`/`level` artık `points[]` ile sessizce atlanmıyor; yeni `arrow` türü (`points`, `color`/`semantic`, `dashed`, `labelPosition`, `probability:0.25` → `"%25"`) eklendi. `render_failed` yanıtı `failedIndex`, `reason` (`unsupported_kind|bad_bar|out_of_range`), `field`, `processed`, `skipped` içerir. `open_asset` zaman dilimi uygulanamadığında `ok:true`, `timeframeApplied:false`, `warnings` döner.
+- **B1–B4 Tutarlılık:** `draw_layer("destek")` ve `get_full_analysis` tek `zoneSet`/`supportResistance` motorunu kullanır (`zonesFrom`, `barsUsed`, `asOf`). `degisim.mum1 == sonMum.degisimYuzde == performans.gunluk` (`base:"prevClose"`, `barClosedAt`). Skor bileşenleri `[0,max]` clamp, negatif trend ayrı `penalty`. Bollinger 5 bantlı `durum` etiketi.
+- **C1–C3 Veri Kalitesi:** `volume=0, O=H=L=C` yer tutucu barlar gösterge/hacim/skordan çıkarılır (`syntheticBarsExcluded`, `cleanTailApplied`); `asOf` son **kapalı** bar kapanışıdır (`sessionOpen`, `sessionClose`, `lastBarClosedAt`); endeks hacmi yoksa bileşen `null`, `dataQuality:"volume_missing"`, skor yeniden normalize, etiket `"(hacim verisi yok)"`.
+- **D1–D7 Protokol:** Ortak `ok/data/meta/warnings/error` zarfı (`get_quote` dahil); `capture_chart_image` metası `content[1]` + `_meta`, gerçek `deviceClock`/`chartClock`, `stale` kuralı; `/health` yapılandırma yoksa `503 {ok:false,configured:false,reason:"MCP_TOKEN missing"}`; 401 → JSON-RPC `-32001` + `WWW-Authenticate: Bearer realm="borsam"`; Cloudflare 1010 için `/mcp` ve `/api/*` WAF istisna kuralı dokümante edildi; tüm telefon çizim araçları `{ok,symbol,timeframe,drawn,rendered,warnings}`; boş desen `ok:true, reason:"no_pattern"` ile hatadan ayrılır.
+- **E1–E4 Kullanılabilirlik:** `draw_layer` `minTouches`, `exclude`, `maxDistancePct`; ≥%70 örtüşen bölgeler birleşir (`"FVG+OB 11.735–11.962"`), trend/kanal sınırı çift çizilmez; `color` hex veya `semantic:"bull|bear|neutral"` + otomatik renk kuralı; `bar` mutlak indeks, `barsBack`/`barsForward` göreli, aralık dışı `render_failed`.
+- **F Regresyon Kapısı:** `npm test` içindeki 12 kontrol (`test/regression.test.mjs`) her deploy öncesi çalışır: 23 araç, `/health`, skor eşitliği, SR eşitliği, `yapi` + piksel teyidi, 4 çizim türü, kare metası, kapalı bar hacmi, `degisim`, Bollinger, negatif bileşen yok, tüm araçlarda `meta`.
 
 ## v7.1 Doğrulanmış İyileştirmeler
 - **Tek veri serisi:** `get_full_analysis`, `get_scorecard`, `get_support_resistance` ve `scan_bist` artık aynı 220 mumluk temizlenmiş seri ve `full-v1` skor profilini kullanır (aynı hisse için farklı skor/EMA/temas sayısı kalktı).

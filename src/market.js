@@ -2,7 +2,7 @@
 // Doğrudan Yahoo Finance'a çıkar; edge IP engellenirse otomatik olarak bağlı telefondan (proxy_yahoo) çeker.
 import { ALL_ASSETS, findAsset, trPlain, ONS_GRAM } from './lib/assets.js';
 import {
-  cleanTail, rsi, emaSeries, bollinger, performance, sma,
+  cleanTail, isSyntheticBar, barSpanMs, rsi, emaSeries, bollinger, performance, sma,
   structure, supportResistance, round,
 } from './lib/analysis.js';
 import { scorecard } from './lib/scorecard.js';
@@ -71,7 +71,58 @@ function toBars(json, tf, isBist) {
     if (!p) map.set(time, { time, open: rr(o), high: rr(Math.max(o, h, l, c)), low: rr(Math.min(o, h, l, c)), close: rr(c), volume: v });
     else { p.high = rr(Math.max(p.high, h, c)); p.low = rr(Math.min(p.low, l, c)); p.close = rr(c); p.volume += v; }
   });
-  return [...map.values()].sort((a, b) => a.time - b.time);
+  return [...map.values()].sort((a, b) => a.time - b.time).map((b) => (
+    isSyntheticBar(b) ? { ...b, synthetic: true } : b
+  ));
+}
+
+/** Mum kapanış anı (bar açılışı + zaman dilimi genişliği). C2: asOf son KAPANMIŞ bar kapanışıdır. */
+export const barCloseAt = (time, tf = 'D') => time + (FRAMES[normTf(tf)]?.[1] ?? DAY);
+
+/** Son kapanmış (yer tutucu olmayan ve kapanış zamanı gelmiş) barlar. */
+export function closedBars(bars, tf = 'D', now = Date.now()) {
+  const real = bars.filter((b) => !isSyntheticBar(b));
+  const done = real.filter((b) => barCloseAt(b.time, tf) <= now);
+  return done.length >= 20 ? done : real;
+}
+
+/** BIST seans açılış/kapanış anları (TRT 10:00–18:10); diğer piyasalarda gün sınırı. */
+export function sessionWindow(barTime, isBist = true) {
+  const d = dayStart(barTime);
+  if (!isBist) return { sessionOpen: new Date(d).toISOString(), sessionClose: new Date(d + DAY).toISOString() };
+  return {
+    sessionOpen: new Date(d + 10 * 3600_000).toISOString(),     // 10:00 TRT
+    sessionClose: new Date(d + 18 * 3600_000 + 10 * 60_000).toISOString(), // 18:10 TRT
+  };
+}
+
+/** Tüm analiz/fiyat yanıtlarında ortak meta zarfı (D1 + C1/C2/C3). */
+export function seriesMeta(bars = [], opts = {}) {
+  const tf = normTf(opts.tf ?? 'D');
+  const clean = opts.clean ?? cleanTail(bars);
+  const used = clean.bars;
+  const last = used.at(-1);
+  const span = used.length > 1 ? barSpanMs(used) : (FRAMES[tf]?.[1] ?? DAY);
+  const closedAt = last ? last.time + span : null;
+  const sc = opts.scorecard ?? null;
+  const volumeMissing = sc ? sc.dataQuality === 'volume_missing' : (used.length > 0 && used.slice(-20).every((b) => !(b.volume ?? 0)));
+  return {
+    source: 'Yahoo Finance (Cloudflare Worker)',
+    delayed: true,
+    timezone: 'Europe/Istanbul',
+    scoringProfile: 'full-v1',
+    seriesLimit: opts.seriesLimit ?? ANALYSIS_LIMIT,
+    barCount: used.length,
+    fetchedAt: new Date().toISOString(),
+    asOf: closedAt ? new Date(closedAt).toISOString() : null,
+    lastBarClosedAt: closedAt ? new Date(closedAt).toISOString() : null,
+    ...(last ? sessionWindow(last.time, opts.isBist !== false) : {}),
+    syntheticBarsExcluded: clean.syntheticBarsExcluded ?? 0,
+    cleanTailApplied: Boolean(clean.cleanTailApplied),
+    ...(volumeMissing ? { dataQuality: 'volume_missing' } : { dataQuality: 'ok' }),
+    disclaimer: 'Veriler gecikmelidir; yatırım tavsiyesi değildir.',
+    ...(opts.extra ?? {}),
+  };
 }
 
 function gramFrom(onsBars, fxBars) {
@@ -161,10 +212,22 @@ export async function getBars(query, tf = 'D', limit = 180, { phoneCall = null, 
 
 export async function getQuote(query, opts = {}) {
   const { asset, bars } = await getBars(query, 'D', 40, opts);
-  if (!bars.length) throw new Error(`Fiyat alınamadı: ${asset.code}`);
-  const lastBar = bars.at(-1);
-  const prevBar = bars.at(-2) ?? lastBar;
+  const closed = closedBars(bars, 'D');
+  if (!closed.length) throw new Error(`Fiyat alınamadı: ${asset.code}`);
+  const lastBar = closed.at(-1);
+  const prevBar = closed.at(-2) ?? lastBar;
   const change = prevBar.close > 0 ? round(((lastBar.close / prevBar.close) - 1) * 100) : 0;
+  const clean = cleanTail(closed);
+  const sc = scorecard(clean.bars);
+  const meta = seriesMeta(bars, {
+    tf: 'D', clean, scorecard: sc, isBist: asset.market === 'BIST',
+    seriesLimit: 40,
+    extra: {
+      base: 'prevClose',
+      barClosedAt: new Date(barCloseAt(lastBar.time, 'D')).toISOString(),
+      syntheticExcludedTotal: bars.filter(isSyntheticBar).length,
+    },
+  });
   return {
     id: asset.id,
     code: asset.code,
@@ -177,7 +240,11 @@ export async function getQuote(query, opts = {}) {
     high: round(lastBar.high),
     low: round(lastBar.low),
     volume: lastBar.volume ?? 0,
-    time: new Date(lastBar.time).toISOString(),
+    time: new Date(barCloseAt(lastBar.time, 'D')).toISOString(),
+    base: 'prevClose',
+    barClosedAt: new Date(barCloseAt(lastBar.time, 'D')).toISOString(),
+    meta,
+    ...(meta.dataQuality === 'volume_missing' ? { dataQuality: 'volume_missing' } : {}),
   };
 }
 
@@ -193,7 +260,7 @@ export function searchAssets(query, limit = 20) {
 export function computeScanRow(code, allBars) {
   const asset = findAsset(`BIST:${code}`);
   if (!asset || !Array.isArray(allBars) || allBars.length < 30) return null;
-  const { bars } = cleanTail(allBars);
+  const { bars } = cleanTail(closedBars(allBars, 'D'));
   if (bars.length < 25) return null;
   const closes = bars.map((b) => b.close);
   const price = closes.at(-1);
@@ -226,7 +293,7 @@ export function computeScanRow(code, allBars) {
     scoringProfile: sc?.scoringProfile ?? 'full-v1',
     confidence: sc?.confidence ?? null,
     volumeConfirmed: sc?.volumeConfirmed ?? false,
-    asOf: new Date(bars.at(-1).time).toISOString(),
+    asOf: new Date(barCloseAt(bars.at(-1).time, 'D')).toISOString(),
     structureTrend: st.trend,
     support: sup ? round(sup.high) : null,
     resistance: res ? round(res.low) : null,
@@ -291,11 +358,10 @@ export async function scanBist(universe = 'bist30', filters = {}, opts = {}) {
     scannedAt: new Date().toISOString(),
     scoringProfile: 'full-v1',
     seriesLimit: ANALYSIS_LIMIT,
-    meta: {
-      source: 'Yahoo Finance (Cloudflare Worker)', delayed: true, timezone: 'Europe/Istanbul',
-      scoringProfile: 'full-v1', seriesLimit: ANALYSIS_LIMIT, cleanTailApplied: true,
-      disclaimer: 'Veriler gecikmelidir; yatırım tavsiyesi değildir.',
-    },
+    meta: seriesMeta([], {
+      tf: 'D', isBist: true,
+      extra: { syntheticBarsExcluded: null, cleanTailApplied: true, scanCount: rows.length },
+    }),
     breadth, matched: out.length, results: out.slice(0, limit),
   };
 }

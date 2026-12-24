@@ -1,0 +1,56 @@
+# Borsam v3
+
+BIST hisseleri, altın/gümüş ve döviz için grafik + çizim + yapay zekâ asistanı.
+Kişisel kullanım için Android uygulaması (Capacitor). v2'den farkı: **Çok varlıklı piyasa
+istasyonu** — BIST 100 ve hisselerle birlikte Gram Altın, Ons Altın, Ons Gümüş, Dolar/TL ve
+Euro/TL aynı grafik ekranında; üstte canlı piyasa şeridi, ana menüde takip listesi, kartlar,
+tarama tablosu, fiyat alarmları ve kategorili indikatör paneli.
+
+## v3'te neler var
+- **Piyasa şeridi:** BIST 100 · Dolar/TL · Gram Altın · Ons Altın · Ons Gümüş · Euro/TL canlı kartları (dokununca grafiği açar).
+- **Ana menü:** piyasa özeti kartı, hızlı işlemler (Piyasayı özetle · Teknik skor · Çoklu zaman dilimi · AI ile özel çiz · Günün tablosu · İndikatörler), son açılanlar, sparkline'lı takip listesi, alarm zili her satırda.
+- **Günün tablosu:** takip listesindeki varlıklardan 1G/1A performans + teknik skor tablosu.
+- **Fiyat alarmları:** varlık başına ≥/≤ seviyesi; tetiklenince tek seferlik bildirim (ülke içi yerel, sunucusuz).
+- **İndikatör paneli:** Trend / Osilatörler / Hacim / Volatilite grupları, aç-kapat işaretleri, EMA20/SMA50/EMA200 hızlı tuşları, "yapay zekâya indikatör yazdır" satırı.
+- **Teknik skor kartı (0-100):** trend, momentum, konum, hacim/oynaklık bileşenleriyle yerel hesap; AI bağlamına da gider.
+- **Çoklu zaman dilimi özeti:** saatlik → haftalık yapı/RSI/MACD uyumu.
+- **Komutlar:** `altın aç`, `ons altın günlük`, `gümüşe destek çiz`, `dolar`, `piyasayı özetle`, `teknik skorumu göster`, `çoklu zaman dilimini özetle`, `altın ve gümüşü karşılaştır`…
+- **Görsel soru (vision):** grafik fotoğrafı/görsel ekleyip modele inceletebilirsin (`vision` görevi, görsel 3 MB altına küçültülür).
+- **Yedek davranış:** AI cevap veremezse uygulama çökmez; aynı bağlamdan yerel teknik özet (skor, destek/direnç, RSI, MACD, Bollinger) gösterilir.
+
+## Klasörler
+| Yol | İçerik |
+|---|---|
+| `src/main.js` | Ekran, ana menü, şerit, sohbet, alarmlar ve komutların çalıştırılması |
+| `src/assets.js` | Varlık kataloğu: BIST + `EMTIA:*` + `FX:*`, takma adlar ("altın", "dolar"…) |
+| `src/yahoo.js` | Çok piyasalı sağlayıcı (BIST dilimleri, GC=F/SI=F, USDTRY=X); gram altın sentezi |
+| `src/ai.js` | **`/v1/ask` istemcisi** (aşağıdaki sözleşme), önbellek, eşzamanlılık sınırı, hata tablosu |
+| `src/analysis.js` | Seviye, trend, formasyon, EMA/MACD/Bollinger, pivot-noktaları (P1…), performans |
+| `src/scorecard.js` | 0-100 teknik skor kartı |
+| `src/indicators.js` | İndikatör grupları + hızlı MA seçimleri |
+| `src/draw.js` | Hazır çizim araçları ve yapay zekânın hisseye özel çizimi (`sketch`) |
+| `src/commands.js` | Yapay zekâsız anlaşılan Türkçe komutlar |
+| `src/alerts.js` | Yerel fiyat alarmı kuralları |
+| `src/net.js`, `src/keyboard.js` | Ağ katmanı (Capacitor köprüsü/önizleme), çizim klavye davranışı |
+| `src/symbols.json` | BIST hisse ve endeks listesi |
+| `server.mjs` | Yalnızca önizleme: `www` sunumu + Yahoo vekili + `/ai` AI vekili (env anahtar) |
+| `test/` | Birim + canlı testler (`npm test`, gerçek veriyle `CANLI=1 npm test`) |
+| `ARASTIRMA.md` | Rakip araştırması ve v3'e yansımaları |
+
+## Kullanım
+- `npm ci`, ardından `npm run build && npm run dev`: tarayıcı önizlemesi (http://localhost:8080).
+- `SURUM=3 ./apk-yap.sh`: `apk/borsam.apk` üretir. Her sürümde sayıyı artır. Node 24+, JDK 21, Android SDK 37 + `imza/` gerekir.
+- Testler: `npm test` (25 test); canlı Yahoo doğrulaması: `CANLI=1 npm test`.
+
+## Gram altın nasıl hesaplanır?
+Gram altın sembolü Yahoo'da doğrudan yoktur. Uygulama **Ons Altın (GC=F, USD/ons) × USD/TRY ÷ 31,1034768**
+ile mum mum çarparak gram (TL/gr) serisi üretir. Ons Gümüş = `SI=F`, Dolar = `USDTRY=X`, Euro = `EURTRY=X`.
+
+## AI bağlantısı (sözleşme özeti)
+- Ana yol `POST /v1/ask`; `Authorization: Bearer <ASK anahtarı>`; model görev adı (`fleet/fast/deep/code/web/vision`), varsayılan `fleet`.
+- Uzun aradan sonra önce `GET /healthz` (en çok 120 sn uyandırma), sonra soru. SSE: `wait` bekletir, başarı yalnız `done` satırıdır; `problem` cevap alınamadığı anlamına gelir ve tekrar denenmez.
+- Sessizlik sınırı 45 sn, toplam sınır 200 sn. Hata tablosu: 400/422 ve 401 tekrar yok; 404 `model_not_found` ise bir kez `fleet`; 413 metni kısalt; 429+`Retry-After` bir kez bekle; 429 `ask_daily_limit_reached` UTC gece yarısına kadar bekle; 502/503/504 `problem` gibi.
+- Aynı anda en çok 2 AI isteği; aynı sorunun cevabı önbellekte (10 dk). İstemci hızlı tekrar döngüsü kurmaz.
+- `/v1/chat/completions` bu uygulamada kullanılmaz (akış/temperature gerekmiyor); ana anahtar da istenmez — yalnız ASK anahtarı girilir.
+- Telefonda adres+anahtar **Ayarlar** ekranından girilir, koda/loga/Git'e yazılmaz. Önizlemede `server.mjs` vekili `AI_BASE_URL`/`AI_API_KEY` ortam değişkenleriyle çalışır (`.env.example`).
+- Sohbet geçmişi sunucuda tutulmaz; uygulama son mesajları her seferinde `messages` ile gönderir. Görselde `image_url` (base64 data URL, <3 MB) kullanılır.

@@ -4,7 +4,7 @@
 import { PhoneRelay } from './relay-do.js';
 import { handleMcpJsonRpc, runTool } from './mcp.js';
 import { buildLlmsTxt, buildLlmsFull, buildGuideHtml, buildOpenApi } from './guide.js';
-import { getBars, getQuote, searchAssets, scanBist } from './market.js';
+import { scanBist } from './market.js';
 import { bistStatus } from './lib/market-status.js';
 
 export { PhoneRelay };
@@ -95,12 +95,22 @@ export default {
 
     // ---------- Herkese açık doküman & sağlık uçları ----------
     if (p === '/health') {
+      const configured = Boolean(env?.MCP_TOKEN || env?.READONLY_TOKEN);
+      // D3: token tanımlı değilse sağlık uç noktası 503 + configured:false döner.
+      if (!configured) {
+        return json({
+          ok: false, configured: false, reason: 'MCP_TOKEN missing',
+          service: 'borsam-mcp', version: '7.1.0',
+          fetchedAt: new Date().toISOString(),
+        }, 503);
+      }
       const ps = await phoneStatus();
       return json({
         ok: true,
+        configured: true,
         service: 'borsam-mcp',
         version: '7.1.0',
-        configured: Boolean(env?.MCP_TOKEN || env?.READONLY_TOKEN),
+        fetchedAt: new Date().toISOString(),
         bist: bistStatus(),
         phone: ps,
       });
@@ -127,13 +137,15 @@ export default {
     // ---------- Korumalı MCP ve REST uçları ----------
     const role = await authRole(request, env, false);
     if (!role) {
-      return json({
-        error: env?.MCP_TOKEN ? 'Yetkisiz istek. Authorization: Bearer <TOKEN> ekleyin.' : 'Sunucuda MCP_TOKEN tanımlanmamış.',
-        guide: `${origin}/guide`,
-      }, 401);
+      const msg = env?.MCP_TOKEN ? 'Yetkisiz istek. Authorization: Bearer <TOKEN> ekleyin.' : 'Sunucuda MCP_TOKEN tanımlanmamış.';
+      // D4: 401 her zaman Bearer challenge + MCP JSON-RPC -32001 taşır.
+      const body = p === '/mcp'
+        ? { jsonrpc: '2.0', id: null, error: { code: -32001, message: msg }, ok: false, data: null, warnings: [] }
+        : { ok: false, error: msg, data: null, warnings: [], guide: `${origin}/guide` };
+      return withCors(Response.json(body, { status: 401, headers: { 'WWW-Authenticate': 'Bearer realm="borsam"' } }));
     }
 
-    const ctx = { origin, role, phoneCall, phoneStatus };
+    const ctx = { origin, role, phoneCall, phoneStatus, fetchFn: env?.FETCH_FN ?? null };
 
     // MCP Streamable HTTP (JSON-RPC 2.0, tekil + batch istekler)
     if (p === '/mcp') {
@@ -153,18 +165,19 @@ export default {
 
     // Sade REST Uçları (/api/*)
     try {
-      if (p === '/api/status') return json({ bist: bistStatus(), phone: await phoneStatus(), role });
-      if (p === '/api/search') return json({ results: searchAssets(url.searchParams.get('q') || '', url.searchParams.get('limit') || 20) });
-      if (p.startsWith('/api/quote/')) {
-        const code = decodeURIComponent(p.slice('/api/quote/'.length));
-        return json(await getQuote(code, { phoneCall }));
-      }
+      const restTool = async (name, args) => {
+        const r = await runTool(name, args, ctx);
+        return json(JSON.parse(r.content?.[0]?.text || '{}'), r.isError ? 400 : 200);
+      };
+      if (p === '/api/status') return restTool('get_market_status', {});
+      if (p === '/api/search') return restTool('search_assets', { query: url.searchParams.get('q') || '', limit: url.searchParams.get('limit') || 20 });
+      if (p.startsWith('/api/quote/')) return restTool('get_quote', { symbol: decodeURIComponent(p.slice('/api/quote/'.length)) });
       if (p.startsWith('/api/candles/')) {
-        const code = decodeURIComponent(p.slice('/api/candles/'.length));
-        const tf = url.searchParams.get('tf') || 'D';
-        const limit = Number(url.searchParams.get('limit') || 80);
-        const { asset, tf: norm, bars } = await getBars(code, tf, limit, { phoneCall });
-        return json({ symbol: asset.id, timeframe: norm, count: bars.length, candles: bars });
+        return restTool('get_candles', {
+          symbol: decodeURIComponent(p.slice('/api/candles/'.length)),
+          timeframe: url.searchParams.get('tf') || 'D',
+          limit: Number(url.searchParams.get('limit') || 80),
+        });
       }
       if (p.startsWith('/api/analyze/')) {
         const code = decodeURIComponent(p.slice('/api/analyze/'.length));

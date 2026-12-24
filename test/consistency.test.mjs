@@ -33,7 +33,9 @@ test('get_full_analysis ve scan_bist aynı varlık için aynı skor, EMA ve tema
   assert.equal(row.ema50, full.facts.ema.ema50, 'H-08: EMA50 eşleşmeli');
   assert.equal(full.scorecard.scoringProfile, row.scoringProfile, 'skor profili eşleşmeli');
   assert.equal(full.meta.seriesLimit, ANALYSIS_LIMIT);
-  assert.equal(full.meta.cleanTailApplied, true);
+  assert.equal(typeof full.meta.cleanTailApplied, 'boolean');
+  assert.equal(full.meta.dataQuality, 'ok');
+  assert.ok(full.meta.asOf && full.meta.lastBarClosedAt && full.meta.sessionOpen && full.meta.sessionClose);
   assert.ok(full.meta.asOf && full.meta.fetchedAt && full.meta.timezone);
   const zone = full.supportResistance[0];
   const factZone = full.facts.bolgeler.find((z) => z.alt === zone.low && z.ust === zone.high);

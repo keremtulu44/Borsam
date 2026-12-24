@@ -1,0 +1,261 @@
+// Borsam v7 MCP Telefon Köprüsü (Cloudflare Durable Object wss://.../ws/phone istemcisi).
+// Split screen / son kullanılanlarda Android Foreground Service ile canlı kalır.
+import { registerPlugin } from '@capacitor/core';
+import { isApp } from './net.js';
+
+const McpBridgeNative = isApp ? registerPlugin('McpBridge') : null;
+
+export const PERMISSIONS = [
+  ['readonly', 'Salt Okunur'],
+  ['chart_alert', 'Grafik & Alarm'],
+  ['full', 'Tam Kontrol'],
+];
+
+const READONLY_METHODS = new Set(['get_phone_status', 'get_watchlist', 'proxy_yahoo']);
+const CHART_ALERT_METHODS = new Set([
+  ...READONLY_METHODS,
+  'open_asset', 'draw_layer', 'draw_custom_sketch', 'clear_drawings', 'capture_chart_image', 'manage_alerts',
+]);
+
+export function isMethodAllowed(method, params, permission = 'chart_alert') {
+  if (permission === 'full') return true;
+  if (permission === 'chart_alert') return CHART_ALERT_METHODS.has(method);
+  if (method === 'manage_alerts' && params?.action === 'list') return true;
+  return READONLY_METHODS.has(method);
+}
+
+export function cleanBaseUrl(raw) {
+  return String(raw ?? '').trim().replace(/\/+$/, '').replace(/^ws(s?):\/\//i, 'http$1://');
+}
+
+export function wsUrlFromBase(baseUrl, token) {
+  const b = cleanBaseUrl(baseUrl);
+  if (!b) return '';
+  const isHttp = /^http:\/\//i.test(b);
+  const isHttps = /^https:\/\//i.test(b);
+  if (!isHttp && !isHttps) return '';
+  const local = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(b);
+  // Token query param ile taşındığı için uzak sunucularda şifreli WSS zorunlu.
+  if (isHttp && !local) return '';
+  const ws = b.replace(/^http(s?):\/\//i, (_, s) => (s ? 'wss://' : 'ws://'));
+  return `${ws}/ws/phone?token=${encodeURIComponent(token || '')}`;
+}
+
+export function mcpConfigJson(baseUrl, token = '<MCP_TOKEN>') {
+  const b = cleanBaseUrl(baseUrl) || 'https://borsam-mcp.workers.dev';
+  return JSON.stringify({
+    mcpServers: {
+      borsam: {
+        type: 'http',
+        url: `${b}/mcp`,
+        headers: { Authorization: `Bearer ${token || '<MCP_TOKEN>'}` },
+      },
+    },
+  }, null, 2);
+}
+
+export class McpBridgeClient {
+  constructor({ handlers, onState = () => {}, getConfig = () => ({}) } = {}) {
+    this.handlers = handlers;
+    this.onState = onState;
+    this.getConfig = getConfig;
+    this.ws = null;
+    this.state = 'off'; // 'off' | 'connecting' | 'connected' | 'error'
+    this.lastError = '';
+    this.logs = []; // son 20 istek
+    this.pingTimer = null;
+    this.retryTimer = null;
+    this.wantOpen = false;
+    this.retryCount = 0;
+    this.connecting = false;
+
+    if (McpBridgeNative?.addListener) {
+      McpBridgeNative.addListener('stopped', () => {
+        this.disconnect({ fromNotification: true });
+      }).catch(() => {});
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => this.pushState());
+    }
+  }
+
+  emit() {
+    this.onState({
+      state: this.state,
+      foreground: typeof document !== 'undefined' ? !document.hidden : true,
+      lastError: this.lastError,
+      logs: this.logs,
+    });
+  }
+
+  pushLog(entry) {
+    this.logs = [{ at: new Date().toLocaleTimeString('tr-TR'), ...entry }, ...this.logs].slice(0, 20);
+    this.emit();
+  }
+
+  async syncNative(statusText) {
+    if (!McpBridgeNative) return;
+    try { await McpBridgeNative.updateStatus({ status: statusText }); } catch { /* yoksay */ }
+  }
+
+  pushState() {
+    if (this.ws?.readyState !== 1) return;
+    const cfg = this.getConfig();
+    const fg = typeof document !== 'undefined' ? !document.hidden : true;
+    try {
+      this.ws.send(JSON.stringify({
+        type: 'state',
+        foreground: fg,
+        permissions: cfg.permission || 'chart_alert',
+        activeAsset: this.handlers.getActiveAsset?.() ?? null,
+        appVersion: '7.0',
+      }));
+    } catch { /* yoksay */ }
+    this.syncNative(`Bağlı · ${fg ? 'Ön plan' : 'Arka plan'}`);
+  }
+
+  async connect() {
+    if (this.connecting) return;
+    const cfg = this.getConfig();
+    const base = cleanBaseUrl(cfg.url);
+    const token = String(cfg.token ?? '').trim();
+    const url = wsUrlFromBase(base, token);
+    if (!url) {
+      this.wantOpen = false;
+      this.state = 'error';
+      this.lastError = 'Güvenli HTTPS/WSS sunucu URL ve MCP Token gerekli.';
+      if (McpBridgeNative) {
+        try { await McpBridgeNative.stop(); } catch { /* yoksay */ }
+      }
+      this.emit();
+      return;
+    }
+    this.connecting = true;
+    this.wantOpen = true;
+    clearTimeout(this.retryTimer);
+    this.state = 'connecting';
+    this.lastError = '';
+    this.emit();
+
+    if (McpBridgeNative) {
+      try { await McpBridgeNative.start({ status: 'MCP sunucusuna bağlanılıyor…' }); } catch { /* yoksay */ }
+    }
+
+    try {
+      if (this.ws) { try { this.ws.close(1000, 'reconnect'); } catch { /* yoksay */ } }
+      const ws = new WebSocket(url);
+      this.ws = ws;
+
+      ws.onopen = () => {
+        this.connecting = false;
+        this.retryCount = 0;
+        this.state = 'connected';
+        this.lastError = '';
+        this.pushState();
+        this.emit();
+        clearInterval(this.pingTimer);
+        this.pingTimer = setInterval(() => {
+          if (ws.readyState === 1) {
+            try {
+              ws.send(JSON.stringify({
+                type: 'ping',
+                foreground: typeof document !== 'undefined' ? !document.hidden : true,
+                permissions: this.getConfig().permission || 'chart_alert',
+                activeAsset: this.handlers.getActiveAsset?.() ?? null,
+              }));
+            } catch { /* yoksay */ }
+          }
+        }, 25_000);
+      };
+
+      ws.onmessage = (ev) => this.handleMessage(ws, ev.data);
+
+      ws.onerror = () => {
+        this.lastError = 'Bağlantı hatası (URL veya Token kontrol edin).';
+      };
+
+      ws.onclose = (ev) => {
+        this.connecting = false;
+        clearInterval(this.pingTimer);
+        if (this.ws === ws) this.ws = null;
+        if (!this.wantOpen) {
+          this.state = 'off';
+          this.emit();
+          return;
+        }
+        this.state = 'connecting';
+        this.lastError = ev.code === 1006 ? 'Bağlantı koptu, yeniden deneniyor…' : '';
+        this.emit();
+        this.syncNative('Yeniden bağlanıyor…');
+        const wait = Math.min(30_000, 2_000 * 2 ** Math.min(this.retryCount++, 4));
+        this.retryTimer = setTimeout(() => { if (this.wantOpen) this.connect(); }, wait);
+      };
+    } catch (e) {
+      this.connecting = false;
+      this.wantOpen = false;
+      this.state = 'error';
+      this.lastError = e.message || String(e);
+      if (McpBridgeNative) {
+        try { await McpBridgeNative.stop(); } catch { /* yoksay */ }
+      }
+      this.emit();
+    }
+  }
+
+  async disconnect({ fromNotification = false } = {}) {
+    this.wantOpen = false;
+    this.connecting = false;
+    clearTimeout(this.retryTimer);
+    clearInterval(this.pingTimer);
+    if (this.ws) {
+      try { this.ws.close(1000, 'user_stop'); } catch { /* yoksay */ }
+      this.ws = null;
+    }
+    this.state = 'off';
+    this.lastError = '';
+    if (!fromNotification && McpBridgeNative) {
+      try { await McpBridgeNative.stop(); } catch { /* yoksay */ }
+    }
+    this.emit();
+  }
+
+  async handleMessage(ws, raw) {
+    let msg;
+    try { msg = JSON.parse(String(raw)); } catch { return; }
+    if (msg?.type !== 'cmd' || !msg.id || !msg.method) return;
+
+    const t0 = Date.now();
+    const cfg = this.getConfig();
+    const perm = cfg.permission || 'chart_alert';
+    const reply = (ok, payload) => {
+      if (ws.readyState !== 1) return;
+      try {
+        ws.send(JSON.stringify({ type: 'reply', id: msg.id, ok, ...(ok ? { result: payload } : { error: String(payload) }) }));
+      } catch { /* soket kapanmış olabilir */ }
+    };
+
+    if (!isMethodAllowed(msg.method, msg.params, perm)) {
+      const err = `İzin reddedildi: ${msg.method} (profil: ${perm})`;
+      this.pushLog({ method: msg.method, ok: false, ms: 0, note: 'izin' });
+      return reply(false, err);
+    }
+
+    let timer;
+    try {
+      const fn = this.handlers[msg.method];
+      if (typeof fn !== 'function') throw new Error(`Desteklenmeyen komut: ${msg.method}`);
+      // Sunucu zaman aşımından (15-20 sn) önce yanıt üret; bekleyen komut birikmesin.
+      const res = await Promise.race([
+        Promise.resolve().then(() => fn(msg.params ?? {})),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Komut zaman aşımı (17 sn).')), 17_000); }),
+      ]);
+      clearTimeout(timer);
+      this.pushLog({ method: msg.method, ok: true, ms: Date.now() - t0 });
+      reply(true, res);
+    } catch (e) {
+      clearTimeout(timer);
+      this.pushLog({ method: msg.method, ok: false, ms: Date.now() - t0, note: e.message });
+      reply(false, e.message || String(e));
+    }
+  }
+}

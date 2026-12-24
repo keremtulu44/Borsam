@@ -1,0 +1,23 @@
+{
+  "name": "borsam",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node server.mjs",
+    "build": "vite build --outDir www --emptyOutDir",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/app": "^9.0.3",
+    "@capacitor/core": "^9.2.1",
+    "@luxalgo/vela": "^0.11.5",
+    "@luxalgo/vela-pinets": "^0.3.7",
+    "pinets": "^0.13.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.2.1",
+    "vite": "^8.4.5"
+  }
+}
