@@ -1,0 +1,16 @@
+# Workspace / indirilen paketler (asla commit edilmez)
+extracted/
+google_drive/
+package/
+*.zip
+*.apk
+imza/
+*.jks
+*.properties
+
+# Cloudflare Worker
+node_modules/
+.dev.vars
+.env
+.env.*
+.wrangler/

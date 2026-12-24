@@ -1,0 +1,199 @@
+// Borsam v7 Cloudflare Worker Giriş Noktası.
+// Açık: /health, /llms.txt, /llms-full.txt, /guide, /openapi.json
+// Korumalı (Bearer Token): POST /mcp, /api/*, WSS /ws/phone
+import { PhoneRelay } from './relay-do.js';
+import { handleMcpJsonRpc, runTool } from './mcp.js';
+import { buildLlmsTxt, buildLlmsFull, buildGuideHtml, buildOpenApi } from './guide.js';
+import { getBars, getQuote, searchAssets, scanBist } from './market.js';
+import { bistStatus } from './lib/market-status.js';
+
+export { PhoneRelay };
+
+const CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, Accept, Mcp-Session-Id',
+};
+
+const withCors = (res) => {
+  const h = new Headers(res.headers);
+  for (const [k, v] of Object.entries(CORS)) h.set(k, v);
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
+};
+
+const json = (data, status = 200) => withCors(Response.json(data, { status }));
+
+/** Sabit uzunlukta SHA-256 özetleri üzerinde sabit zamanlı karşılaştırma (uzunluk sızıntısı yok). */
+async function timingSafeEqual(a, b) {
+  const enc = new TextEncoder();
+  const [ha, hb] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(String(a ?? ''))),
+    crypto.subtle.digest('SHA-256', enc.encode(String(b ?? ''))),
+  ]);
+  const x = new Uint8Array(ha), y = new Uint8Array(hb);
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
+  return diff === 0;
+}
+
+/** İstekten token rolünü çıkarır: 'full' | 'readonly' | null */
+async function authRole(request, env, allowQueryToken = false) {
+  const fullTok = env?.MCP_TOKEN;
+  const roTok = env?.READONLY_TOKEN;
+  if (!fullTok && !roTok) return null; // Token tanımlanmadan erişim kapalı (güvenli varsayılan)
+
+  const hdr = request.headers.get('Authorization') || '';
+  let tok = hdr.startsWith('Bearer ') ? hdr.slice(7).trim() : '';
+  if (!tok && allowQueryToken) {
+    tok = new URL(request.url).searchParams.get('token') || '';
+  }
+  if (!tok) return null;
+  // Her iki karşılaştırma da (tanımlıysa) çalıştırılır; kısa devre ile rol/uzunluk sızmaz.
+  const [isFull, isRo] = await Promise.all([
+    fullTok ? timingSafeEqual(tok, fullTok) : Promise.resolve(false),
+    roTok ? timingSafeEqual(tok, roTok) : Promise.resolve(false),
+  ]);
+  if (isFull) return 'full';
+  if (isRo) return 'readonly';
+  return null;
+}
+
+function getRelayStub(env) {
+  const id = env.PHONE_RELAY.idFromName('primary-phone');
+  return env.PHONE_RELAY.get(id);
+}
+
+export default {
+  async fetch(request, env) {
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+
+    const url = new URL(request.url);
+    const origin = url.origin;
+    const p = url.pathname.replace(/\/+$/, '') || '/';
+
+    const relayStub = env?.PHONE_RELAY ? getRelayStub(env) : null;
+    const phoneStatus = async () => {
+      if (!relayStub) return { phoneConnected: false, phoneForeground: false };
+      try {
+        const r = await relayStub.fetch('https://relay.internal/internal/status');
+        return await r.json();
+      } catch {
+        return { phoneConnected: false, phoneForeground: false };
+      }
+    };
+    const phoneCall = async (method, params = {}, timeoutMs = 15_000) => {
+      if (!relayStub) throw new Error('Telefon Relay Durable Object bağlı değil.');
+      const r = await relayStub.fetch('https://relay.internal/internal/call', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ method, params, timeoutMs }),
+      });
+      const data = await r.json();
+      if (!data.ok) throw new Error(data.error || `Telefon hatası (${r.status})`);
+      return data.result;
+    };
+
+    // ---------- Herkese açık doküman & sağlık uçları ----------
+    if (p === '/health') {
+      const ps = await phoneStatus();
+      return json({
+        ok: true,
+        service: 'borsam-mcp',
+        version: '7.0.0',
+        configured: Boolean(env?.MCP_TOKEN || env?.READONLY_TOKEN),
+        bist: bistStatus(),
+        phone: ps,
+      });
+    }
+    if (p === '/llms.txt') {
+      return withCors(new Response(buildLlmsTxt(origin), { headers: { 'Content-Type': 'text/plain; charset=utf-8' } }));
+    }
+    if (p === '/llms-full.txt') {
+      return withCors(new Response(buildLlmsFull(origin), { headers: { 'Content-Type': 'text/markdown; charset=utf-8' } }));
+    }
+    if (p === '/guide' || p === '/') {
+      return withCors(new Response(buildGuideHtml(origin), { headers: { 'Content-Type': 'text/html; charset=utf-8' } }));
+    }
+    if (p === '/openapi.json') return json(buildOpenApi(origin));
+
+    // ---------- Telefon WebSocket Köprüsü (yalnız tam MCP_TOKEN) ----------
+    if (p === '/ws/phone') {
+      const role = await authRole(request, env, true);
+      if (role !== 'full') return json({ error: 'Yetkisiz telefon bağlantısı. MCP_TOKEN gerekir.' }, 401);
+      if (!relayStub) return json({ error: 'Telefon Relay Durable Object yapılandırılmamış.' }, 503);
+      return relayStub.fetch(request);
+    }
+
+    // ---------- Korumalı MCP ve REST uçları ----------
+    const role = await authRole(request, env, false);
+    if (!role) {
+      return json({
+        error: env?.MCP_TOKEN ? 'Yetkisiz istek. Authorization: Bearer <TOKEN> ekleyin.' : 'Sunucuda MCP_TOKEN tanımlanmamış.',
+        guide: `${origin}/guide`,
+      }, 401);
+    }
+
+    const ctx = { origin, role, phoneCall, phoneStatus };
+
+    // MCP Streamable HTTP (JSON-RPC 2.0, tekil + batch istekler)
+    if (p === '/mcp') {
+      if (request.method !== 'POST') return json({ error: 'POST bekleniyor (Streamable HTTP JSON-RPC).' }, 405);
+      let body;
+      try { body = await request.json(); } catch { return json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'JSON parse hatası.' } }, 400); }
+      if (Array.isArray(body)) {
+        if (!body.length) return json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Boş batch isteği.' } }, 400);
+        const results = (await Promise.all(body.map((item) => handleMcpJsonRpc(item, ctx)))).filter((r) => r !== null);
+        if (!results.length) return withCors(new Response(null, { status: 202 }));
+        return json(results);
+      }
+      const resp = await handleMcpJsonRpc(body, ctx);
+      if (resp === null) return withCors(new Response(null, { status: 202 }));
+      return json(resp);
+    }
+
+    // Sade REST Uçları (/api/*)
+    try {
+      if (p === '/api/status') return json({ bist: bistStatus(), phone: await phoneStatus(), role });
+      if (p === '/api/search') return json({ results: searchAssets(url.searchParams.get('q') || '', url.searchParams.get('limit') || 20) });
+      if (p.startsWith('/api/quote/')) {
+        const code = decodeURIComponent(p.slice('/api/quote/'.length));
+        return json(await getQuote(code, { phoneCall }));
+      }
+      if (p.startsWith('/api/candles/')) {
+        const code = decodeURIComponent(p.slice('/api/candles/'.length));
+        const tf = url.searchParams.get('tf') || 'D';
+        const limit = Number(url.searchParams.get('limit') || 80);
+        const { asset, tf: norm, bars } = await getBars(code, tf, limit, { phoneCall });
+        return json({ symbol: asset.id, timeframe: norm, count: bars.length, candles: bars });
+      }
+      if (p.startsWith('/api/analyze/')) {
+        const code = decodeURIComponent(p.slice('/api/analyze/'.length));
+        const tf = url.searchParams.get('tf') || 'D';
+        const res = await runTool('get_full_analysis', { symbol: code, timeframe: tf }, ctx);
+        const txt = res.content?.[0]?.text || '{}';
+        return json(JSON.parse(txt), res.isError ? 400 : 200);
+      }
+      if (p.startsWith('/api/scan/')) {
+        const univ = decodeURIComponent(p.slice('/api/scan/'.length));
+        const filters = {
+          preset: url.searchParams.get('preset') || 'all',
+          minRsi: url.searchParams.get('minRsi'),
+          maxRsi: url.searchParams.get('maxRsi'),
+          minVolumeRatio: url.searchParams.get('minVolumeRatio'),
+          minScore: url.searchParams.get('minScore'),
+          limit: url.searchParams.get('limit') || 30,
+        };
+        return json(await scanBist(univ, filters, { phoneCall }));
+      }
+      if (p === '/api/phone/command' && request.method === 'POST') {
+        if (role !== 'full') return json({ error: 'Telefon komutu için tam yetkili MCP_TOKEN gerekir.' }, 403);
+        const body = await request.json();
+        const result = await phoneCall(body.method, body.params ?? {}, body.timeoutMs ?? 15_000);
+        return json({ ok: true, result });
+      }
+      return json({ error: 'Uç nokta bulunamadı.', guide: `${origin}/guide` }, 404);
+    } catch (e) {
+      return json({ error: e.message || String(e) }, 500);
+    }
+  },
+};
