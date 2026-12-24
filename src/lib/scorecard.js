@@ -44,10 +44,25 @@ export function scorecard(bars) {
   if (f.atrYuzde > 4) vol -= 3; else if (f.atrYuzde > 0 && f.atrYuzde <= 2.5) vol += 2;
   add('Hacim / Oynaklık', vol, `Hacim ${f.sonMumHacimKati != null ? fmtTr(f.sonMumHacimKati, 1) + '×' : '–'}, ATR %${fmtTr(f.atrYuzde, 1)}`, 7);
 
-  const score = Math.max(0, Math.min(100, Math.round(50 + parts.reduce((s, p) => s + p.pts, 0))));
-  const label = score >= 65 ? 'Güçlü görünüm' : score >= 45 ? 'Nötr görünüm' : score >= 30 ? 'Zayıf görünüm' : 'Çok zayıf görünüm';
+  const raw = Math.max(0, Math.min(100, Math.round(50 + parts.reduce((s, p) => s + p.pts, 0))));
+  // Hacim teyidi olmadan tavan skor yanıltıcıdır: pozitif bileşenlerle 100/100'a ulaşmayı 85'te sınırla.
+  const volumeConfirmed = f.sonMumHacimKati != null && f.sonMumHacimKati >= 1.5;
+  const volPart = parts.find((p) => p.label === 'Hacim / Oynaklık');
+  const capped = !volumeConfirmed && (volPart?.pts ?? 0) >= 0 && raw > 85;
+  const score = capped ? 85 : raw;
+  const label = score >= 65
+    ? (capped ? 'Güçlü görünüm (hacim teyidi yok)' : 'Güçlü görünüm')
+    : score >= 45 ? 'Nötr görünüm' : score >= 30 ? 'Zayıf görünüm' : 'Çok zayıf görünüm';
   const tone = score >= 65 ? 'up' : score >= 45 ? 'mid' : 'down';
-  return { score, label, tone, parts, factsFiyat: f.fiyat };
+  // Güven: veri doluluğu + hacim teyidi + çok temaslı bölge + gösterge/konum kapsamı.
+  const confidence = Math.max(0, Math.min(100,
+    40
+    + (volumeConfirmed ? 25 : 0)
+    + (f.bolgeler.some((z) => z.temas >= 3) ? 15 : 0)
+    + (f.rsi14 != null && f.macd?.hist != null ? 10 : 0)
+    + (f.atrYuzde > 0 && f.atrYuzde <= 4 ? 10 : 0),
+  ));
+  return { score, label, tone, parts, factsFiyat: f.fiyat, confidence, volumeConfirmed, capped, scoringProfile: 'full-v1' };
 }
 
 export function scorecardText(bars, name) {

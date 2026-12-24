@@ -24,6 +24,10 @@ export const UNIVERSES = {
   bist50: { id: 'bist50', label: 'BIST 50', codes: BIST50 },
 };
 
+// Tüm analiz uçları (get_full_analysis, get_scorecard, scan_bist) aynı mum penceresini kullanır;
+// aksi halde aynı varlık için farklı skor / EMA / temas sayısı üretilir (H-02, H-03, H-08).
+export const ANALYSIS_LIMIT = 220;
+
 const MIN = 60_000, DAY = 86_400_000, TRT = 3 * 3600_000, OPEN = 9.5 * 3600_000;
 const FRAMES = {
   1: ['1m', MIN, 6], 5: ['5m', 5 * MIN, 59], 15: ['15m', 15 * MIN, 59], 30: ['30m', 30 * MIN, 59],
@@ -219,6 +223,10 @@ export function computeScanRow(code, allBars) {
     bollingerWidthPct: bol?.genislikYuzde ?? null,
     squeeze: bol?.genislikYuzde != null ? bol.genislikYuzde < 9 : false,
     score: sc?.score ?? null, scoreLabel: sc?.label ?? null,
+    scoringProfile: sc?.scoringProfile ?? 'full-v1',
+    confidence: sc?.confidence ?? null,
+    volumeConfirmed: sc?.volumeConfirmed ?? false,
+    asOf: new Date(bars.at(-1).time).toISOString(),
     structureTrend: st.trend,
     support: sup ? round(sup.high) : null,
     resistance: res ? round(res.low) : null,
@@ -237,7 +245,7 @@ export async function scanBist(universe = 'bist30', filters = {}, opts = {}) {
     while (idx < codes.length) {
       const code = codes[idx++];
       try {
-        const { bars } = await getBars(`BIST:${code}`, 'D', 120, opts);
+        const { bars } = await getBars(`BIST:${code}`, 'D', ANALYSIS_LIMIT, opts);
         const row = computeScanRow(code, bars);
         if (row) rows.push(row);
       } catch { /* tek sembol hatası tüm taramayı durdurmaz */ }
@@ -277,5 +285,17 @@ export async function scanBist(universe = 'bist30', filters = {}, opts = {}) {
     taban: rows.filter((r) => r.isTaban).length,
   };
   const limit = Math.min(50, Math.max(1, Number(filters.limit) || out.length || 30));
-  return { universe: u.id, label: u.label, scannedAt: new Date().toISOString(), breadth, matched: out.length, results: out.slice(0, limit) };
+  return {
+    ok: true,
+    universe: u.id, label: u.label,
+    scannedAt: new Date().toISOString(),
+    scoringProfile: 'full-v1',
+    seriesLimit: ANALYSIS_LIMIT,
+    meta: {
+      source: 'Yahoo Finance (Cloudflare Worker)', delayed: true, timezone: 'Europe/Istanbul',
+      scoringProfile: 'full-v1', seriesLimit: ANALYSIS_LIMIT, cleanTailApplied: true,
+      disclaimer: 'Veriler gecikmelidir; yatırım tavsiyesi değildir.',
+    },
+    breadth, matched: out.length, results: out.slice(0, limit),
+  };
 }

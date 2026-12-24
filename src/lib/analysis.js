@@ -463,7 +463,7 @@ export function facts(all) {
   // Gelişmiş yapı verileri (analiz.js zaten hesaplıyor; artık AI da görüyor!)
   const fib = bars.length >= 20 ? fibonacci(bars) : null;
   const ch = bars.length >= 30 ? channel(bars) : null;
-  const fvg = bars.length >= 20 ? fairValueGaps(bars, { max: 3 }).map((g) => ({ yon: g.up ? 'yukarı' : 'aşağı', alt: round(g.low), ust: round(g.high), mesafeYuzde: pctDiff(price, g.at) })) : [];
+  const fvg = bars.length >= 20 ? fairValueGaps(bars, { max: 4 }).map((g) => ({ yon: g.up ? 'yukarı' : 'aşağı', alt: round(g.low), ust: round(g.high), mesafeYuzde: pctDiff(price, g.at) })) : [];
   const ob = bars.length >= 25 ? orderBlocks(bars, { perSide: 1 }).map((o) => ({ yon: o.up ? 'alım' : 'satış', alt: round(o.low), ust: round(o.high), mesafeYuzde: pctDiff(price, o.at) })) : [];
   const liq = bars.length >= 25 ? liquidity(bars, { perSide: 1 }).map((l) => ({ tur: l.kind === 'high' ? 'tepe' : 'dip', fiyat: round(l.price), mesafeYuzde: pctDiff(price, l.price) })) : [];
   const plan = bars.length >= 60 ? tradePlan(bars) : null;
@@ -484,7 +484,14 @@ export function facts(all) {
     atr: round(a), atrYuzde: round((a / price) * 100),
     sonMumHacimKati: v20 ? round(last(vol) / v20) : null,
     hacimTrendi: v20 && v5 ? round(v5 / v20) : null,
-    ardisikMum: seri ? { yon: seriYon > 0 ? 'yükseliş' : 'düşüş', adet: seri } : null,
+    // `adet` kapanış→kapanış yönünü sayar; `sonYon` son mumun açılış→kapanış yönüdür.
+    // BIST günlük mumunda kapanış→kapanış yükselişi ile mum gövdesinin düşüşü aynı anda görülebilir.
+    ardisikMum: seri ? {
+      yon: seriYon > 0 ? 'yükseliş' : 'düşüş',
+      adet: seri,
+      sonYon: last(bars).close > last(bars).open ? 'yükseliş' : last(bars).close < last(bars).open ? 'düşüş' : 'yatay',
+      olculen: 'kapanis-kapanis',
+    } : null,
     aralik: {
       enDusuk: round(yrLow), enYuksek: round(yrHigh), mumSayisi: year.length,
       konumYuzde: yrSpan > 0 ? Math.round(((price - yrLow) / yrSpan) * 100) : 50,
