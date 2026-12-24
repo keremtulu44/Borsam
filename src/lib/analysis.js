@@ -5,6 +5,18 @@ const last = (a) => a[a.length - 1];
 const tr = (v, d = 2) => v.toLocaleString('tr-TR', { minimumFractionDigits: d, maximumFractionDigits: d });
 export const round = (v) => Math.round(v * 100) / 100;
 
+/** Ardışık bar zaman aralığının medyanı (ms): kapanış zamanını hesaplamak için. */
+export function barSpanMs(bars) {
+  const gaps = [];
+  for (let i = Math.max(1, bars.length - 30); i < bars.length; i++) {
+    const d = bars[i].time - bars[i - 1].time;
+    if (d > 0) gaps.push(d);
+  }
+  if (!gaps.length) return 86_400_000;
+  gaps.sort((a, b) => a - b);
+  return gaps[Math.floor(gaps.length / 2)];
+}
+
 export function sma(values, n) {
   if (values.length < n) return null;
   let s = 0;
@@ -42,13 +54,65 @@ export function rsi(closes, n = 14) {
   return 100 - 100 / (1 + g / l);
 }
 
-/** Bölünme/bedelsiz gibi düzeltilmemiş sıçramaların öncesini analiz dışı bırakır. */
+/** Bölünme/bedelsiz gibi düzeltilmemiş sıçramaların öncesini analiz dışı bırakır.
+ *  Ayrıca Yahoo'nun 15dk/1D serilerindeki `volume=0, O=H=L=C` yer tutucu barlarını
+ *  (seans ilk/açılış öncesi veya boş kapanış barları) göstergelerden ve skordan çıkarır (C1).
+ */
+export function isSyntheticBar(b) {
+  return Boolean(b) && (b.volume ?? 0) === 0 && b.open === b.high && b.high === b.low && b.low === b.close;
+}
+
 export function cleanTail(bars, limit = 0.3) {
-  for (let i = bars.length - 1; i > 0; i--) {
-    const jump = bars[i].open / bars[i - 1].close - 1;
-    if (Math.abs(jump) > limit) return { bars: bars.slice(i), jump: { time: bars[i].time, pct: round(jump * 100) } };
+  const placeholders = [];
+  const stripped = [];
+  for (const b of bars) {
+    if (isSyntheticBar(b)) placeholders.push(b.time);
+    else stripped.push(b);
   }
-  return { bars, jump: null };
+  const syntheticBarsExcluded = placeholders.length;
+  let jump = null;
+  let out = stripped;
+  for (let i = stripped.length - 1; i > 0; i--) {
+    const j = stripped[i].open / stripped[i - 1].close - 1;
+    if (Math.abs(j) > limit) {
+      out = stripped.slice(i);
+      jump = { time: stripped[i].time, pct: round(j * 100) };
+      break;
+    }
+  }
+  return {
+    bars: out,
+    jump,
+    syntheticBarsExcluded,
+    cleanTailApplied: jump != null || syntheticBarsExcluded > 0,
+    syntheticTimes: placeholders,
+  };
+}
+
+/** Tek zone motoru: cloud `draw_layer("destek")` ve `get_full_analysis` aynı bölgeleri üretir (B1).
+ *  Filtreler (E1): minTouches, exclude (ör. ["fibonacci"]), maxDistancePct.
+ */
+export function zoneSet(bars, opts = {}) {
+  const clean = cleanTail(bars);
+  const b = clean.bars;
+  if (b.length < 20) return { zones: [], barsUsed: b.length, zonesFrom: 'supportResistance', asOf: null, syntheticBarsExcluded: clean.syntheticBarsExcluded, cleanTailApplied: clean.cleanTailApplied };
+  const minTouches = Number.isFinite(Number(opts.minTouches)) ? Math.max(1, Math.round(Number(opts.minTouches))) : null;
+  const maxDistancePct = Number.isFinite(Number(opts.maxDistancePct)) ? Math.max(0, Number(opts.maxDistancePct)) : null;
+  const price = b.at(-1).close;
+  let zones = supportResistance(b).map((z) => ({
+    side: z.side, low: round(z.low), high: round(z.high), mid: round(z.mid),
+    touches: z.touches, from: z.from, to: z.to, rank: z.rank,
+  }));
+  if (minTouches != null) zones = zones.filter((z) => z.touches >= minTouches);
+  if (maxDistancePct != null) zones = zones.filter((z) => Math.abs(z.mid / price - 1) * 100 <= maxDistancePct);
+  return {
+    zones,
+    barsUsed: b.length,
+    zonesFrom: 'supportResistance',
+    asOf: new Date(b.at(-1).time).toISOString(),
+    syntheticBarsExcluded: clean.syntheticBarsExcluded,
+    cleanTailApplied: clean.cleanTailApplied,
+  };
 }
 
 /** Sağında ve solunda `w` mum boyunca aşılmamış tepe ve dipler. */
@@ -426,6 +490,9 @@ export function facts(all) {
   const back = (n) => (c.length > n ? round((price / c[c.length - 1 - n] - 1) * 100) : null);
   const m = (n) => { const v = sma(c, n); return v == null ? null : round(v); };
   const year = bars.slice(-250), vol = bars.map((b) => b.volume ?? 0), v20 = sma(vol.slice(0, -1), 20);
+  // C3: endekslerde (XU100/XU030/XBANK) Yahoo hacim dönmez; bileşeni null yapıp yeniden normalize ederiz.
+  const recentVol = vol.slice(-20);
+  const volumeMissing = recentVol.length === 0 || recentVol.every((v) => !v);
   const st = structure(bars), t = trendLines(bars), r = rsi(c);
   const m20 = m(20), m50 = m(50), m200 = m(200);
   const e20 = bars.length >= 20 ? round(emaSeries(c, 20).at(-1)) : null;
@@ -448,12 +515,16 @@ export function facts(all) {
     else break;
   }
   // Son 6 mumun sıkıştırılmış özeti (fitil / gövde / hacim katı)
-  const sonMumlar = bars.slice(-6).map((b) => {
+  const sonMumlar = bars.slice(-6).map((b, idx, arr) => {
     const rng = b.high - b.low || 1e-9;
     const body = Math.abs(b.close - b.open);
+    const i = bars.length - arr.length + idx;
+    const prevClose = i > 0 ? bars[i - 1].close : b.open;
     return {
       acilis: round(b.open), yuksek: round(b.high), dusuk: round(b.low), kapanis: round(b.close),
-      degisimYuzde: pctDiff(b.open, b.close),
+      // B2: mum değişimi önceki kapanışa göredir (degisim.mum1 ve performans.gunluk ile aynı).
+      degisimYuzde: pctDiff(prevClose, b.close),
+      govdeDegisimYuzde: pctDiff(b.open, b.close),
       ustFitilOran: round((b.high - Math.max(b.open, b.close)) / rng),
       altFitilOran: round((Math.min(b.open, b.close) - b.low) / rng),
       govdeOran: round(body / rng),
@@ -469,7 +540,12 @@ export function facts(all) {
   const plan = bars.length >= 60 ? tradePlan(bars) : null;
   const v5 = sma(vol.slice(0, -1), 5);
   return {
-    fiyat: round(price), degisim: { mum1: back(1), mum20: back(20), mum60: back(60) },
+    fiyat: round(price),
+    degisim: {
+      base: 'prevClose',
+      barClosedAt: new Date(last(bars).time + barSpanMs(bars)).toISOString(),
+      mum1: back(1), mum20: back(20), mum60: back(60),
+    },
     ortalama: { mum20: m20, mum50: m50, mum200: m200 },
     ema: { ema20: e20, ema50: e50, capraz: e20 != null && e50 != null ? (e20 >= e50 ? 'EMA20 ≥ EMA50 (pozitif)' : 'EMA20 < EMA50 (negatif)') : null },
     ortalamaMesafeYuzde: { mum20: pctDiff(m20, price), mum50: pctDiff(m50, price), mum200: pctDiff(m200, price) },
@@ -477,13 +553,17 @@ export function facts(all) {
     macd: macd(c),
     bollinger: bol ? {
       ...bol,
-      durum: bol.konum >= 0.85 ? 'üst banda yakın' : bol.konum <= 0.15 ? 'alt banda yakın' : 'bant ortasında',
+      durum: bol.konum >= 0.80 ? 'üst banda yakın'
+        : bol.konum >= 0.60 ? 'üst yarı'
+          : bol.konum > 0.40 ? 'orta'
+            : bol.konum >= 0.20 ? 'alt yarı' : 'alt banda yakın',
       rejim: bol.genislikYuzde != null && bol.genislikYuzde < 8 ? 'sıkışma' : bol.genislikYuzde > 22 ? 'genişleme' : 'normal',
     } : null,
     performans: performance(bars),
     atr: round(a), atrYuzde: round((a / price) * 100),
     sonMumHacimKati: v20 ? round(last(vol) / v20) : null,
     hacimTrendi: v20 && v5 ? round(v5 / v20) : null,
+    volumeMissing,
     // `adet` kapanış→kapanış yönünü sayar; `sonYon` son mumun açılış→kapanış yönüdür.
     // BIST günlük mumunda kapanış→kapanış yükselişi ile mum gövdesinin düşüşü aynı anda görülebilir.
     ardisikMum: seri ? {

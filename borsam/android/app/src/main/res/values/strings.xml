@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Borsam</string>
+    <string name="title_activity_main">Borsam</string>
+    <string name="package_name">tr.borsam.app</string>
+    <string name="custom_url_scheme">tr.borsam.app</string>
+</resources>

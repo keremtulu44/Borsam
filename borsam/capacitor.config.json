@@ -1,0 +1,15 @@
+{
+  "appId": "tr.borsam.app",
+  "appName": "Borsam",
+  "webDir": "www",
+  "backgroundColor": "#080a0f",
+  "android": {
+    "webContentsDebuggingEnabled": false
+  },
+  "plugins": {
+    "SystemBars": {
+      "style": "DARK",
+      "initialViewportFitValueHint": "cover"
+    }
+  }
+}

@@ -14,3 +14,17 @@ node_modules/
 .env
 .env.*
 .wrangler/
+
+# Android uygulama kaynağı: yalnızca temiz kaynak dosyaları commit edilir
+borsam/node_modules/
+borsam/www/
+borsam/dist/
+borsam/android/app/src/main/assets/public/
+borsam/android/app/build/
+borsam/android/build/
+borsam/android/.gradle/
+borsam/android/local.properties
+borsam/imza/
+borsam/.env
+borsam/.env.*
+borsam/v9-unsigned.apk

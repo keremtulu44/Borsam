@@ -1,0 +1,2191 @@
+import { VelaWorkspace } from '@luxalgo/vela/workspace';
+import { registerLocale } from '@luxalgo/vela/plugin';
+import tr from '@luxalgo/vela/locales/tr';
+import { PineWorkerEngine } from '@luxalgo/vela-pinets';
+import { App } from '@capacitor/app';
+import { SystemBars } from '@capacitor/core';
+import { isApp, getJson } from './net.js';
+import { McpBridgeClient, PERMISSIONS, cleanBaseUrl, mcpConfigJson } from './mcp-bridge.js';
+import { MarketProvider, findSymbol, normTf, quoteAsset, barsOf } from './yahoo.js';
+import { ALL_ASSETS, EXTRA_ASSETS, findAsset, storageKeyOf, fmtPrice, assetsMentioned } from './assets.js';
+import { AutoDraw, tools, isTool, toolTitle, normalizeSketch } from './draw.js';
+import { DrawCursor } from './cursor.js';
+import { captureChartJpeg, compressImageFile } from './vision.js';
+import { orchestrate, extractJson } from './orchestrator.js';
+import {
+  PRESETS, UNIVERSES, loadScanCache, scanUniverse, scanBreadth,
+  filterScanRows, isScannerQuery, detectUniverse, shortlistForAi, PICKER_SYSTEM,
+} from './scanner.js';
+import { bistStatus } from './market-status.js';
+import { facts, anchors, cleanTail, performance, sparkPath } from './analysis.js';
+import { scorecard } from './scorecard.js';
+import { INDICATOR_GROUPS, MA_PRESETS } from './indicators.js';
+import { parse, plain, INDICATORS } from './commands.js';
+import { makeAlert, checkAlerts, bigMoves } from './alerts.js';
+import * as ai from './ai.js';
+import { keepEditorOpen } from './keyboard.js';
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...kids);
+  return e;
+};
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(`borsam.${k}`)) ?? d; } catch { return d; } };
+const save = (k, v) => { try { localStorage.setItem(`borsam.${k}`, JSON.stringify(v)); } catch { /* depolama dolu */ } };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const num = (v, d = 2) => Number(v).toLocaleString('tr-TR', { minimumFractionDigits: d, maximumFractionDigits: d });
+const pct = (v) => `${v <= -0.005 ? '−' : v >= 0.005 ? '+' : ''}%${num(Math.abs(v))}`;
+const spanPrice = (a, b, assetObj) => {
+  const fa = assetObj ? fmtPrice(a, assetObj) : num(a);
+  const fb = assetObj ? fmtPrice(b, assetObj) : num(b);
+  return fa === fb ? fa : `${fa} – ${fb}`;
+};
+const TF = { 1: '1 dk', 5: '5 dk', 15: '15 dk', 30: '30 dk', 60: '1 saat', 120: '2 saat', 240: '4 saat', D: 'Günlük', W: 'Haftalık', M: 'Aylık' };
+const TAPE = ['BIST:XU100', 'FX:USDTRY', 'EMTIA:GRAMALTIN', 'EMTIA:ONSALTIN', 'EMTIA:GUMUS', 'FX:EURTRY'];
+const TAPE_SHORT = { XU100: 'BIST 100', USDTRY: 'USD/TRY', GRAMALTIN: 'GRAM', ONSALTIN: 'ONS', GUMUS: 'GÜMÜŞ', EURTRY: 'EUR/TRY' };
+const shortCode = (a) => (a ? ({ GRAMALTIN: 'GRAM ALTIN', ONSALTIN: 'ONS ALTIN' }[a.code] ?? a.code) : '');
+
+// ---------- SVG ikon yardımcıları ----------
+const svg = (d, cls = '') => {
+  const s = el('span');
+  s.innerHTML = `<svg viewBox="0 0 24 24"${cls ? ` class="${cls}"` : ''}><path d="${d}"/></svg>`;
+  return s.firstChild;
+};
+const ICONS = {
+  altin: 'M12 3l2.5 5.5L20 9l-4 4 1 6-5-2.8L7 19l1-6L4 9l5.5-.5z',
+  gumus: 'M6 6h12l-1.5 12h-9zM6 6l3 12M18 6l-3 12M8.5 10h7M8 14h8',
+  dolar: 'M12 3v18M16.5 6.5c-.8-1.2-2.4-1.8-4.5-1.8-2.8 0-4.5 1.4-4.5 3.3 0 4.4 9.3 2.4 9.3 6.6 0 2-1.9 3.4-4.8 3.4-2.2 0-4-.9-4.9-2.2',
+  euro: 'M15.5 4.5c-.8-.9-2-1.3-3.4-1.3C8.2 3.2 5 6.7 5 12s3.2 8.8 7.1 8.8c1.4 0 2.6-.4 3.4-1.3M3.5 10h8M4 14h7',
+  hisse: 'M4 17 9 10l3.5 3L17 6M14 6h3v3',
+  star: 'm12 4.2 2.3 4.8 5.3.7-3.9 3.6 1 5.2-4.7-2.6-4.7 2.6 1-5.2-3.9-3.6 5.3-.7z',
+  bell: 'M18 9a6 6 0 1 0-12 0c0 6-2.5 7-2.5 7h17S18 15 18 9',
+  spark: 'm12 3 1.9 5.3L19 10l-5.1 1.7L12 17l-1.9-5.3L5 10l5.1-1.7z',
+  line: 'M4 18 20 6M4 12h16M4 6h8',
+  layers: 'm12 3 9 4.5-9 4.5-9-4.5zM3 12l9 4.5 9-4.5M3 16.5l9 4.5 9-4.5',
+  shield: 'M12 3l7 3v5c0 5-3 8.5-7 10-4-1.5-7-5-7-10V6z',
+  check: 'm5 12 5 5 9-10',
+  chevron: 'm9 6 6 6-6 6',
+  trash: 'M3 6h18M9 6V4h6v2M7 6l1 14h8l1-14',
+  minus: 'M6 12h12',
+};
+const avIcon = (a, cls = '') => { const s = el('span', { className: `av ${cls}`.trim() }); s.append(svg(ICONS[a?.icon] ?? a ?? ICONS.hisse)); return s; };
+
+// ---------- Durum ----------
+// Varsayılan bağlantı biçimi artık 'chat' (/v1/chat/completions); /v1/ask yedek olarak Ayarlar'da.
+const loadedSettings = load('settings', {});
+const settings = {
+  url: '',
+  key: '',
+  model: 'auto',
+  depth: 'deep',
+  theme: 'dark',
+  mcp: { url: '', token: '', permission: 'chart_alert', autoStart: false },
+  ...loadedSettings,
+  apiMode: loadedSettings?.apiMode === 'ask' ? 'ask' : 'chat',
+};
+settings.mcp = { url: '', token: '', permission: 'chart_alert', autoStart: false, ...(loadedSettings?.mcp ?? {}) };
+const migrateWatch = (w) => (Array.isArray(w) ? w : [])
+  .map((x) => (String(x).includes(':') ? String(x).toUpperCase() : `BIST:${String(x).toUpperCase()}`))
+  .filter((x) => findAsset(x));
+let watch = migrateWatch(load('watch', null) ?? ['BIST:XU100', 'FX:USDTRY', 'EMTIA:GRAMALTIN', 'BIST:THYAO', 'BIST:ASELS', 'BIST:GARAN']);
+let alerts = load('alerts', []);
+let recent = (load('recent', []) ?? []).filter((id) => findAsset(id));
+const recordRecent = (id) => { if (!findAsset(id)) return; recent = [id, ...recent.filter((x) => x !== id)].slice(0, 6); save('recent', recent); };
+
+let activeAssetId = findAsset(load('lastAsset', 'BIST:THYAO'))?.id ?? 'BIST:THYAO';
+let activeTf = 'D';
+let pendingImage = null;
+let marketCtx = null;
+let mtfCtx = null;
+let bulkCtx = null;
+const prevTape = new Map();
+const lastBigNotified = {};
+const sparkCache = new Map();
+const tapeQuotes = new Map();
+let previewProxyAvailable = null;
+
+// Görünüm durumu: 'home' | 'markets' | 'ai' | 'chart'
+let currentView = 'home';
+let lastHubView = 'home';
+let scanUniv = 'bist30';
+let scanPreset = 'all';
+let scanState = loadScanCache('bist30'); // null ise açılışta sıfır ağ isteği!
+let scanAbort = null;
+let scanRunning = false;
+let penArmed = false;
+
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const paintTheme = () => {
+  document.documentElement.dataset.theme = settings.theme;
+  document.querySelector('meta[name=theme-color]').content = settings.theme === 'dark' ? '#080a0f' : '#f6f7f9';
+  if (isApp) SystemBars.setStyle({ style: settings.theme === 'dark' ? 'DARK' : 'LIGHT' });
+};
+paintTheme();
+
+// ---------- Lazy Vela Grafik Motoru (ilk açılışta yüklenmez!) ----------
+let ws = null;
+let auto = null;
+let cursor = null;
+let chartBooting = null;
+let currentChartAsset = activeAssetId;
+const scripts = new Map();
+const keepScripts = () => save('pine', [...scripts.values()]);
+
+const hasChart = () => Boolean(ws?.chart);
+const chart = () => ws?.chart ?? null;
+const rawSymbol = () => chart()?.market?.symbol ?? activeAssetId;
+const assetId = () => {
+  if (!hasChart()) return activeAssetId;
+  const s = String(rawSymbol());
+  if (s.includes(':')) { const [m, c] = s.split(':'); return `${m.toUpperCase()}:${c.toUpperCase()}`; }
+  return findAsset(s)?.id ?? `BIST:${s.toUpperCase()}`;
+};
+const asset = () => findAsset(assetId());
+const ticker = () => asset()?.code ?? assetId().replace(/^.*:/, '');
+const tf = () => (hasChart() ? (normTf(chart().market.timeframe) ?? 'D') : activeTf);
+const storeKey = () => storageKeyOf(assetId());
+const getCursor = () => {
+  if (!hasChart()) return null;
+  if (!cursor) cursor = new DrawCursor(chart, $('chart'), { calm });
+  return cursor;
+};
+
+const keep = () => {
+  if (!hasChart() || !auto || assetId() !== currentChartAsset) return;
+  save(`draw.${storeKey()}`, chart().drawings.toJSON());
+  save(`auto.${storeKey()}`, auto.owned);
+};
+
+async function addPine(code) {
+  await ensureChart();
+  const r = await Promise.race([
+    chart().runIndicator(code, { language: 'pine' }),
+    sleep(30_000).then(() => ({ ok: false, error: 'Kod 30 saniyede bitmedi.' })),
+  ]);
+  if (r.ok) { scripts.set(r.handle.id, code); keepScripts(); }
+  return r;
+}
+
+let localeReady = false;
+async function ensureChart(targetId = activeAssetId) {
+  if (ws) return ws;
+  if (chartBooting) { await chartBooting; return ws; }
+  chartBooting = (async () => {
+    if (!localeReady) { registerLocale(tr); localeReady = true; }
+    activeAssetId = findAsset(targetId)?.id ?? activeAssetId;
+    currentChartAsset = activeAssetId;
+    ws = new VelaWorkspace('#chart', {
+      layout: false,
+      symbol: activeAssetId,
+      timeframe: { D: '1D', M: '1M' }[activeTf] ?? activeTf,
+      bars: 500,
+      live: true,
+      theme: settings.theme,
+      locale: 'tr',
+      timezone: 'exchange',
+      providers: {
+        bist: () => new MarketProvider('BIST'),
+        emtia: () => new MarketProvider('EMTIA'),
+        fx: () => new MarketProvider('FX'),
+      },
+      engines: { pine: () => new PineWorkerEngine() },
+      timeframes: ['5', '15', '30', '60', '240', '1D', 'W', '1M'],
+      persist: 'borsam.workspace',
+      watermark: false,
+      topbar: { left: ['timeframes', 'style', 'undo-redo'], right: ['screenshot'] },
+      drawings: { clearOnSymbolChange: true },
+    });
+    keepEditorOpen($('chart'));
+    auto = new AutoDraw(chart, load(`auto.${storeKey()}`, {}));
+    cursor = new DrawCursor(chart, $('chart'), { calm });
+
+    for (const ev of ['drawing:created', 'drawing:edited', 'drawing:removed', 'drawing:history']) {
+      chart().on(ev, keep);
+    }
+    chart().on('indicator:removed', ({ id }) => { if (scripts.delete(id)) keepScripts(); });
+    chart().on('market:changed', () => {
+      const next = assetId();
+      activeAssetId = next;
+      activeTf = tf();
+      if (next !== currentChartAsset) {
+        currentChartAsset = next;
+        save('lastAsset', next);
+        auto = new AutoDraw(chart, load(`auto.${storeKey()}`, {}));
+        chart().drawings.fromJSON(load(`draw.${storeKey()}`, null));
+        markTape();
+        mtfCtx = null;
+        syncAiAssetPill();
+      }
+      syncMbar();
+      header();
+      refreshHeaderScore();
+    });
+
+    await Promise.race([chart().ready(), sleep(15_000)]);
+    const savedDraw = load(`draw.${storeKey()}`, null);
+    if (savedDraw) { try { chart().drawings.fromJSON(savedDraw); } catch { /* sessiz */ } }
+    buildTape();
+    markTape();
+    syncMbar();
+    // Eski kayıtlı Pine kodlarını arka planda geri yükle
+    const oldPine = load('pine', []);
+    if (oldPine.length) {
+      (async () => { for (const c of oldPine) await addPine(c); })();
+    }
+  })();
+  try { await chartBooting; } finally { chartBooting = null; }
+  return ws;
+}
+
+// ---------- Mum Verisi (grafik açılmadan da çalışır!) ----------
+let loaded = { key: '', at: 0, bars: [] };
+const bars = () => loaded.bars;
+async function ready({ needChart = false } = {}) {
+  const id = assetId();
+  const curTf = tf();
+  const key = `${id}|${curTf}`;
+  if (needChart) {
+    await ensureChart(id);
+    await Promise.race([chart().ready(), sleep(20_000)]);
+  } else if (hasChart()) {
+    await Promise.race([chart().ready(), sleep(10_000)]);
+  }
+  if (loaded.key === key && Date.now() - loaded.at < 60_000 && loaded.bars.length) return;
+  const a = findAsset(id);
+  let got = [];
+  try { got = await new MarketProvider(a?.market ?? 'BIST').getBars(a?.code ?? ticker(), curTf, { limit: 500 }); } catch { /* aşağıda bildirilir */ }
+  if (!got.length) throw new Error('Bu varlığın verisi gelmedi. İnternetini kontrol et veya biraz sonra tekrar dene.');
+  loaded = { key, at: Date.now(), bars: got };
+}
+async function arrive(ok) { for (let i = 0; i < 300 && !ok(); i++) await sleep(50); await ready({ needChart: true }); }
+
+// ---------- Görünüm Yönetimi (home / markets / ai / chart) ----------
+function activeLogEl() { return currentView === 'ai' ? $('ai-hub-log') : $('log'); }
+function scrollChatEnd() {
+  const log = activeLogEl();
+  if (log) log.scrollTop = log.scrollHeight;
+}
+
+function goView(next) {
+  if (currentView !== 'chart' && currentView !== next) lastHubView = currentView;
+  currentView = next;
+  document.body.dataset.view = next;
+
+  $('view-home').hidden = next !== 'home';
+  $('view-markets').hidden = next !== 'markets';
+  $('view-ai').hidden = next !== 'ai';
+  $('view-chart').hidden = next !== 'chart';
+  $('hub-top').hidden = next === 'chart';
+  $('bnav').hidden = next === 'chart';
+  $('dock').hidden = next === 'home' || next === 'markets';
+  if (next === 'home' || next === 'markets') $('imgchip').hidden = true;
+  else syncImageChip();
+
+  for (const btn of document.querySelectorAll('#bnav [data-nav]')) {
+    if (btn.dataset.nav === next) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  }
+
+  if (next === 'home') renderHome();
+  else if (next === 'markets') renderMarkets();
+  else if (next === 'ai') {
+    syncAiAssetPill();
+    refreshAiStatus();
+    if (!$('ai-hub-log').childElementCount) renderWelcomeInto($('ai-hub-log'));
+  } else if (next === 'chart') {
+    syncMbar();
+    header();
+    markTape();
+    requestAnimationFrame(() => { try { window.dispatchEvent(new Event('resize')); } catch { /* sessiz */ } });
+  }
+}
+
+for (const btn of document.querySelectorAll('#bnav [data-nav]')) {
+  btn.onclick = () => goView(btn.dataset.nav);
+}
+$('btn-back').onclick = () => {
+  $('chat').hidden = true;
+  $('chat').classList.remove('low');
+  goView(lastHubView || 'home');
+};
+
+// ---------- BIST Durum Rozeti & Tema ----------
+function paintBistStatus() {
+  const st = bistStatus();
+  const pill = $('bist-pill');
+  const txt = $('bist-pill-txt');
+  if (!pill || !txt) return;
+  pill.classList.toggle('open', st.open);
+  pill.title = st.detail;
+  txt.textContent = st.label;
+}
+paintBistStatus();
+setInterval(() => { if (!document.hidden) paintBistStatus(); }, 60_000);
+
+$('btn-theme').onclick = () => {
+  settings.theme = settings.theme === 'dark' ? 'light' : 'dark';
+  save('settings', settings);
+  paintTheme();
+  if (ws) ws.setTheme(settings.theme);
+  showToast(settings.theme === 'dark' ? 'Koyu tema' : 'Açık tema');
+};
+
+// ---------- AI Durum Rozeti ----------
+async function refreshAiStatus() {
+  const hasDirect = Boolean(ai.baseUrl(settings.url) && (settings.key || !isApp));
+  let txt = 'Yerel mod', cls = 'status-pill local';
+  if (hasDirect) {
+    txt = ai.apiModeOf(settings) === 'chat' ? 'Chat API' : 'AI Bağlı';
+    cls = 'status-pill live';
+  } else if (!isApp) {
+    if (previewProxyAvailable == null) previewProxyAvailable = await ai.probePreviewStatus();
+    if (previewProxyAvailable) { txt = 'AI Hazır'; cls = 'status-pill live'; }
+  }
+  for (const id of ['chat-sub', 'ai-status-pill']) {
+    const elNode = $(id);
+    if (elNode) { elNode.textContent = txt; elNode.className = cls; }
+  }
+}
+
+// ---------- Mini Grafikli Satır Bileşeni (Ana Ekran + Piyasalar) ----------
+function makeSparkSvg(bs) {
+  if (!bs?.length) return null;
+  const closes = bs.map((x) => x.close);
+  const d = sparkPath(closes, 58, 22);
+  if (!d) return null;
+  const up = closes.at(-1) >= closes[0];
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 58 22');
+  s.setAttribute('class', up ? 'up' : 'down');
+  s.setAttribute('aria-hidden', 'true');
+  const pl = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+  pl.setAttribute('points', d);
+  pl.setAttribute('fill', 'none');
+  pl.setAttribute('stroke', 'currentColor');
+  pl.setAttribute('stroke-width', '1.6');
+  pl.setAttribute('stroke-linejoin', 'round');
+  pl.setAttribute('stroke-linecap', 'round');
+  s.append(pl);
+  return s;
+}
+
+function makeWatchRow(a, { live = true } = {}) {
+  const priceEl = el('strong', { textContent: '…' });
+  const chgEl = el('span', { className: 'chg-pill', textContent: '–' });
+  const spark = el('span', { className: 'wrow-spark' });
+  const starBtn = el('button', {
+    type: 'button',
+    className: 'wrow-star',
+    ariaLabel: watch.includes(a.id) ? `${a.name} listeden çıkar` : `${a.name} takip listesine ekle`,
+    onclick: (e) => {
+      e.stopPropagation();
+      toggleWatch(a.id);
+      starBtn.setAttribute('aria-pressed', String(watch.includes(a.id)));
+      if (currentView === 'home') renderHome();
+    },
+  }, svg(ICONS.star));
+  starBtn.setAttribute('aria-pressed', String(watch.includes(a.id)));
+
+  const mainBtn = el('button', {
+    type: 'button',
+    className: 'wrow-main',
+    onclick: () => openAsset(a.id, { switchToChart: true }).catch((e) => showToast('Hata', e.message)),
+  },
+  avIcon(a),
+  el('span', { className: 'wrow-id' },
+    el('strong', { textContent: shortCode(a) }),
+    el('small', { textContent: a.name })),
+  spark,
+  el('span', { className: 'wrow-num' }, priceEl, chgEl));
+
+  const row = el('div', { className: 'wrow' }, mainBtn, starBtn);
+
+  const paintRow = (q) => {
+    if (!q || q.price == null) return;
+    priceEl.textContent = fmtPrice(q.price, a);
+    if (q.change != null) {
+      chgEl.textContent = pct(q.change);
+      chgEl.className = `chg-pill ${q.change < 0 ? 'down' : 'up'}`;
+    }
+  };
+  if (tapeQuotes.has(a.id)) paintRow(tapeQuotes.get(a.id));
+  if (live) {
+    quoteAsset(a.id).then((q) => { tapeQuotes.set(a.id, q); paintRow(q); }).catch(() => { if (priceEl.textContent === '…') priceEl.textContent = '–'; });
+    const cached = sparkCache.get(a.id);
+    if (cached && Date.now() - cached.at < 300_000) {
+      const s = makeSparkSvg(cached.bars);
+      if (s) spark.replaceChildren(s);
+    } else {
+      barsOf(a.id, 'D', 30).then((bs) => {
+        sparkCache.set(a.id, { at: Date.now(), bars: bs });
+        const s = makeSparkSvg(bs);
+        if (s) spark.replaceChildren(s);
+      }).catch(() => {});
+    }
+  }
+  return row;
+}
+
+function toggleWatch(id) {
+  const added = !watch.includes(id);
+  watch = added ? [...watch, id] : watch.filter((x) => x !== id);
+  save('watch', watch);
+  if (hasChart()) header();
+  showToast(added ? 'Takip listesine eklendi' : 'Listeden çıkarıldı', findAsset(id)?.name ?? id);
+}
+
+// ---------- Görünüm 1: Ana Ekran ----------
+function renderPulse() {
+  const box = $('home-pulse');
+  box.replaceChildren(...TAPE.map((id) => {
+    const a = findAsset(id);
+    const q = tapeQuotes.get(id);
+    const pEl = el('span', { className: 'pc-price', textContent: q?.price != null ? fmtPrice(q.price, a) : '…' });
+    const cEl = el('span', { className: `pc-chg ${q?.change != null ? (q.change < 0 ? 'down' : 'up') : ''}`, textContent: q?.change != null ? pct(q.change) : ' ' });
+    return el('button', {
+      type: 'button',
+      className: 'pulse-card',
+      onclick: () => openAsset(id, { switchToChart: true }).catch((e) => showToast('Hata', e.message)),
+    }, el('span', { className: 'pc-name', textContent: TAPE_SHORT[a.code] ?? a.code }), pEl, cEl);
+  }));
+}
+
+function renderResumeCard() {
+  const slot = $('home-resume-slot');
+  const lastId = recent[0] ?? activeAssetId;
+  const a = findAsset(lastId);
+  if (!a) { slot.replaceChildren(); return; }
+  const q = tapeQuotes.get(a.id);
+  slot.replaceChildren(el('div', { className: 'resume-card' },
+    el('button', {
+      type: 'button',
+      className: 'resume-main',
+      onclick: () => openAsset(a.id, { switchToChart: true }).catch((e) => showToast('Hata', e.message)),
+    },
+    el('span', { className: 'resume-kicker', textContent: 'Son Grafik' }),
+    el('strong', { textContent: `${shortCode(a)}${q?.price != null ? ` · ${fmtPrice(q.price, a)}` : ''}` })),
+    el('div', { className: 'resume-acts' },
+      el('button', {
+        type: 'button',
+        className: 'resume-btn',
+        textContent: 'Grafik',
+        onclick: () => openAsset(a.id, { switchToChart: true }).catch((e) => showToast('Hata', e.message)),
+      }),
+      el('button', {
+        type: 'button',
+        className: 'resume-btn ai',
+        textContent: '✦ Analiz',
+        onclick: () => {
+          activeAssetId = a.id;
+          syncAiAssetPill();
+          goView('ai');
+          submit(`${a.code} grafik analizi ve çizim`);
+        },
+      }))));
+}
+
+function renderHome() {
+  renderPulse();
+  renderResumeCard();
+  $('home-watch-count').textContent = String(watch.length);
+  const wl = $('home-watch');
+  if (!watch.length) {
+    wl.replaceChildren(el('p', { className: 'note', style: 'text-align:center;padding:18px 8px', textContent: 'Takip listen boş. Piyasalar sekmesinden yıldızla varlık ekleyebilirsin.' }));
+    return;
+  }
+  wl.replaceChildren(...watch.map((id) => findAsset(id)).filter(Boolean).map((a) => makeWatchRow(a, { live: true })));
+}
+
+$('home-search-btn').onclick = () => {
+  goView('markets');
+  setTimeout(() => $('markets-search').focus(), 40);
+};
+$('home-see-all').onclick = () => goView('markets');
+
+// ---------- Görünüm 2: Piyasalar (BIST 30 / 50 Radar & İndikatör Tarayıcı) ----------
+function initRadarPresets() {
+  const box = $('radar-presets');
+  if (!box || box.childElementCount) return;
+  for (const [id, lbl] of PRESETS) {
+    const b = el('button', {
+      type: 'button',
+      textContent: lbl,
+      onclick: () => {
+        scanPreset = id;
+        for (const x of box.querySelectorAll('button')) x.setAttribute('aria-selected', String(x === b));
+        renderMarkets();
+      },
+    });
+    b.setAttribute('role', 'tab');
+    b.setAttribute('aria-selected', String(id === scanPreset));
+    box.append(b);
+  }
+}
+
+function customFilterValues() {
+  return {
+    minRsi: $('cf-min-rsi')?.value ?? '',
+    maxRsi: $('cf-max-rsi')?.value ?? '',
+    minVol: $('cf-min-vol')?.value ?? '',
+    minScore: $('cf-min-score')?.value ?? '',
+  };
+}
+
+function renderBreadth(rows) {
+  const wrap = $('scan-breadth');
+  if (!rows?.length) { wrap.hidden = true; return; }
+  const b = scanBreadth(rows);
+  const pctOf = (n) => `${((n / Math.max(1, b.total)) * 100).toFixed(1)}%`;
+  const extra = [
+    b.tavan ? `${b.tavan} tavan` : '',
+    b.taban ? `${b.taban} taban` : '',
+  ].filter(Boolean).join(' · ');
+  wrap.replaceChildren(
+    el('div', { className: 'breadth-labels' },
+      el('span', { className: 'up', textContent: `↑ ${b.up} yükselen` }),
+      el('span', { className: 'hub-meta', textContent: extra || `${b.flat} yatay` }),
+      el('span', { className: 'down', textContent: `↓ ${b.down} düşen` })),
+    el('div', { className: 'breadth-bar' },
+      el('i', { className: 'b-up', style: `width:${pctOf(b.up)}` }),
+      el('i', { className: 'b-flat', style: `width:${pctOf(b.flat)}` }),
+      el('i', { className: 'b-down', style: `width:${pctOf(b.down)}` })));
+  wrap.hidden = false;
+}
+
+function makeRadarRow(r) {
+  const a = findAsset(r.id);
+  const chgCls = r.gunluk == null ? '' : r.gunluk < 0 ? 'down' : 'up';
+  const tags = [];
+  if (r.isTavan) tags.push(el('span', { className: 'rtag up', textContent: 'Tavan' }));
+  if (r.isTaban) tags.push(el('span', { className: 'rtag down', textContent: 'Taban' }));
+  if (r.rsi14 != null) tags.push(el('span', { className: `rtag ${r.rsi14 < 35 ? 'up' : r.rsi14 > 70 ? 'down' : ''}`, textContent: `RSI ${r.rsi14}` }));
+  if (r.hacimKati != null) tags.push(el('span', { className: `rtag ${r.hacimKati >= 1.5 ? 'warn' : ''}`, textContent: `${num(r.hacimKati, 1)}× H` }));
+  if (r.emaBull === true) tags.push(el('span', { className: 'rtag up', textContent: 'EMA+' }));
+  if (r.sikisma) tags.push(el('span', { className: 'rtag ai', textContent: 'Sıkışma' }));
+
+  const scoreTone = r.skor == null ? 'mid' : r.skor >= 65 ? 'up' : r.skor <= 40 ? 'down' : 'mid';
+  const starBtn = el('button', {
+    type: 'button',
+    className: 'wrow-star',
+    ariaLabel: watch.includes(r.id) ? `${r.name} listeden çıkar` : `${r.name} takip listesine ekle`,
+    onclick: (e) => {
+      e.stopPropagation();
+      toggleWatch(r.id);
+      starBtn.setAttribute('aria-pressed', String(watch.includes(r.id)));
+    },
+  }, svg(ICONS.star));
+  starBtn.setAttribute('aria-pressed', String(watch.includes(r.id)));
+
+  const mainBtn = el('button', {
+    type: 'button',
+    className: 'wrow-main',
+    onclick: () => openAsset(r.id, { switchToChart: true }).catch((e) => showToast('Hata', e.message)),
+  },
+  el('span', { className: `score-pill ${scoreTone}`, style: 'min-width:34px;text-align:center', textContent: r.skor != null ? String(r.skor) : '–' }),
+  el('span', { className: 'wrow-id' },
+    el('strong', { textContent: r.code }),
+    el('small', { textContent: r.name }),
+    el('span', { className: 'rrow-tags' }, ...tags)),
+  el('span', { className: 'wrow-num' },
+    el('strong', { textContent: a ? fmtPrice(r.fiyat, a) : num(r.fiyat) }),
+    el('span', { className: `chg-pill ${chgCls}`, textContent: r.gunluk != null ? pct(r.gunluk) : '–' })));
+
+  return el('div', { className: 'wrow' }, mainBtn, starBtn);
+}
+
+async function runRadarScan(universe = scanUniv, { force = true } = {}) {
+  if (scanRunning) return;
+  scanUniv = universe;
+  for (const b of document.querySelectorAll('[data-univ]')) b.setAttribute('aria-pressed', String(b.dataset.univ === universe));
+  scanRunning = true;
+  const ac = new AbortController();
+  scanAbort = ac;
+  $('btn-scan-run').disabled = true;
+  $('scan-progress').hidden = false;
+  $('scan-prog-fill').style.width = '0%';
+  $('scan-prog-txt').textContent = `${UNIVERSES[universe].label} taranıyor…`;
+  try {
+    const res = await scanUniverse(universe, {
+      force,
+      signal: ac.signal,
+      onProgress: ({ done, total, code }) => {
+        $('scan-prog-fill').style.width = `${Math.round((done / total) * 100)}%`;
+        $('scan-prog-txt').textContent = `${done}/${total} · ${code} hesaplanıyor…`;
+      },
+    });
+    scanState = res;
+    renderMarkets();
+    showToast(`${res.label} tarandı`, `${res.rows.length} hisse analiz edildi`);
+  } catch (e) {
+    if (e?.name === 'AbortError') showToast('Tarama durduruldu');
+    else showToast('Tarama hatası', e.message);
+  } finally {
+    scanRunning = false;
+    scanAbort = null;
+    $('btn-scan-run').disabled = false;
+    $('scan-progress').hidden = true;
+  }
+}
+
+function renderMarkets() {
+  initRadarPresets();
+  const q = plain($('markets-search').value.trim());
+  $('markets-clear').hidden = !q;
+  $('radar-controls').hidden = Boolean(q);
+  const box = $('markets-list');
+
+  // Arama yazıldığında TÜM 630+ hisse / emtia / döviz anında listelenir
+  if (q) {
+    const starts = ALL_ASSETS.filter((s) => plain(s.code).startsWith(q));
+    const rest = ALL_ASSETS.filter((s) => !plain(s.code).startsWith(q) && (plain(s.name).includes(q) || assetsMentioned($('markets-search').value).includes(s.id)));
+    const seen = new Set();
+    const hits = [...starts, ...rest].filter((a) => (seen.has(a.id) ? false : (seen.add(a.id), true))).slice(0, 50);
+    if (!hits.length) {
+      box.replaceChildren(el('p', { className: 'note', style: 'text-align:center;padding:24px 8px', textContent: 'Eşleşen varlık bulunamadı.' }));
+      return;
+    }
+    box.replaceChildren(...hits.map((a, i) => makeWatchRow(a, { live: i < 16 })));
+    return;
+  }
+
+  // Radar modu: önbellekte taze tarama yoksa kullanıcıdan "Tara" ister (açılışta sıfır ağ isteği!)
+  const cached = scanState?.universe === scanUniv ? scanState : loadScanCache(scanUniv);
+  if (cached) scanState = cached;
+  if (!scanState || scanState.universe !== scanUniv || !scanState.rows?.length) {
+    $('scan-breadth').hidden = true;
+    $('scan-meta').textContent = `${UNIVERSES[scanUniv].label} hazır · istek üzerine taranır`;
+    $('btn-scan-run').textContent = 'Tara';
+    box.replaceChildren(el('div', { className: 'scan-empty' },
+      el('strong', { textContent: `${UNIVERSES[scanUniv].label} İndikatör Radarı` }),
+      el('p', { textContent: 'Tek dokunuşla tavan/dip, hacim patlaması, RSI aşırı satım, EMA kesişimi, Bollinger sıkışması ve teknik skor taraması yapar.' }),
+      el('button', { type: 'button', className: 'btn main', textContent: `${UNIVERSES[scanUniv].label} Tara`, onclick: () => runRadarScan(scanUniv) })));
+    return;
+  }
+
+  $('btn-scan-run').textContent = 'Yenile';
+  const mins = Math.max(0, Math.round((Date.now() - scanState.at) / 60_000));
+  const filtered = filterScanRows(scanState.rows, scanPreset, customFilterValues());
+  $('scan-meta').textContent = `${scanState.label} · ${filtered.length}/${scanState.rows.length} hisse · ${mins === 0 ? 'az önce' : `${mins} dk önce`}`;
+  renderBreadth(scanState.rows);
+
+  if (!filtered.length) {
+    box.replaceChildren(el('p', { className: 'note', style: 'text-align:center;padding:24px 8px', textContent: 'Bu filtreye uyan hisse bulunamadı. Filtreleri gevşetebilir veya sıfırlayabilirsin.' }));
+    return;
+  }
+  box.replaceChildren(...filtered.map(makeRadarRow));
+}
+
+$('markets-search').oninput = renderMarkets;
+$('markets-clear').onclick = () => { $('markets-search').value = ''; renderMarkets(); $('markets-search').focus(); };
+for (const b of document.querySelectorAll('[data-univ]')) {
+  b.onclick = () => {
+    scanUniv = b.dataset.univ;
+    for (const x of document.querySelectorAll('[data-univ]')) x.setAttribute('aria-pressed', String(x === b));
+    scanState = loadScanCache(scanUniv);
+    renderMarkets();
+  };
+}
+$('btn-scan-run').onclick = () => runRadarScan(scanUniv, { force: true });
+$('btn-scan-stop').onclick = () => scanAbort?.abort();
+$('btn-custom-filter').onclick = () => {
+  const p = $('custom-filter-panel');
+  const open = p.hidden;
+  p.hidden = !open;
+  $('btn-custom-filter').setAttribute('aria-expanded', String(open));
+};
+for (const id of ['cf-min-rsi', 'cf-max-rsi', 'cf-min-vol', 'cf-min-score']) $(id).oninput = renderMarkets;
+$('btn-cf-reset').onclick = () => {
+  for (const id of ['cf-min-rsi', 'cf-max-rsi', 'cf-min-vol', 'cf-min-score']) $(id).value = '';
+  scanPreset = 'all';
+  for (const x of document.querySelectorAll('#radar-presets button')) x.setAttribute('aria-selected', String(x.textContent === 'Tümü'));
+  renderMarkets();
+};
+$('btn-scan-ai').onclick = () => {
+  const uLabel = UNIVERSES[scanUniv].label;
+  const presetLabel = PRESETS.find(([k]) => k === scanPreset)?.[1] ?? 'Genel';
+  goView('ai');
+  submit(`${uLabel} hisselerini tara (${presetLabel} filtresiyle) ve en iyi 5 adayı gerekçeleriyle öner`);
+};
+
+function renderOpportunityCards(picks, rowsByCode, summary = '', meta = '') {
+  const wrap = el('div', { className: 'msg card-msg' });
+  wrap.append(el('div', { className: 'card-kicker', textContent: 'Radar · AI Fırsat Seçimi' }));
+  if (summary) wrap.append(el('p', { style: 'margin:0 0 6px;font-size:12.5px;color:var(--text-2)', textContent: summary }));
+  const list = el('div', { className: 'pick-list' });
+  for (const pk of picks.slice(0, 5)) {
+    const row = rowsByCode.get(String(pk.code ?? '').toUpperCase());
+    if (!row) continue;
+    const chgCls = row.gunluk == null ? '' : row.gunluk < 0 ? 'down' : 'up';
+    list.append(el('div', { className: 'pick-card' },
+      el('div', { className: 'pick-head' },
+        el('strong', { textContent: `${row.code} · ${row.name}` }),
+        el('span', { className: `chg-pill ${chgCls}`, textContent: `${row.gunluk != null ? pct(row.gunluk) : '–'} · Skor ${row.skor ?? '–'}` })),
+      el('div', { className: 'pick-reason', textContent: pk.reason || `RSI ${row.rsi14 ?? '–'}, Hacim ${row.hacimKati != null ? `${num(row.hacimKati, 1)}×` : '–'}.` }),
+      el('div', { className: 'pick-meta', textContent: [pk.level || (row.destek ? `D ${row.destek} / R ${row.direnc ?? '–'}` : ''), pk.risk ? `Risk: ${pk.risk}` : ''].filter(Boolean).join(' · ') }),
+      el('button', {
+        type: 'button',
+        className: 'pick-cta',
+        textContent: 'Grafiği Aç & Çiz →',
+        onclick: async () => {
+          await openAsset(row.id, { switchToChart: true });
+          submit(`${row.code} destek ve direnç çiz`);
+        },
+      })));
+  }
+  wrap.append(list);
+  if (meta) wrap.append(el('div', { className: 'msg-meta' }, el('span', { textContent: meta })));
+  activeLogEl().append(wrap);
+  scrollChatEnd();
+}
+
+async function runAiStockPicker(query, signal = null) {
+  const univ = detectUniverse(query);
+  const uLabel = UNIVERSES[univ].label;
+  const bar = makeOrchBar(() => currentAbort?.abort());
+  const t0 = Date.now();
+  try {
+    // 1) Önbellek yoksa otomatik tarama başlat!
+    let data = loadScanCache(univ);
+    if (!data) {
+      bar.update({ step: 1, total: 3, label: `${uLabel} taranıyor…` });
+      data = await scanUniverse(univ, {
+        signal,
+        onProgress: ({ done, total, code }) => bar.update({ step: 1, total: 3, label: `${uLabel} taranıyor (${done}/${total}) · ${code}` }),
+      });
+      scanUniv = univ;
+      scanState = data;
+    } else {
+      bar.update({ step: 1, total: 3, label: `${uLabel} önbellekten alındı (${data.rows.length} hisse)` });
+    }
+    if (signal?.aborted) { bar.stop(); return; }
+
+    // 2) Kodla filtrelenmiş ilk 12 adayı çıkar
+    bar.update({ step: 2, total: 3, label: 'En güçlü adaylar filtreleniyor…' });
+    const filtered = filterScanRows(data.rows, 'all', customFilterValues());
+    const shortlist = shortlistForAi(filtered.length ? filtered : data.rows, query, 12);
+    const byCode = new Map(data.rows.map((r) => [r.code.toUpperCase(), r]));
+
+    // 3) AI bağlıysa derin modele sor; bağlı değilse yerel ilk 5 adayı kartlarla göster
+    const directConfigured = Boolean(ai.baseUrl(settings.url) && (settings.key || !isApp));
+    let canUseAi = directConfigured;
+    if (!canUseAi && !isApp) {
+      if (previewProxyAvailable == null) previewProxyAvailable = await ai.probePreviewStatus();
+      canUseAi = previewProxyAvailable;
+    }
+
+    if (!canUseAi) {
+      bar.stop();
+      const picks = shortlist.slice(0, 5).map((s) => ({
+        code: s.kod,
+        reason: `RSI ${s.rsi14 ?? '–'}, Hacim ${s.hacimKati != null ? `${num(s.hacimKati, 1)}×` : '–'}, EMA ${s.emaBull ? 'pozitif' : 'zayıf'}, yapı ${s.yapi}.`,
+        level: s.destek ? `D ${s.destek} / R ${s.direnc ?? '–'}` : '',
+        risk: s.rsi14 > 70 ? 'Aşırı alım bölgesinde' : s.sikisma ? 'Kırılım yönü teyidi beklenir' : 'Yatırım tavsiyesi değildir',
+      }));
+      renderOpportunityCards(picks, byCode, `${uLabel} içinden kodla süzülen ilk 5 aday (AI bağlı olmadığı için yerel sıralandı).`, `Yerel tarama · ${((Date.now() - t0) / 1000).toFixed(1).replace('.', ',')} sn`);
+      return;
+    }
+
+    bar.update({ step: 3, total: 3, label: 'AI en iyi 5 adayı seçiyor…' });
+    const r = await ai.ask({
+      settings,
+      model: 'deep',
+      text: `KULLANICI İSTEĞİ: ${query}\nADAYLAR (${shortlist.length} hisse, gerçek verilerle filtrelendi):\n${JSON.stringify(shortlist)}`,
+      context: { evren: uLabel, tarananSayi: data.rows.length },
+      systemOverride: PICKER_SYSTEM,
+      depth: settings.depth ?? 'deep',
+    });
+    bar.stop();
+    const parsed = extractJson(r.text);
+    const validPicks = (Array.isArray(parsed?.picks) ? parsed.picks : []).filter((p) => byCode.has(String(p.code ?? '').toUpperCase()));
+    const summary = String(r.text ?? '').replace(/```json[\s\S]*?```/gi, '').trim();
+    const meta = `${ai.modelLabel(r.model || 'deep')} · ${uLabel} · ${((Date.now() - t0) / 1000).toFixed(1).replace('.', ',')} sn`;
+    if (validPicks.length) {
+      renderOpportunityCards(validPicks, byCode, summary, meta);
+    } else {
+      const fallback = shortlist.slice(0, 5).map((s) => ({ code: s.kod, reason: `RSI ${s.rsi14 ?? '–'}, Skor ${s.skor ?? '–'}.` }));
+      renderOpportunityCards(fallback, byCode, summary || `${uLabel} öne çıkan adaylar.`, meta);
+    }
+  } catch (e) {
+    bar.stop();
+    if (e?.name === 'AbortError') say('Tarama durduruldu.', 'note');
+    else say(e.message || 'Tarama sırasında hata oluştu.', 'err');
+  }
+}
+
+// ---------- Görünüm 3: AI Asistan ----------
+function syncAiAssetPill() {
+  const a = findAsset(assetId());
+  $('ai-asset-code').textContent = a ? shortCode(a) : ticker();
+}
+function showAssetPicker(onPick) {
+  const box = el('input', { type: 'search', placeholder: 'Varlık seç (ör. THYAO, altın, dolar)…', ariaLabel: 'Varlık ara' });
+  const list = el('div');
+  const draw = () => {
+    const q = plain(box.value.trim());
+    const pool = q ? ALL_ASSETS.filter((a) => plain(a.code).includes(q) || plain(a.name).includes(q)).slice(0, 40) : [...new Set([...watch, ...TAPE])].map((id) => findAsset(id)).filter(Boolean);
+    list.replaceChildren(...pool.map((a) => el('button', {
+      type: 'button',
+      className: 'row',
+      onclick: () => { sheet.close(); onPick(a); },
+    }, avIcon(a), el('span', { className: 'grow' }, el('strong', { textContent: shortCode(a) }), el('small', { textContent: a.name })), svg(ICONS.chevron))));
+  };
+  box.oninput = draw;
+  draw();
+  show('Varlık Seç', el('div', { className: 'find' }, box), list);
+  setTimeout(() => box.focus(), 50);
+}
+$('ai-asset-pill').onclick = () => showAssetPicker(async (a) => {
+  activeAssetId = a.id;
+  save('lastAsset', a.id);
+  recordRecent(a.id);
+  if (hasChart()) { ws.active.setSymbol(a.id); }
+  mtfCtx = null;
+  syncAiAssetPill();
+  showToast('Analiz varlığı değişti', a.name);
+});
+$('btn-ai-open-chart').onclick = () => openAsset(assetId(), { switchToChart: true }).catch((e) => showToast('Hata', e.message));
+
+// ---------- Grafik Üst Satır, Tape & #mbar ----------
+let day = { key: null };
+async function header() {
+  if (!hasChart()) return;
+  const id = assetId(), a = asset();
+  $('t-code').textContent = a ? shortCode(a) : ticker();
+  $('t-name').textContent = a?.name ?? '';
+  $('btn-star').setAttribute('aria-pressed', String(watch.includes(id)));
+  $('btn-star').setAttribute('aria-label', watch.includes(id) ? 'Takip listesinden çıkar' : 'Takip listesine ekle');
+  if (day.key === id && Date.now() - day.at < 25_000) return;
+  if (day.key !== id) { $('t-price').textContent = ''; $('t-chg').textContent = ''; $('t-score').hidden = true; }
+  day = { key: id, at: Date.now() };
+  try {
+    const q = await quoteAsset(id);
+    tapeQuotes.set(id, q);
+    if (assetId() === id) paint($('t-price'), $('t-chg'), q, a);
+  } catch { /* sessiz */ }
+  refreshHeaderScore();
+}
+async function refreshHeaderScore() {
+  if (!hasChart()) return;
+  const id = assetId();
+  try {
+    await ready();
+    if (assetId() !== id) return;
+    const sc = scorecard(bars());
+    const pill = $('t-score');
+    if (!sc) { pill.hidden = true; return; }
+    pill.replaceChildren(el('span', { className: 'sc-lbl', textContent: 'Skor ' }), el('span', { textContent: String(sc.score) }));
+    pill.title = `Teknik skor: ${sc.score}/100 (${sc.label})`;
+    pill.className = sc.tone;
+    pill.hidden = false;
+  } catch { $('t-score').hidden = true; }
+}
+function paint(p, c, q, a = asset()) {
+  if (q.price == null) return;
+  p.textContent = a ? fmtPrice(q.price, a) : num(q.price);
+  if (q.change != null) { c.textContent = pct(q.change); c.className = q.change < 0 ? 'down' : 'up'; }
+}
+$('ticker').onclick = () => showAssetPicker((a) => openAsset(a.id, { switchToChart: true }).catch((e) => showToast('Hata', e.message)));
+$('t-score').onclick = () => submit('Teknik skorumu göster');
+$('btn-star').onclick = () => toggleWatch(assetId());
+
+// #mbar (Seçenek A: Vela'nın çift mobil barını gizleyip Borsam tek çubuğunu kullanır)
+function syncMbar() {
+  const cur = tf();
+  for (const b of document.querySelectorAll('#mbar [data-tf]')) {
+    b.setAttribute('aria-pressed', String(b.dataset.tf === cur));
+  }
+  $('btn-mbar-pen')?.setAttribute('aria-pressed', String(penArmed));
+}
+for (const b of document.querySelectorAll('#mbar [data-tf]')) {
+  b.onclick = async () => {
+    const next = b.dataset.tf;
+    activeTf = next;
+    if (hasChart() && next !== tf()) {
+      ws.active.setTimeframe({ D: '1D', M: '1M' }[next] ?? next);
+      await arrive(() => tf() === next);
+    }
+    syncMbar();
+  };
+}
+$('btn-mbar-pen').onclick = () => {
+  if (!hasChart()) return;
+  try {
+    penArmed = !penArmed;
+    if (penArmed) chart().drawings.setActiveTool?.('trendline');
+    else chart().drawings.setActiveTool?.(null);
+    syncMbar();
+    showToast(penArmed ? 'Çizgi aracı aktif' : 'Seçim moduna dönüldü', penArmed ? 'Grafiğe dokunup sürükleyerek çiz' : '');
+  } catch { showDraw(); }
+};
+$('btn-mbar-undo').onclick = () => {
+  if (!hasChart()) return;
+  try { chart().drawings.undo(); keep(); showToast('Son çizim geri alındı'); } catch { /* yok */ }
+};
+
+// ---------- İnce Piyasa Şeridi & Canlı Nabız Yenileme ----------
+const tapeEls = new Map();
+function buildTape() {
+  const tape = $('tape');
+  if (tape.childElementCount) return;
+  for (const id of TAPE) {
+    const a = findAsset(id);
+    const q = tapeQuotes.get(id);
+    const cp = el('span', { className: 'cp', textContent: q?.price != null ? fmtPrice(q.price, a) : '…' });
+    const cc = el('span', { className: `cc ${q?.change != null ? (q.change < 0 ? 'down' : 'up') : ''}`, textContent: q?.change != null ? pct(q.change) : '' });
+    const b = el('button', { className: 'chip', ariaLabel: `${a.name} grafiğini aç` },
+      el('span', { className: 'cl', textContent: TAPE_SHORT[a.code] ?? a.code }),
+      cp, cc);
+    b.onclick = () => openAsset(id, { switchToChart: true }).catch((e) => { openChat(); say(e.message, 'err'); });
+    tapeEls.set(id, b);
+    tape.append(b);
+  }
+  markTape();
+}
+function markTape() { for (const [id, b] of tapeEls) b.classList.toggle('on', id === assetId()); }
+
+async function refreshTape() {
+  await Promise.all(TAPE.map(async (id) => {
+    try {
+      const q = await quoteAsset(id);
+      tapeQuotes.set(id, q);
+      const b = tapeEls.get(id);
+      if (b) {
+        b.children[1].textContent = fmtPrice(q.price, findAsset(id));
+        b.children[2].textContent = q.change != null ? pct(q.change) : '';
+        b.children[2].className = `cc ${q.change < 0 ? 'down' : 'up'}`;
+      }
+    } catch { /* sessiz */ }
+  }));
+  const stamp = new Date().toLocaleTimeString('tr-TR', { timeZone: 'Europe/Istanbul', hour: '2-digit', minute: '2-digit' });
+  const meta = $('hub-updated');
+  if (meta) meta.textContent = `Güncellendi ${stamp} · ~15 dk gecikmeli`;
+  if (currentView === 'home') { renderPulse(); renderResumeCard(); }
+
+  try {
+    const curr = Object.fromEntries(TAPE.map((id) => [id, tapeQuotes.get(id) ?? {}]));
+    const moves = bigMoves(Object.fromEntries(prevTape), curr, { lastNotified: lastBigNotified });
+    for (const mv of moves) {
+      lastBigNotified[mv.assetId] = Date.now();
+      const a = findAsset(mv.assetId);
+      showToast('Hızlı hareket', `${a?.name ?? mv.assetId}: ${pct(mv.from)} → ${pct(mv.to)}`);
+    }
+    for (const [id, q] of Object.entries(curr)) if (q?.change != null) prevTape.set(id, q);
+  } catch { /* sessiz */ }
+}
+
+// ---------- Toast ----------
+let toastTimer = null;
+function showToast(title, sub = '') {
+  const t = $('toast');
+  t.replaceChildren(el('strong', { textContent: title }), ...(sub ? [el('small', { textContent: sub })] : []));
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  t.onclick = () => { t.hidden = true; };
+  toastTimer = setTimeout(() => { t.hidden = true; }, 4200);
+}
+
+// ---------- Varlık Açma ----------
+async function openAsset(id, { switchToChart = false } = {}) {
+  const a = findAsset(id);
+  if (!a) return `${String(id).slice(0, 16)} bulunamadı.`;
+  activeAssetId = a.id;
+  save('lastAsset', a.id);
+  recordRecent(a.id);
+  syncAiAssetPill();
+  if (switchToChart) goView('chart');
+  await ensureChart(a.id);
+  if (assetId() !== a.id) {
+    ws.active.setSymbol(a.id);
+    await arrive(() => assetId() === a.id && currentChartAsset === a.id);
+  } else {
+    await ready({ needChart: true });
+  }
+  syncMbar();
+  header();
+  return `${a.name} açıldı.`;
+}
+
+const nameOf = (id) => (id === 'moving-average' ? 'Hareketli ortalama' : INDICATORS.find((x) => x[0] === id)?.[1]);
+function frame(list, text) {
+  if (!hasChart()) return;
+  const b = bars(), used = list.filter((p) => text.includes(`"${p.id}"`)), first = b.findIndex((x) => x.time === used[0]?.time);
+  if (first < 0) return;
+  const from = b[Math.max(0, Math.min(first - 8, b.length - 90))].time, end = b.at(-1).time;
+  chart().setVisibleRange({ from, to: end + Math.max((end - from) * 0.16, 1) });
+}
+let points = { key: '', list: [] };
+
+// ---------- Zengin Kart Üreticileri ----------
+function renderScorecardCard(sc, title) {
+  const wrap = el('div', { className: 'msg card-msg' });
+  const R = 26, C = 2 * Math.PI * R, offset = C * (1 - sc.score / 100);
+  const strokeColor = sc.tone === 'up' ? 'var(--up)' : sc.tone === 'down' ? 'var(--down)' : 'var(--accent)';
+  const ring = el('div', { className: 'sc-ring' });
+  ring.innerHTML = `<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="${R}" stroke="var(--surface-3)" fill="none"/><circle cx="32" cy="32" r="${R}" stroke="${strokeColor}" fill="none" stroke-linecap="round" stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"/></svg><span class="sc-val ${sc.tone}">${sc.score}</span>`;
+  const rows = el('div', { className: 'sc-rows' }, ...sc.parts.map((p) => {
+    const max = p.max || 20;
+    const missing = p.pts == null;
+    const normPct = missing ? 0 : Math.max(4, Math.min(100, Math.round(((p.pts + max) / (2 * max)) * 100)));
+    const barColor = p.pts > 0 ? 'var(--up)' : p.pts < 0 ? 'var(--down)' : 'var(--accent)';
+    return el('div', { className: 'sc-row' },
+      el('div', { className: 'sc-row-top' },
+        el('span', { textContent: p.label }),
+        el('span', { className: p.pts > 0 ? 'up' : p.pts < 0 ? 'down' : '', textContent: missing ? '–' : `${p.pts > 0 ? '+' : p.pts < 0 ? '−' : ''}${Math.abs(p.pts)}` })),
+      el('div', { className: 'sc-track' }, el('div', { className: 'sc-fill', style: `width:${normPct}%;background:${barColor}` })),
+      el('div', { className: 'sc-row-note', textContent: p.note }));
+  }));
+  wrap.append(
+    el('div', { className: 'card-kicker', textContent: `Teknik Skor · ${title}` }),
+    el('div', { className: 'sc-head' }, ring, el('div', { className: 'sc-info' }, el('strong', { textContent: sc.label }), el('small', { textContent: 'Geçmiş mumlardan 0–100 arası bileşik görünüm.' }))),
+    rows,
+  );
+  return wrap;
+}
+
+function renderMtfCard(rows, code) {
+  const up = rows.filter((r) => r.yon === 'yukarı').length;
+  const down = rows.filter((r) => r.yon === 'aşağı').length;
+  const uyum = up >= 3 ? 'Yukarı uyumlu' : down >= 3 ? 'Aşağı uyumlu' : 'Karışık / Çelişkili';
+  const wrap = el('div', { className: 'msg card-msg' });
+  const bar = el('div', { className: 'mtf-bar' },
+    el('div', { className: 'b-up', style: `width:${(up / rows.length) * 100}%` }),
+    el('div', { className: 'b-down', style: `width:${(down / rows.length) * 100}%` }));
+  const grid = el('div', { className: 'mtf-grid' }, ...rows.map((r) => {
+    const cls = r.yon === 'yukarı' ? 'up' : r.yon === 'aşağı' ? 'down' : 'mid';
+    const arrow = r.yon === 'yukarı' ? '↑ Yukarı' : r.yon === 'aşağı' ? '↓ Aşağı' : '→ Yatay';
+    return el('div', { className: 'mtf-cell' },
+      el('div', { className: 'mtf-tf', textContent: r.dilim }),
+      el('div', { className: `mtf-dir ${cls}`, textContent: arrow }),
+      el('div', { className: 'mtf-sub', textContent: `RSI ${r.rsi ?? '–'}${r.macd != null ? ` · MACD ${r.macd > 0 ? '+' : '−'}${num(Math.abs(r.macd))}` : ''}` }));
+  }));
+  wrap.append(
+    el('div', { className: 'card-kicker', textContent: `Çoklu Zaman Dilimi · ${code}` }),
+    el('strong', { textContent: `${uyum} (${up} yukarı · ${down} aşağı)` }),
+    bar, grid,
+  );
+  return wrap;
+}
+
+function renderAssetTableCard(rows, kicker, { showScore = false } = {}) {
+  const wrap = el('div', { className: 'msg card-msg' });
+  const tbl = el('table', { className: 'mini-tbl' },
+    el('thead', {}, el('tr', {},
+      el('th', { textContent: 'Varlık' }),
+      el('th', { textContent: 'Fiyat' }),
+      el('th', { textContent: '1G' }),
+      el('th', { textContent: showScore ? 'Skor' : '1A' }))),
+    el('tbody', {}, ...rows.map((r) => {
+      const a = findAsset(r.id ?? r.kod);
+      return el('tr', { className: 'tap', onclick: () => openAsset(a?.id ?? r.id, { switchToChart: true }).catch(() => {}) },
+        el('td', {}, el('strong', { textContent: TAPE_SHORT[r.kod] ?? r.kod })),
+        el('td', { textContent: r.fiyat != null ? (a ? fmtPrice(r.fiyat, a) : num(r.fiyat)) : '–' }),
+        el('td', { className: r.gunluk == null ? '' : r.gunluk < 0 ? 'down' : 'up', textContent: r.gunluk == null ? '–' : pct(r.gunluk) }),
+        showScore
+          ? el('td', {}, r.skor != null ? el('span', { className: `score-pill ${r.skor >= 65 ? 'up' : r.skor <= 40 ? 'down' : 'mid'}`, textContent: String(r.skor) }) : '–')
+          : el('td', { className: r.ay == null ? '' : r.ay < 0 ? 'down' : 'up', textContent: r.ay == null ? '–' : pct(r.ay) }));
+    })));
+  wrap.append(el('div', { className: 'card-kicker', textContent: kicker }), tbl);
+  return wrap;
+}
+
+function renderLocalBriefCard(f) {
+  const a = asset();
+  const wrap = el('div', { className: 'msg card-msg' });
+  const sc = scorecard(bars());
+  const kpi = (k, v, cls = '') => el('div', { className: 'kpi' }, el('span', { textContent: k }), el('strong', { className: cls, textContent: v }));
+  const kpis = el('div', { className: 'kpi-grid' },
+    kpi('50G Ort.', f.ortalama.mum50 != null ? fmtPrice(f.ortalama.mum50, a) : '–', f.ortalama.mum50 != null ? (f.fiyat >= f.ortalama.mum50 ? 'up' : 'down') : ''),
+    kpi('RSI 14', f.rsi14 != null ? String(f.rsi14) : '–', f.rsi14 >= 70 ? 'down' : f.rsi14 <= 30 ? 'up' : ''),
+    kpi('ATR Risk', f.atrYuzde != null ? `%${num(f.atrYuzde, 1)}` : '–'));
+  const levels = el('div', { className: 'lvl-chips' });
+  for (const z of f.bolgeler.slice(0, 4)) {
+    levels.append(el('span', { className: `lvl-chip ${z.tur === 'destek' ? 'sup' : 'res'}`, textContent: `${z.tur === 'destek' ? 'D' : 'R'} ${spanPrice(z.alt, z.ust, a)}` }));
+  }
+  const lines = [];
+  lines.push(`Yapı: ${{ yukarı: 'yükselen tepeler ve dipler', aşağı: 'alçalan tepeler ve dipler', yatay: 'yatay / kararsız' }[f.yapi.yon]}.`);
+  if (f.macd?.hist != null) lines.push(`MACD ${f.macd.hist > 0 ? 'pozitif' : 'negatif'} (${f.macd.hist > 0 ? '+' : '−'}${num(Math.abs(f.macd.hist))}).`);
+  if (f.bollinger) lines.push(`Bollinger: ${f.bollinger.durum} (${f.bollinger.rejim}).`);
+  if (f.formasyonlar?.length) lines.push(`Formasyon: ${f.formasyonlar.map((x) => `${x.ad} (${x.durum})`).join(', ')}.`);
+  if (f.islemSenaryosu) lines.push(`Örnek R:R ${num(f.islemSenaryosu.riskOdul, 1)}× (Stop ${fmtPrice(f.islemSenaryosu.stop, a)} → Hedef ${fmtPrice(f.islemSenaryosu.hedef, a)}).`);
+  if (a?.synthetic === 'gram') lines.push('Gram altın, ons × dolar kurundan türetilmiştir.');
+  wrap.append(
+    el('div', { className: 'card-kicker', textContent: `Yerel Teknik Özet · ${ticker()} · ${TF[tf()]}${sc ? ` · Skor ${sc.score}` : ''}` }),
+    kpis,
+    ...(levels.childElementCount ? [levels] : []),
+    el('p', { style: 'margin-top:8px;color:var(--text-2);font-size:12.5px', textContent: lines.join(' ') }),
+  );
+  return wrap;
+}
+
+// ---------- Veri Toplayıcılar ----------
+async function buildMarketSummary() {
+  const rows = [];
+  await Promise.all(TAPE.map(async (id) => {
+    try {
+      const a = findAsset(id), bs = await barsOf(id, 'D', 90);
+      const q = tapeQuotes.get(id) ?? await quoteAsset(id).catch(() => ({}));
+      const p = performance(bs);
+      rows.push({ id, varlik: a.name, kod: a.code, birim: a.currency, fiyat: q.price != null ? +q.price.toFixed(a.decimals) : bs.at(-1)?.close, gunluk: q.change ?? p.gunluk, hafta: p.hafta, ay: p.ay });
+    } catch { /* atlanır */ }
+  }));
+  rows.sort((x, y) => TAPE.indexOf(x.id) - TAPE.indexOf(y.id));
+  marketCtx = { at: Date.now(), data: rows };
+  if (!rows.length) { say('Piyasa verisi alınamadı. İnternetini kontrol edip tekrar dene.', 'err'); return null; }
+  activeLogEl().append(renderAssetTableCard(rows, 'Bugün Piyasalar'));
+  scrollChatEnd();
+  return 'Piyasa tablosu eklendi.';
+}
+
+async function fetchMtfData(id = assetId()) {
+  if (mtfCtx && mtfCtx.assetId === id && Date.now() - mtfCtx.at < 120_000) return mtfCtx.data;
+  const a = findAsset(id);
+  if (!a) return [];
+  const frames = [['60', 'Saatlik'], ['240', '4 Saat'], ['D', 'Günlük'], ['W', 'Haftalık']];
+  const rows = [];
+  await Promise.all(frames.map(async ([f, label]) => {
+    try {
+      const bs = await new MarketProvider(a.market).getBars(a.code, f, { limit: 250 });
+      const ff = facts(bs);
+      if (!ff) return;
+      rows.push({ order: frames.findIndex((x) => x[0] === f), dilim: label, yon: ff.yapi.yon, rsi: ff.rsi14, macd: ff.macd?.hist ?? null, gunluk: ff.performans?.gunluk, ay: ff.performans?.ay, ortalama50: ff.ortalama?.mum50 });
+    } catch { /* atlanır */ }
+  }));
+  rows.sort((x, y) => x.order - y.order);
+  const cleanRows = rows.map(({ order, ...rest }) => rest);
+  mtfCtx = { at: Date.now(), assetId: id, data: cleanRows };
+  return cleanRows;
+}
+
+async function buildMtf() {
+  const rows = await fetchMtfData(assetId());
+  if (!rows.length) { say('Çoklu zaman dilimi verisi alınamadı.', 'err'); return null; }
+  activeLogEl().append(renderMtfCard(rows, ticker()));
+  scrollChatEnd();
+  return `${ticker()} çoklu zaman dilimi matrisi eklendi.`;
+}
+
+async function buildBulk() {
+  const ids = watch.slice(0, 12);
+  const rows = [];
+  let i = 0;
+  const worker = async () => {
+    while (i < ids.length) {
+      const id = ids[i++];
+      try {
+        const a = findAsset(id), bs = await barsOf(id, 'D', 250);
+        const sc = scorecard(bs), p = performance(bs);
+        const q = tapeQuotes.get(id) ?? await quoteAsset(id).catch(() => ({}));
+        rows.push({ id, varlik: a.name, kod: a.code, birim: a.currency, fiyat: q.price ?? bs.at(-1)?.close, gunluk: q.change ?? p.gunluk, ay: p.ay, skor: sc?.score ?? null, etiket: sc?.label ?? null });
+      } catch { /* atlanır */ }
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  rows.sort((x, y) => (y.skor ?? -1) - (x.skor ?? -1));
+  bulkCtx = { at: Date.now(), data: rows };
+  if (!rows.length) { say('Toplu özet için takip listenden veri alınamadı.', 'err'); return null; }
+  activeLogEl().append(renderAssetTableCard(rows, `Takip Listesi Özeti (${rows.length} varlık)`, { showScore: true }));
+  scrollChatEnd();
+  return 'Takip listesi özet tablosu eklendi.';
+}
+
+async function perform(a, { silent = false, signal = null } = {}) {
+  switch (a.type) {
+    case 'symbol': {
+      const s = findSymbol(a.ticker);
+      if (!s) return `${String(a.ticker).slice(0, 12)} kodlu bir hisse bulamadım.`;
+      return openAsset(`BIST:${s.ticker}`, { switchToChart: true });
+    }
+    case 'asset': return openAsset(a.id, { switchToChart: true });
+    case 'market_summary': return buildMarketSummary();
+    case 'scorecard': {
+      await ready();
+      const sc = scorecard(bars());
+      if (!sc) return 'Skor için yeterli veri yok.';
+      activeLogEl().append(renderScorecardCard(sc, `${ticker()} · ${TF[tf()]}`));
+      scrollChatEnd();
+      return silent ? null : `${ticker()} skor kartı hazır (${sc.score}/100).`;
+    }
+    case 'mtf': await ready(); return buildMtf();
+    case 'bulk_summary': return buildBulk();
+    case 'timeframe': {
+      const t = normTf(a.tf);
+      if (!t) return 'Bu zaman dilimi desteklenmiyor.';
+      activeTf = t;
+      if (hasChart() && t !== tf()) { ws.active.setTimeframe({ D: '1D', M: '1M' }[t] ?? t); await arrive(() => tf() === t); }
+      syncMbar();
+      return `Grafik ${TF[t]} oldu.`;
+    }
+    case 'draw': {
+      if (!isTool(a.tool)) return null;
+      await openAsset(assetId(), { switchToChart: true });
+      await ready({ needChart: true });
+      const bs = bars();
+      if ($('chat').hidden === false && innerWidth < 900) $('chat').classList.add('low');
+      const r = await auto.runAnimated(a.tool, bs, getCursor(), { signal });
+      getCursor()?.clear();
+      keep();
+      return `**${toolTitle(a.tool)}**\n${r}`;
+    }
+    case 'erase': return auto?.remove(a.tool) ? `${toolTitle(a.tool)} kaldırıldı.` : 'Kaldırılacak bir çizim yok.';
+    case 'clear': auto?.clear(); keep(); showToast('Çizimler temizlendi'); return 'Tüm çizimler temizlendi.';
+    case 'indicator': {
+      const name = nameOf(a.id);
+      if (!name) return null;
+      await openAsset(assetId(), { switchToChart: true });
+      await ready({ needChart: true });
+      if (a.id !== 'moving-average' && chart().indicators().some((h) => h.nativeType === a.id)) return `${name} zaten grafikte.`;
+      const inputs = {};
+      if (a.id === 'moving-average') {
+        inputs.maType = String(a.inputs?.maType).toUpperCase() === 'EMA' ? 'EMA' : 'SMA';
+        inputs.length = Math.min(500, Math.max(2, Math.round(+a.inputs?.length || 50)));
+      }
+      chart().addNativeIndicator(a.id, { inputs });
+      const lbl = `${name}${inputs.length ? ` (${inputs.maType} ${inputs.length})` : ''} eklendi`;
+      if (silent) showToast(lbl);
+      return `${lbl}.`;
+    }
+    case 'remove_indicator': {
+      if (!hasChart()) return 'Grafik henüz açılmadı.';
+      const hit = chart().indicators().filter((h) => h.nativeType === a.id || h.type === a.id);
+      hit.forEach((h) => h.remove());
+      const lbl = hit.length ? `${nameOf(a.id) ?? 'İndikatör'} kaldırıldı` : 'Bu indikatör grafikte yok';
+      if (silent) showToast(lbl);
+      return `${lbl}.`;
+    }
+    case 'sketch': {
+      await openAsset(assetId(), { switchToChart: true });
+      await ready({ needChart: true });
+      if ($('chat').hidden === false && innerWidth < 900) $('chat').classList.add('low');
+      const list = points.key === loaded.key ? points.list : anchors(cleanTail(bars()).bars);
+      frame(list, JSON.stringify(a.items ?? ''));
+      await sleep(calm ? 0 : 120);
+      const said = await auto.sketch(a.items, list, bars(), () => sleep(calm ? 0 : 180), {
+        cursor: getCursor(),
+        signal,
+      });
+      getCursor()?.clear();
+      keep();
+      return said.length ? `**${toolTitle('ozel')}**\n${said.map((x) => `- ${x}`).join('\n')}` : 'Yapay zekânın tarif ettiği çizimler grafikteki noktalara oturmadı.';
+    }
+    case 'level': {
+      await openAsset(assetId(), { switchToChart: true });
+      await ready({ needChart: true });
+      const p = +a.price, c = bars().at(-1)?.close;
+      if (!(p > 0) || !c || Math.abs(p / c - 1) > 0.5) return null;
+      auto.level(p, String(a.label ?? 'Seviye').slice(0, 30)); keep();
+      return `${fmtPrice(p, asset())} seviyesi işaretlendi.`;
+    }
+    default: return null;
+  }
+}
+
+// ---------- Sohbet & Çok Adımlı AI Orkestrasyon ----------
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const inline = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/`([^`]+)`/g, '$1');
+function md(text) {
+  let out = '', list = false;
+  for (const raw of String(text).split('\n')) {
+    const l = raw.trim(), m = l.match(/^(?:[-*•]|\d+[.)])\s+(.*)/);
+    if (m) { out += (list ? '' : '<ul>') + `<li>${inline(m[1])}</li>`; list = true; continue; }
+    if (list) { out += '</ul>'; list = false; }
+    if (l && !/^[-|:\s]+$/.test(l)) out += `<p>${inline(l.replace(/^#+\s*/, ''))}</p>`;
+  }
+  return out + (list ? '</ul>' : '');
+}
+
+function renderWelcomeInto(container) {
+  const sc = loaded.bars.length >= 5 && loaded.key.startsWith(`${assetId()}|`) ? scorecard(loaded.bars) : null;
+  const ctxPill = `${ticker()} · ${TF[tf()]}${sc ? ` · ${sc.score}` : ''}`;
+  const card = (t, s, q, cls = '') => el('button', { type: 'button', className: `qcard ${cls}`, onclick: () => submit(q) },
+    el('strong', { textContent: t }), el('small', { textContent: s }));
+  const links = [['Teknik skor', 'Teknik skorumu göster'], ['Destek & direnç', 'Destek ve direnç çiz'], ['Altın vs Gümüş', 'Altın ve gümüşü karşılaştır']];
+  const w = el('div', { className: 'welcome' },
+    el('div', { className: 'welcome-top' }, el('h3', { textContent: 'Ne analiz edelim?' }), el('span', { className: 'w-ctx', textContent: ctxPill })),
+    el('p', { textContent: 'Çok adımlı grafik analizi, canlı çizim, güncel haber veya Türkçe komut yaz.' }),
+    el('div', { className: 'quick-grid' },
+      card('Grafik analizi', 'Görsel + MTF + canlı çizim', `${ticker()} grafik analizi`, 'ai'),
+      card('Özel çizim', 'AI tespit eder ve çizer', 'Bu grafiğe özel çiz', 'ai'),
+      card('Çoklu dilim', '1S / 4S / 1G / 1H uyum', 'Çoklu zaman dilimini özetle'),
+      card('Güncel haber', 'KAP, bilanço & katalizör', `${ticker()} son haberler ve etkileri`)),
+    el('div', { className: 'quick-links' }, ...links.map(([lbl, q]) => el('button', { type: 'button', className: 'qlink', textContent: lbl, onclick: () => submit(q) }))));
+  container.replaceChildren(w);
+}
+
+let welcomed = false;
+function openChat(on = true) {
+  if (currentView === 'ai') return;
+  $('chat').hidden = !on;
+  if (on && !welcomed && !$('log').childElementCount) {
+    welcomed = true;
+    renderWelcomeInto($('log'));
+    refreshAiStatus();
+  }
+  if (!on) $('chat').classList.remove('low');
+}
+function say(text, cls = '', meta = null) {
+  const e = el('div', { className: `msg ${cls}`.trim() });
+  if (cls === 'me') e.textContent = text;
+  else e.innerHTML = md(text);
+  if (meta) {
+    const copyBtn = el('button', { type: 'button', textContent: 'Kopyala', onclick: async () => {
+      try { await navigator.clipboard.writeText(text); copyBtn.textContent = 'Kopyalandı'; setTimeout(() => { copyBtn.textContent = 'Kopyala'; }, 1500); } catch { /* yok */ }
+    } });
+    e.append(el('div', { className: 'msg-meta' }, el('span', { textContent: meta }), copyBtn));
+  }
+  activeLogEl().append(e);
+  scrollChatEnd();
+  return e;
+}
+
+function makeOrchBar(onStop) {
+  const lbl = el('span', { className: 'orch-lbl', textContent: 'Analiz başlatılıyor…' });
+  const secs = el('span', { className: 'orch-secs', textContent: '0 sn' });
+  const stopBtn = el('button', { type: 'button', className: 'orch-stop', textContent: 'Durdur', onclick: () => { stopBtn.disabled = true; stopBtn.textContent = 'Durduruluyor…'; onStop(); } });
+  const steps = el('div', { className: 'orch-steps' }, el('span'), el('span'), el('span'), el('span'));
+  const box = el('div', { className: 'orch-bar' },
+    el('div', { className: 'orch-top' }, el('span', { className: 'spin', ariaHidden: 'true' }), lbl, secs, stopBtn),
+    steps);
+  activeLogEl().append(box);
+  scrollChatEnd();
+  const t0 = Date.now();
+  const timer = setInterval(() => { secs.textContent = `${Math.round((Date.now() - t0) / 1000)} sn`; }, 1000);
+  return {
+    update({ step = 1, total = 4, label = '' }) {
+      if (label) lbl.textContent = label;
+      const kids = [...steps.children];
+      kids.forEach((s, i) => {
+        s.classList.toggle('done', i + 1 < step);
+        s.classList.toggle('act', i + 1 === step && total > 1);
+        if (total === 1) s.classList.toggle('act', i === 0);
+      });
+      scrollChatEnd();
+    },
+    stop() { clearInterval(timer); box.remove(); },
+  };
+}
+
+let busy = false, history = [], currentAbort = null;
+async function submit(text) {
+  text = String(text ?? '').trim();
+  if ((!text && !pendingImage) || busy) return;
+  busy = true; $('btn-send').disabled = true; $('ask').value = '';
+  if (currentView === 'home' || currentView === 'markets') goView('ai');
+  if (currentView === 'chart') { $('chat').classList.remove('low'); openChat(); }
+  const image = pendingImage; pendingImage = null; syncImageChip();
+  say(text || 'Görseli incele', 'me');
+
+  const ac = new AbortController();
+  currentAbort = ac;
+  try {
+    // AI sekmesinde / sohbette toplu BIST tarama / fırsat seçimi algılanırsa otomatik tarayıcı çalıştır!
+    if (!image && isScannerQuery(text)) {
+      await runAiStockPicker(text, ac.signal);
+      return;
+    }
+    const { actions, ask: needsAsk, sketch, scorecard: isScore, mtf: isMtf, market: isMarket, bulk: isBulk } = parse(text);
+    const done = [];
+    for (const a of actions) {
+      const r = await perform(a, { silent: isScore || isMtf || isMarket || isBulk, signal: ac.signal });
+      if (r && !isScore && !isMtf && !isMarket && !isBulk) { done.push(r); say(r, needsAsk ? 'note' : ''); }
+    }
+    if (actions.length && !needsAsk && !image) return;
+
+    const hasCardAlready = isScore || isMtf || isMarket || isBulk;
+    const directConfigured = Boolean(ai.baseUrl(settings.url) && (settings.key || !isApp));
+    if (!directConfigured) {
+      if (!isApp) {
+        if (previewProxyAvailable == null) previewProxyAvailable = await ai.probePreviewStatus();
+        if (!previewProxyAvailable) {
+          await offline(text || 'Görseli incele', needsAsk || !!image, sketch, !!image, { hasCardAlready, reason: 'Önizlemede AI vekili kapalı — canlı çok adımlı analiz için Ayarlar\'dan kendi anahtarını girebilirsin.' });
+          refreshAiStatus();
+          return;
+        }
+      } else {
+        await offline(text || 'Görseli incele', needsAsk || !!image, sketch, !!image, { hasCardAlready });
+        return;
+      }
+    }
+    await askAi(text || 'Görseli incele', done, image, { hasCardAlready, wantSketch: sketch, signal: ac.signal });
+  } catch (e) {
+    if (e?.name === 'AbortError') say('İşlem durduruldu ve yarım çizimler geri alındı.', 'note');
+    else say(e.message || 'Bir şey ters gitti. Tekrar dene.', 'err');
+  } finally {
+    busy = false; currentAbort = null; $('btn-send').disabled = false;
+    getCursor()?.clear();
+  }
+}
+
+async function offline(text, needsAsk, sketch, hasImage = false, { hasCardAlready = false, reason = null } = {}) {
+  if (hasImage) { say('Görsel analizi için Ayarlar üzerinden yapay zekâ bağlantısını aç.', 'note'); return; }
+  if (sketch) {
+    for (const tool of ['destek', 'trend', 'formasyon']) say(await perform({ type: 'draw', tool }), 'note');
+  }
+  if (hasCardAlready) {
+    const n = say(reason ?? 'Yukarıdaki özet yerel hesaplandı. Derin AI sentezi için Ayarlar\'dan bağlantı kur.', 'note');
+    n.append(el('div', { className: 'acts' }, el('button', { className: 'btn sm gold', textContent: 'Ayarları aç', onclick: showSettings })));
+    const card = activeLogEl().querySelector('.card-msg:last-of-type');
+    if (card) card.scrollIntoView({ block: 'start' });
+    return;
+  }
+  if (needsAsk) {
+    await ready();
+    const f = !/kod|indikator\w* (yaz|yap|olustur)|haber|strateji/.test(plain(text)) ? facts(bars()) : null;
+    let cardEl = null;
+    if (f) { cardEl = renderLocalBriefCard(f); activeLogEl().append(cardEl); }
+    const note = say(reason ?? (f ? 'Bu özet gerçek mumlardan yerel hesaplandı. Çoklu zaman + görsel sentezi için yapay zekâyı bağla.' : 'Bu istek için yapay zekâ bağlantısı gerekiyor. "destek çiz", "RSI ekle", "altın aç" gibi komutlar bağlantısız çalışır.'), 'note');
+    note.append(el('div', { className: 'acts' }, el('button', { className: 'btn sm gold', textContent: 'Yapay zekâyı bağla', onclick: showSettings })));
+    if (cardEl) cardEl.scrollIntoView({ block: 'start' });
+    return;
+  }
+  const n = say('Yerel komut olarak anlaşılmadı. "destek çiz", "RSI ekle", "gram altın aç" yazabilir veya Ayarlar\'dan AI bağlayabilirsin.', 'note');
+  n.append(el('div', { className: 'acts' }, el('button', { className: 'btn sm gold', textContent: 'Ayarları aç', onclick: showSettings })));
+}
+
+async function askAi(text, done, image = null, { hasCardAlready = false, wantSketch = false, signal = null } = {}) {
+  await ready();
+  const a = asset();
+  const clean = cleanTail(bars()).bars;
+  const dayFmt = (t) => new Date(t).toLocaleString('tr-TR', { timeZone: 'Europe/Istanbul', day: '2-digit', month: '2-digit', year: 'numeric', ...(/^\d/.test(tf()) ? { hour: '2-digit', minute: '2-digit' } : {}) });
+  points = { key: loaded.key, list: clean.length > 30 ? anchors(clean) : [] };
+
+  const context = {
+    varlik: { kod: a?.code, ad: a?.name, tur: a?.kind, paraBirimi: a?.currency, zamanDilimi: TF[tf()], sonMum: dayFmt(bars().at(-1).time) },
+    hisse: a?.code,
+    zamanDilimi: TF[tf()],
+    ...facts(bars()),
+    noktalar: points.list.map((p) => [p.id, { high: 'tepe', low: 'dip', son: 'son kapanış' }[p.kind], dayFmt(p.time), +p.price.toFixed(a?.decimals ?? 2), p.vol].filter((x) => x != null).join(' | ')),
+    grafikteCizili: auto ? auto.active().map(toolTitle) : [],
+    azOnceYapilan: done,
+  };
+  try { const sc = scorecard(bars()); if (sc) context.teknikSkor = { score: sc.score, label: sc.label, detay: sc.parts }; } catch { /* opsiyonel */ }
+  if (marketCtx && Date.now() - marketCtx.at < 180_000) context.piyasaOzeti = marketCtx.data;
+  if (bulkCtx && Date.now() - bulkCtx.at < 180_000) context.topluOzet = bulkCtx.data;
+
+  const mentioned = assetsMentioned(text);
+  if (mentioned.length > 1 || (mentioned[0] && mentioned[0] !== a?.id)) {
+    context.karsilastirma = [];
+    for (const id of mentioned.slice(0, 4)) {
+      try {
+        const oa = findAsset(id), bs = await barsOf(id, 'D', 250);
+        context.karsilastirma.push({ kod: oa.code, ad: oa.name, birim: oa.currency, fiyat: bs.at(-1)?.close, performans: performance(bs), ozet: facts(bs) });
+      } catch { /* atlanır */ }
+    }
+  }
+
+  const bar = makeOrchBar(() => currentAbort?.abort());
+  const from = loaded.key;
+  let result;
+  try {
+    result = await orchestrate({
+      settings,
+      text,
+      context,
+      history,
+      userImage: image,
+      points: points.list,
+      wantSketch,
+      depth: settings.depth ?? 'deep',
+      signal,
+      onStep: (info) => bar.update(info),
+      ensureMtf: () => fetchMtfData(assetId()),
+      getSnapshot: async () => {
+        // Vision için canlı grafik görüntüsü — eğer grafik henüz açılmadıysa arka planda başlat
+        try {
+          if (!hasChart()) {
+            await ensureChart(assetId());
+            await sleep(300);
+          }
+          return captureChartJpeg(chart(), { hostEl: $('chart'), theme: settings.theme });
+        } catch { return null; }
+      },
+      // ÖNCE ÇİZ -> SONRA ÖZET!
+      executeActions: async (acts, sig) => {
+        if (!acts?.length) return null;
+        if (`${assetId()}|${tf()}` !== from) return null;
+        const drawnNotes = [];
+        // Kullanıcı AI sekmesindeyse çizimi canlı izlemesi için grafiğe geç!
+        if (currentView !== 'chart') {
+          await openAsset(assetId(), { switchToChart: true });
+          openChat(true);
+          $('chat').classList.add('low');
+          // Kullanıcıya aynı sohbet özetini grafik çekmecesinde de göster
+          say(text, 'me');
+        } else {
+          $('chat').classList.add('low');
+        }
+        for (const act of acts) {
+          if (sig?.aborted) break;
+          const m = await perform(act, { signal: sig });
+          if (m) drawnNotes.push(m);
+        }
+        return drawnNotes.join('\n\n') || null;
+      },
+    });
+  } catch (e) {
+    bar.stop();
+    if (e instanceof ai.AIProblem && e.kind === 'proxy_off') {
+      previewProxyAvailable = false;
+      refreshAiStatus();
+    }
+    if (e?.name === 'AbortError') { say('İşlem durduruldu ve yarım çizimler geri alındı.', 'note'); return; }
+    if (!hasCardAlready) {
+      try { const f = facts(bars()); if (f) { activeLogEl().append(renderLocalBriefCard(f)); scrollChatEnd(); } } catch { /* yok */ }
+    }
+    say(e.message, e instanceof ai.AIProblem && e.kind === 'auth' ? 'err' : 'note');
+    return;
+  } finally {
+    bar.stop();
+  }
+
+  if (result.aborted) {
+    say('İşlem durduruldu ve yarım çizimler geri alındı.', 'note');
+    return;
+  }
+
+  const secs = (result.elapsedMs / 1000).toFixed(1).replace('.', ',');
+  const modelTxt = (result.modelsUsed ?? []).map(ai.modelLabel).join(' · ');
+  const meta = [modelTxt, `${secs} sn`].filter(Boolean).join(' · ');
+  // Eski line-795 bug düzeltildi: ticker() ve TF[tf()]
+  const tag = `[${ticker()} · ${TF[tf()] ?? tf()}] `;
+  history = [
+    ...history.slice(-14),
+    { role: 'user', content: tag + (image ? `${text} (görsel gönderildi)` : text) },
+    { role: 'assistant', content: result.text || '(grafikte işlem yapıldı)' },
+  ];
+
+  // Tek adımlı yanıtta gelen çizimleri de önce uygula
+  if (result.actions?.length && `${assetId()}|${tf()}` === from) {
+    for (const act of result.actions) { const m = await perform(act, { signal }); if (m) say(m, 'note'); }
+  }
+  if (result.drawnReport) say(result.drawnReport, 'note');
+  if (result.text) say(result.text, '', meta);
+  if (currentView === 'chart' && (result.drawnReport || result.text)) {
+    openChat(true);
+    if (result.drawnReport) $('chat').classList.add('low');
+    else $('chat').classList.remove('low');
+    scrollChatEnd();
+  }
+  if (result.pine) offerPine(result.pine);
+  if (!result.text && !result.drawnReport && !result.pine) say('Yanıt boş geldi. Soruyu biraz daha açık yazar mısın?', 'err');
+}
+
+function offerPine(code) {
+  const e = say('', '');
+  const state = el('p', { className: 'note' });
+  const add = el('button', { className: 'btn main sm', textContent: 'Grafiğe ekle' });
+  const copy = el('button', { className: 'btn sm', textContent: 'Kopyala' });
+  copy.onclick = async () => { try { await navigator.clipboard.writeText(code); copy.textContent = 'Kopyalandı'; } catch { state.textContent = 'Kopyalanamadı, elle seç.'; } };
+  add.onclick = async () => {
+    add.disabled = true; state.textContent = 'Kod deneniyor…';
+    const r = await addPine(code);
+    if (r.ok) { state.textContent = 'Grafiğe eklendi.'; add.remove(); showToast('Pine indikatör eklendi'); return; }
+    const msg = String(r.error?.message ?? r.error).slice(0, 400);
+    state.textContent = `Çalışmadı: ${msg}`; state.className = 'err';
+    add.disabled = false; add.textContent = 'AI ile düzelt';
+    add.onclick = () => { add.disabled = true; fix(code, msg); };
+  };
+  e.append(el('pre', { textContent: code }), el('div', { className: 'acts' }, add, copy), state);
+  scrollChatEnd();
+}
+async function fix(code, msg) {
+  if (busy) return;
+  busy = true; $('btn-send').disabled = true;
+  try { await askAi(`Şu Pine kodu "${msg}" hatası verdi. Kodu düzeltip tamamını yeniden yaz:\n${code}`, []); }
+  catch (e) { say(e.message, 'err'); } finally { busy = false; $('btn-send').disabled = false; }
+}
+
+$('dock').onsubmit = (e) => { e.preventDefault(); submit($('ask').value); };
+$('ask').onfocus = () => { if (currentView === 'chart' && $('log').childElementCount) openChat(); };
+$('btn-chat-close').onclick = () => { openChat(false); $('ask').blur(); };
+const clearAllChat = () => {
+  history = [];
+  renderWelcomeInto($('ai-hub-log'));
+  renderWelcomeInto($('log'));
+  showToast('Sohbet temizlendi');
+};
+$('btn-chat-clear').onclick = clearAllChat;
+$('btn-ai-clear').onclick = clearAllChat;
+
+// Model seçicileri senkronize et
+for (const selId of ['model', 'model-hub']) {
+  const s = $(selId);
+  if (!s) continue;
+  s.append(...ai.MODELS.map(([v, t]) => el('option', { value: v, textContent: v === 'auto' ? 'Otomatik' : t, selected: v === settings.model })));
+  s.onchange = (e) => {
+    settings.model = e.target.value;
+    save('settings', settings);
+    if ($('model')) $('model').value = settings.model;
+    if ($('model-hub')) $('model-hub').value = settings.model;
+  };
+}
+
+// ---------- Görsel ekleme (4 MiB base64 sınırı güvenli!) ----------
+function syncImageChip() {
+  const showChip = Boolean(pendingImage) && (currentView === 'ai' || currentView === 'chart');
+  $('imgchip').hidden = !showChip;
+  if (pendingImage) $('imgthumb').src = pendingImage;
+}
+$('btn-img-remove').onclick = () => { pendingImage = null; syncImageChip(); };
+$('btn-attach').onclick = () => $('file').click();
+$('file').onchange = async (e) => {
+  const f = e.target.files?.[0]; e.target.value = '';
+  if (!f) return;
+  try {
+    pendingImage = await compressImageFile(f, { bgColor: settings.theme === 'light' ? '#f6f7f9' : '#080a0f' });
+    if (currentView === 'home' || currentView === 'markets') goView('ai');
+    else if (currentView === 'chart') openChat();
+    syncImageChip();
+  } catch (err) {
+    if (currentView === 'chart') openChat();
+    say(err?.message || 'Görsel okunamadı.', 'err');
+  }
+};
+
+// ---------- Alt Pencereler ----------
+const sheet = $('sheet');
+function show(title, ...body) {
+  let foot = null;
+  if (body.length && body.at(-1)?.dataset?.foot === '1') foot = body.pop();
+  $('sheet-title').textContent = title;
+  $('sheet-body').replaceChildren(...body);
+  $('sheet-body').scrollTop = 0;
+  const f = $('sheet-foot');
+  if (foot) { f.replaceChildren(...foot.childNodes); f.hidden = false; sheet.classList.add('has-foot'); }
+  else { f.replaceChildren(); f.hidden = true; sheet.classList.remove('has-foot'); }
+  if (!sheet.open) sheet.showModal();
+}
+$('btn-sheet-close').onclick = () => sheet.close();
+sheet.onclick = (e) => { if (e.target === sheet) sheet.close(); };
+
+// Çizim Araçları
+const DRAW_GROUPS = [
+  { title: 'Klasik Teknik', icon: ICONS.line, cls: '', ids: ['destek', 'trend', 'kanal', 'fibonacci', 'formasyon'] },
+  { title: 'Akıllı Para (ICT)', icon: ICONS.layers, cls: 'ict', ids: ['yapi', 'bosluk', 'orderblock', 'likidite'] },
+  { title: 'Risk Yönetimi', icon: ICONS.shield, cls: 'risk', ids: ['plan'] },
+];
+function showDraw() {
+  const on = new Set(auto ? auto.active() : []);
+  const byId = new Map(tools.map((t) => [t.id, t]));
+  const body = [];
+  const smart = el('button', { className: 'row lead' },
+    avIcon(ICONS.spark, 'ict'),
+    el('span', { className: 'grow' }, el('strong', { textContent: 'Yapay zekâ özel çizsin' }), el('small', { textContent: 'Yapıyı inceler, tespit edip canlı çizer' })),
+    svg(ICONS.chevron));
+  smart.onclick = () => { sheet.close(); submit('Bu grafiğe özel çiz'); };
+  body.push(smart);
+  for (const g of DRAW_GROUPS) {
+    const items = g.ids.map((id) => byId.get(id)).filter(Boolean);
+    if (!items.length) continue;
+    const activeCount = items.filter((t) => on.has(t.id)).length;
+    body.push(el('div', { className: 'sect' }, g.title, activeCount ? el('span', { className: 's-badge', textContent: `${activeCount} aktif` }) : ''));
+    for (const t of items) {
+      const mark = svg(ICONS.check, 'tick');
+      const b = el('button', { className: 'row' },
+        avIcon(g.icon, g.cls),
+        el('span', { className: 'grow' }, t.title, el('small', { textContent: t.hint })),
+        mark);
+      b.setAttribute('aria-pressed', String(on.has(t.id)));
+      b.onclick = async () => {
+        const activeNow = b.getAttribute('aria-pressed') === 'true';
+        sheet.close();
+        try {
+          const r = await perform({ type: activeNow ? 'erase' : 'draw', tool: t.id });
+          if (!activeNow) { openChat(); say(r); }
+          else showToast(`${t.title} kaldırıldı`);
+        } catch (e) { openChat(); say(e.message, 'err'); }
+      };
+      body.push(b);
+    }
+  }
+  const count = hasChart() ? chart().drawings.all().length : 0;
+  const foot = el('div', {},
+    el('button', { className: `btn ${count ? 'danger' : ''}`, textContent: count ? `Tüm çizimleri temizle (${count})` : 'Grafikte çizim yok', disabled: !count, onclick: () => { perform({ type: 'clear' }); sheet.close(); } }));
+  foot.dataset.foot = '1';
+  body.push(foot);
+  show('Çizim Araçları', ...body);
+}
+
+// İndikatörler
+async function showIndicators() {
+  await ensureChart(assetId());
+  const activeIds = () => new Set(chart().indicators().flatMap((h) => [h.nativeType, h.type].filter(Boolean)));
+  const body = [];
+  const aiRow = el('button', { className: 'row lead' },
+    avIcon(ICONS.spark, 'ict'),
+    el('span', { className: 'grow' }, el('strong', { textContent: 'AI ile Pine indikatör yaz' }), el('small', { textContent: 'Örn. "RSI 30 altına inince ok koyan indikatör yaz"' })),
+    svg(ICONS.chevron));
+  aiRow.onclick = () => { sheet.close(); submit('RSI 30 altına inince işaret koyan bir indikatör yaz'); };
+  body.push(aiRow);
+
+  const maSeg = el('div', { className: 'seg' });
+  for (const pr of MA_PRESETS) {
+    const b = el('button', { className: 'btn sm', textContent: pr.label, type: 'button' });
+    b.onclick = async () => {
+      sheet.close();
+      try { await perform({ type: 'indicator', id: 'moving-average', inputs: pr }, { silent: true }); }
+      catch (e) { showToast('Hata', e.message); }
+    };
+    maSeg.append(b);
+  }
+  body.push(el('div', { className: 'sect', textContent: 'Hızlı Ortalamalar' }), el('div', { className: 'pad' }, maSeg));
+
+  for (const g of INDICATOR_GROUPS) {
+    const actCount = g.items.filter((it) => it.id !== 'moving-average' && activeIds().has(it.id)).length;
+    body.push(el('div', { className: 'sect' }, g.title, actCount ? el('span', { className: 's-badge', textContent: `${actCount} açık` }) : ''));
+    for (const it of g.items) {
+      if (it.id === 'moving-average') continue;
+      const isOn = activeIds().has(it.id);
+      const mark = svg(ICONS.check, 'tick');
+      const row = el('button', { className: 'row' },
+        el('span', { className: 'grow' }, it.name, el('small', { textContent: it.hint })), mark);
+      row.setAttribute('aria-pressed', String(isOn));
+      row.onclick = async () => {
+        try {
+          const onNow = activeIds().has(it.id);
+          await perform({ type: onNow ? 'remove_indicator' : 'indicator', id: it.id }, { silent: true });
+          row.setAttribute('aria-pressed', String(!onNow));
+        } catch (e) { showToast('Hata', e.message); }
+      };
+      body.push(row);
+    }
+  }
+  show('İndikatörler', ...body);
+}
+$('btn-ind').onclick = showIndicators;
+$('btn-draw').onclick = showDraw;
+
+// ---------- Alarmlar ----------
+function syncAlarmBadge() {
+  for (const id of ['alarm-badge', 'hub-alarm-badge']) {
+    const b = $(id);
+    if (!b) continue;
+    b.hidden = !alerts.length;
+    b.textContent = alerts.length || '';
+  }
+}
+function showAlarms(presetId = assetId()) {
+  const a = findAsset(presetId) ?? asset();
+  const cond = el('div', { className: 'seg' });
+  let mode = 'above';
+  const mk = (v, label) => {
+    const b = el('button', { className: 'btn', textContent: label, type: 'button' });
+    b.setAttribute('aria-pressed', String(mode === v));
+    b.onclick = () => { mode = v; cond.replaceChildren(mk('above', '≥ Üstüne çıkınca'), mk('below', '≤ Altına inince')); };
+    return b;
+  };
+  cond.append(mk('above', '≥ Üstüne çıkınca'), mk('below', '≤ Altına inince'));
+  const curPrice = tapeQuotes.get(a.id)?.price ?? (assetId() === a.id && loaded.bars.length ? loaded.bars.at(-1)?.close : null);
+  const price = el('input', { type: 'number', inputMode: 'decimal', min: '0', step: 'any', placeholder: 'Hedef seviye', ariaLabel: 'Alarm seviyesi' });
+  if (curPrice != null) price.value = String(+curPrice.toFixed(a.decimals));
+
+  const presets = curPrice != null ? el('div', { className: 'preset-row' }, ...[-5, -2, 2, 5].map((p) =>
+    el('button', { type: 'button', className: 'btn sm', textContent: `${p > 0 ? '+' : '−'}%${Math.abs(p)}`, onclick: () => {
+      price.value = String(+(curPrice * (1 + p / 100)).toFixed(a.decimals));
+      mode = p > 0 ? 'above' : 'below';
+      cond.replaceChildren(mk('above', '≥ Üstüne çıkınca'), mk('below', '≤ Altına inince'));
+    } }))) : null;
+
+  const state = el('p', { className: 'note', role: 'status' });
+  const saveBtn = el('button', { className: 'btn main', textContent: 'Alarmı kur' });
+  saveBtn.onclick = () => {
+    const al = makeAlert({ assetId: a.id, condition: mode, price: price.value });
+    if (!al) { state.textContent = 'Geçerli bir seviye yaz.'; return; }
+    alerts = [...alerts, al]; save('alerts', alerts); syncAlarmBadge();
+    showToast('Alarm kuruldu', `${a.name} ${mode === 'above' ? '≥' : '≤'} ${fmtPrice(al.price, a)}`);
+    showAlarms(a.id);
+  };
+  const testBtn = el('button', { className: 'btn', textContent: 'Test et', type: 'button', onclick: async () => {
+    try { if ('Notification' in window && Notification.permission === 'default') await Notification.requestPermission(); } catch { /* yok */ }
+    showToast('Borsam bildirimi', 'Alarm bildirimleri aktif.');
+  } });
+
+  const rowOf = (x) => {
+    const xa = findAsset(x.assetId);
+    const del = el('button', { className: 'btn sm danger', textContent: 'Sil', onclick: () => { alerts = alerts.filter((y) => y.id !== x.id); save('alerts', alerts); syncAlarmBadge(); showAlarms(a.id); } });
+    return el('div', { className: 'item' },
+      el('button', { className: 'row', onclick: () => { sheet.close(); openAsset(x.assetId, { switchToChart: true }).catch(() => {}); } },
+        el('span', { className: 'grow' }, `${TAPE_SHORT[xa?.code] ?? xa?.code ?? x.assetId} ${x.condition === 'above' ? '≥' : '≤'} ${xa ? fmtPrice(x.price, xa) : num(x.price)}`, el('small', { textContent: `${xa?.name ?? ''} · tek seferlik` }))),
+      del);
+  };
+  const mine = alerts.filter((x) => x.assetId === a.id);
+  const others = alerts.filter((x) => x.assetId !== a.id);
+  show('Fiyat Alarmları',
+    el('div', { className: 'set-card' },
+      el('div', { className: 'sc-title' }, el('span', { textContent: `${a.name} (${a.code})` }), curPrice != null ? el('span', { className: 'note', textContent: fmtPrice(curPrice, a) }) : ''),
+      el('label', { textContent: 'Koşul' }), cond,
+      el('label', { textContent: 'Seviye' }), price,
+      ...(presets ? [presets] : []),
+      el('div', { className: 'acts' }, saveBtn, testBtn), state),
+    el('div', { className: 'sect' }, 'Bu Varlık', mine.length ? el('span', { className: 's-badge', textContent: `${mine.length}` }) : ''),
+    ...(mine.length ? mine.map(rowOf) : [el('p', { className: 'pad note', textContent: 'Bu varlık için alarm yok.' })]),
+    ...(others.length ? [el('div', { className: 'sect' }, 'Diğer Alarmlar', el('span', { className: 's-badge', textContent: `${others.length}` })), ...others.map(rowOf)] : []));
+}
+$('btn-alarm').onclick = () => showAlarms();
+$('btn-hub-alarm').onclick = () => showAlarms();
+syncAlarmBadge();
+
+async function checkAlarmLoop() {
+  if (!alerts.length || document.hidden) return;
+  const ids = [...new Set(alerts.map((x) => x.assetId))];
+  const prices = {};
+  await Promise.all(ids.map(async (id) => { try { const q = await quoteAsset(id); prices[id] = q.price; tapeQuotes.set(id, q); } catch { /* atlanır */ } }));
+  const { fired, remaining } = checkAlerts(alerts, prices);
+  if (!fired.length) return;
+  alerts = remaining; save('alerts', alerts); syncAlarmBadge();
+  for (const f of fired) {
+    const a = findAsset(f.assetId);
+    const label = `${a?.name ?? f.assetId}: ${fmtPrice(f.seenPrice, a)} (${f.condition === 'above' ? '≥' : '≤'} ${fmtPrice(f.price, a)})`;
+    showToast('Alarm tetiklendi', label);
+    say(`Alarm tetiklendi: ${label}. Tek seferlik alarm listeden kaldırıldı.`, 'note');
+  }
+}
+setInterval(checkAlarmLoop, 30_000);
+
+// ---------- MCP Köprüsü (Bulut AI Ajanları için canlı telefon bağlantısı) ----------
+// Grafikte gerçekten duran (Vela'ya kaydedilmiş) çizim nesnesi sayısı: görünürlük teyidi (H-01).
+const countRendered = (toolKey) => {
+  try {
+    const live = new Set(chart().drawings.all().map((d) => d.id));
+    return (auto?.owned?.[toolKey] ?? []).filter((id) => live.has(id)).length;
+  } catch { return 0; }
+};
+let mcpUiUpdater = null;
+const mcpBridge = new McpBridgeClient({
+  getConfig: () => settings.mcp,
+  onState: (st) => {
+    if (typeof mcpUiUpdater === 'function') mcpUiUpdater(st);
+  },
+  handlers: {
+    getActiveAsset: () => activeAssetId,
+    async proxy_yahoo({ path }) {
+      // Yalnızca /v8/finance/chart/<sembol>?interval=...&period1=...&period2=...&includePrePost=false
+      // Path traversal (..), ek sorgu parametresi ve keyfî Yahoo uç noktaları reddedilir.
+      if (typeof path !== 'string' || !/^\/v8\/finance\/chart\/[A-Za-z0-9._=%~-]+\?interval=(1m|5m|15m|30m|60m|1d|1wk|1mo)&period1=\d{1,12}&period2=\d{1,12}&includePrePost=false$/.test(path)
+        || path.includes('..') || path.includes('//') || path.includes('\\') || path.includes('@')) {
+        throw new Error('Geçersiz Yahoo yolu.');
+      }
+      return await getJson(path);
+    },
+    async open_asset({ symbol, timeframe }) {
+      const a = findAsset(symbol);
+      if (!a) throw new Error(`Varlık bulunamadı: ${symbol}`);
+      await openAsset(a.id, { switchToChart: true });
+      const warnings = [];
+      let timeframeApplied = false;
+      if (timeframe) {
+        const tf = normTf(timeframe);
+        if (tf && hasChart()) {
+          const velaTf = { D: '1D', M: '1M' }[tf] ?? tf;
+          try {
+            // A3: Vela sürümüne göre IQ(...).setTimeframe veya ws.active.setTimeframe bulunabilir.
+            const setter = ws?.active?.setTimeframe ?? chart().setTimeframe;
+            if (typeof setter === 'function') {
+              if (ws?.active?.setTimeframe) ws.active.setTimeframe(velaTf);
+              else chart().setTimeframe(velaTf);
+              activeTf = tf;
+              timeframeApplied = true;
+            } else {
+              warnings.push(`Zaman dilimi uygulanamadı (setTimeframe desteklenmiyor): ${velaTf}`);
+            }
+          } catch (e) {
+            warnings.push(`Zaman dilimi uygulanamadı (${e.message || String(e)}): ${velaTf}`);
+          }
+        } else if (!hasChart()) warnings.push('Grafik henüz hazır olmadığı için zaman dilimi uygulanamadı.');
+      }
+      return {
+        ok: true, symbol: a.id, timeframe: activeTf,
+        requestedTimeframe: timeframe ? normTf(timeframe) : null,
+        timeframeApplied, warnings,
+      };
+    },
+    async draw_layer({ layer, symbol, clipToViewport = true, minTouches, exclude, maxDistancePct, barsBack, barsForward, color, semantic } = {}) {
+      if (symbol) {
+        const a = findAsset(symbol);
+        if (!a) throw new Error(`Varlık bulunamadı: ${symbol}`);
+        if (activeAssetId !== a.id || currentView !== 'chart') await openAsset(a.id, { switchToChart: true });
+      } else if (currentView !== 'chart') {
+        await goView('chart');
+        await ensureChart();
+      }
+      const key = String(layer || '').toLowerCase();
+      if (!isTool(key)) throw new Error(`Bilinmeyen çizim katmanı: ${layer}`);
+      const bs = bars();
+      if (!bs.length) throw new Error('Grafik verisi henüz yüklenmedi.');
+      const opts = {
+        minTouches, exclude, maxDistancePct, barsBack, barsForward, color, semantic,
+      };
+      const text = await auto.runAnimated(key, bs, getCursor(), { clipToViewport: clipToViewport !== false, options: opts });
+      keep();
+      const rendered = countRendered(key);
+      const drawn = auto.owned[key]?.length ?? 0;
+      const noPattern = /bulamadım|yeterli mum yok|belirgin bir formasyon yok/i.test(String(text ?? '')) && drawn === 0;
+      return {
+        ok: noPattern || rendered > 0,
+        symbol: activeAssetId,
+        timeframe: activeTf,
+        layer: key,
+        drawn, rendered,
+        reason: noPattern ? 'no_pattern' : null,
+        warnings: [],
+        error: rendered > 0 ? null : (noPattern ? null : 'render_failed'),
+        summary: text,
+      };
+    },
+    async draw_custom_sketch({ items, points, barsBack, barsForward } = {}) {
+      if (!Array.isArray(items) || !items.length) throw new Error('Geçerli çizim öğesi yok.');
+      if (currentView !== 'chart') { await goView('chart'); await ensureChart(); }
+      const bs = bars();
+      const norm = normalizeSketch(items, points, bs, { barsBack, barsForward });
+      const said = await auto.sketch(norm.items, norm.points, bs, () => sleep(120));
+      keep();
+      const rep = auto.lastSketch ?? { processed: 0, skipped: 0, failures: [] };
+      const rendered = countRendered('ozel');
+      const failures = [...(norm.skipped ?? []), ...(norm.failures ?? []), ...(rep.failures ?? [])];
+      return {
+        ok: rendered > 0,
+        symbol: activeAssetId,
+        timeframe: activeTf,
+        drawn: rendered,
+        rendered,
+        processed: rep.processed,
+        skipped: rep.skipped,
+        failures,
+        failedIndex: failures[0]?.index ?? null,
+        reason: failures[0]?.reason ?? null,
+        field: failures[0]?.field ?? null,
+        warnings: [],
+        error: rendered > 0 ? null : 'render_failed',
+        said,
+      };
+    },
+    async clear_drawings() {
+      const cleared = hasChart() ? chart().drawings.all().length : 0;
+      if (hasChart()) { if (auto) auto.clear(); keep(); }
+      return { ok: true, symbol: activeAssetId, timeframe: activeTf, drawn: 0, rendered: 0, cleared, warnings: [] };
+    },
+    async capture_chart_image() {
+      if (document.hidden) throw new Error("Uygulama arka planda. Ekran görüntüsü için Borsam'ı ön planda veya split screen açık tutun.");
+      if (currentView !== 'chart') { await goView('chart'); await ensureChart(); await sleep(500); }
+      if (!hasChart()) throw new Error('Grafik hazır değil.');
+      const dataUrl = captureChartJpeg(chart(), { hostEl: $('chart'), theme: settings.theme });
+      if (!dataUrl || typeof dataUrl !== 'string') throw new Error('Ekran görüntüsü alınamadı.');
+      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+      const now = new Date().toISOString();
+      const cleanTailBars = cleanTail(bars()).bars;
+      const lastBar = cleanTailBars.at(-1);
+      const spanMs = cleanTailBars.length > 1 ? Math.max(60_000, cleanTailBars.at(-1).time - cleanTailBars.at(-2).time) : 900_000;
+      // D2: chartClock = son kapalı barın kapanış anı (gerçek cihaz saati deviceClock).
+      const chartClock = lastBar ? new Date(lastBar.time + spanMs).toISOString() : null;
+      let frameHash = null;
+      try {
+        if (globalThis.crypto?.subtle) {
+          const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(base64));
+          frameHash = [...new Uint8Array(buf)].slice(0, 8).map((b) => b.toString(16).padStart(2, '0')).join('');
+        }
+      } catch { /* hash opsiyonel */ }
+      return {
+        base64, mimeType: 'image/jpeg', symbol: activeAssetId, timeframe: activeTf,
+        bytes: Math.floor((base64.length * 3) / 4),
+        capturedAt: now, deviceClock: now, chartClock, barSpanMs: spanMs,
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Istanbul',
+        frameHash,
+      };
+    },
+    get_watchlist: () => ({ watchlist: watch.map((id) => ({ id, name: findAsset(id)?.name ?? id })) }),
+    toggle_watchlist({ symbol }) {
+      const a = findAsset(symbol);
+      if (!a) throw new Error(`Varlık bulunamadı: ${symbol}`);
+      toggleWatch(a.id);
+      return { ok: true, symbol: a.id, inWatchlist: watch.includes(a.id) };
+    },
+    manage_alerts({ action, symbol, condition, price, alertId }) {
+      if (action === 'list') return { alerts };
+      if (action === 'delete') {
+        alerts = alerts.filter((x) => x.id !== alertId);
+        save('alerts', alerts); syncAlarmBadge();
+        return { ok: true, count: alerts.length };
+      }
+      if (action === 'add') {
+        const a = findAsset(symbol);
+        if (!a) throw new Error(`Varlık bulunamadı: ${symbol}`);
+        const al = makeAlert({ assetId: a.id, condition, price });
+        if (!al) throw new Error('Geçersiz alarm parametresi (condition: above/below, price > 0).');
+        alerts = [...alerts, al]; save('alerts', alerts); syncAlarmBadge();
+        return { ok: true, alert: al };
+      }
+      throw new Error(`Geçersiz alarm işlemi: ${action}`);
+    },
+  },
+});
+
+const copyText = async (txt, label) => {
+  try { await navigator.clipboard.writeText(txt); showToast('Kopyalandı', label); }
+  catch { showToast('Kopyalanamadı', 'Metni elle seçin'); }
+};
+
+// ---------- Ayarlar (Varsayılan: Chat Completions, /v1/ask yedek!) ----------
+function showSettings() {
+  const mode = ai.apiModeOf(settings);
+  const url = el('input', { id: 's-url', type: 'url', value: settings.url, placeholder: 'https://sunucum.onrender.com', autocapitalize: 'off', spellcheck: false });
+  const key = el('input', { id: 's-key', type: 'password', value: settings.key, placeholder: mode === 'chat' ? 'Chat Completions anahtarı' : 'ASK anahtarı (/v1/ask)', autocomplete: 'off' });
+  const state = el('p', { className: 'note', role: 'status' });
+  const go = el('button', { className: 'btn main', textContent: 'Kaydet ve dene' });
+  const hasDirect = Boolean(settings.url && (settings.key || !isApp));
+  const pill = el('span', { className: `status-pill ${hasDirect ? 'live' : 'local'}`, textContent: hasDirect ? 'Bağlı' : 'Yerel mod' });
+
+  go.onclick = async () => {
+    settings.url = ai.baseUrl(url.value); settings.key = key.value.trim(); url.value = settings.url;
+    save('settings', settings); ai.resetProxyState(); ai.clearCache(); previewProxyAvailable = null;
+    if (!settings.url && isApp) { state.className = 'note'; state.textContent = 'Kaydedildi. Yerel mod aktif.'; refreshAiStatus(); return; }
+    go.disabled = true; state.className = 'note'; state.textContent = 'Bağlantı test ediliyor…';
+    try {
+      await ai.testConnection(settings);
+      state.textContent = 'Bağlantı başarılı — sunucu ayakta.';
+      pill.textContent = 'Bağlı'; pill.className = 'status-pill live';
+      refreshAiStatus();
+    } catch (e) {
+      state.className = 'err'; state.textContent = e.message;
+      refreshAiStatus();
+    } finally { go.disabled = false; }
+  };
+
+  // --- MCP Köprüsü Bölümü ---
+  const mcpUrl = el('input', { id: 'm-url', type: 'url', value: settings.mcp.url, placeholder: 'https://borsam-mcp.workers.dev', autocapitalize: 'off', spellcheck: false });
+  const mcpTok = el('input', { id: 'm-tok', type: 'password', value: settings.mcp.token, placeholder: 'MCP_TOKEN', autocomplete: 'off' });
+  const mcpAuto = el('input', { id: 'm-auto', type: 'checkbox', checked: Boolean(settings.mcp.autoStart) });
+  mcpAuto.onchange = () => { settings.mcp.autoStart = mcpAuto.checked; save('settings', settings); };
+  const mcpPill = el('span', { className: 'status-pill local', textContent: 'Kapalı' });
+  const mcpMsg = el('p', { className: 'note', role: 'status' });
+  const mcpLogBox = el('div', { className: 'mcp-logs' });
+  const mcpToggle = el('button', { type: 'button', className: 'btn main', textContent: mcpBridge.wantOpen ? 'Durdur' : 'Bağlan' });
+
+  const renderMcpState = (st) => {
+    const label = st.state === 'connected' ? (st.foreground ? 'Bağlı · Ön plan' : 'Bağlı · Arka plan')
+      : st.state === 'connecting' ? 'Bağlanıyor…' : st.state === 'error' ? 'Hata' : 'Kapalı';
+    mcpPill.textContent = label;
+    mcpPill.className = `status-pill ${st.state === 'connected' ? 'live' : 'local'}`;
+    mcpToggle.textContent = st.state === 'connected' || st.state === 'connecting' ? 'Durdur' : 'Bağlan';
+    mcpMsg.className = st.state === 'error' ? 'err' : 'note';
+    mcpMsg.textContent = st.lastError || (st.state === 'connected' ? 'AI ajanlar şimdi grafik ve araçlara erişebilir.' : 'Split screen veya arka planda Foreground Service canlı tutar.');
+    if (!st.logs?.length) {
+      mcpLogBox.replaceChildren(el('span', { className: 'note', textContent: 'Henüz gelen ajan isteği yok.' }));
+    } else {
+      mcpLogBox.replaceChildren(...st.logs.slice(0, 8).map((l) =>
+        el('div', { className: 'mcp-log-row' },
+          el('span', { className: l.ok ? 'up' : 'down', textContent: l.ok ? '●' : '×' }),
+          el('code', { textContent: l.method }),
+          el('small', { textContent: `${l.ms} ms · ${l.at}` }))));
+    }
+  };
+  mcpUiUpdater = renderMcpState;
+  renderMcpState({ state: mcpBridge.state, foreground: !document.hidden, lastError: mcpBridge.lastError, logs: mcpBridge.logs });
+
+  mcpToggle.onclick = async () => {
+    settings.mcp.url = cleanBaseUrl(mcpUrl.value);
+    settings.mcp.token = mcpTok.value.trim();
+    mcpUrl.value = settings.mcp.url;
+    save('settings', settings);
+    if (mcpBridge.wantOpen || mcpBridge.state === 'connected' || mcpBridge.state === 'connecting') {
+      await mcpBridge.disconnect();
+    } else {
+      await mcpBridge.connect();
+    }
+  };
+
+  const segBtn = (cur, v, t, fn) => {
+    const b = el('button', { className: 'btn', type: 'button', textContent: t });
+    b.setAttribute('aria-pressed', String(cur === v));
+    b.onclick = fn;
+    return b;
+  };
+  const baseForCopy = () => cleanBaseUrl(mcpUrl.value || settings.mcp.url) || 'https://borsam-mcp.workers.dev';
+
+  show('Ayarlar',
+    el('div', { className: 'set-card', id: 'mcp-settings-card' },
+      el('div', { className: 'sc-title' }, el('span', { textContent: 'MCP Köprüsü (AI Ajanlar)' }), mcpPill),
+      el('label', { htmlFor: 'm-url', textContent: 'Cloudflare Worker URL' }), mcpUrl,
+      el('label', { htmlFor: 'm-tok', textContent: 'MCP Token' }), mcpTok,
+      el('label', { textContent: 'İzin Profili' }),
+      el('div', { className: 'seg' }, ...PERMISSIONS.map(([v, t]) =>
+        segBtn(settings.mcp.permission, v, t, () => {
+          settings.mcp.permission = v; save('settings', settings); mcpBridge.pushState(); showSettings();
+        }))),
+      el('label', { className: 'mcp-check' }, mcpAuto, el('span', { textContent: 'Uygulama açılınca otomatik bağlan' })),
+      el('div', { className: 'acts' }, mcpToggle),
+      el('div', { className: 'mcp-copy-row' },
+        el('button', { type: 'button', className: 'btn sm', textContent: '/llms.txt', onclick: () => copyText(`${baseForCopy()}/llms.txt`, '/llms.txt URL') }),
+        el('button', { type: 'button', className: 'btn sm', textContent: '/guide', onclick: () => copyText(`${baseForCopy()}/guide`, '/guide URL') }),
+        el('button', { type: 'button', className: 'btn sm', textContent: 'MCP JSON', onclick: () => copyText(mcpConfigJson(baseForCopy(), mcpTok.value.trim() || settings.mcp.token), 'MCP yapılandırması') })),
+      mcpMsg,
+      mcpLogBox),
+    el('div', { className: 'set-card' },
+      el('div', { className: 'sc-title' }, el('span', { textContent: 'Yapay Zekâ Bağlantısı' }), pill),
+      el('label', { htmlFor: 's-url', textContent: 'Servis adresi' }), url,
+      el('label', { textContent: 'Biçim' }),
+      el('div', { className: 'seg' },
+        segBtn(mode, 'chat', 'Chat Completions', () => { settings.apiMode = 'chat'; save('settings', settings); showSettings(); }),
+        segBtn(mode, 'ask', '/v1/ask (yedek)', () => { settings.apiMode = 'ask'; save('settings', settings); showSettings(); })),
+      el('label', { htmlFor: 's-key', textContent: 'API anahtarı' }), key,
+      el('p', { className: 'note', textContent: isApp ? 'Yalnızca bu telefonda saklanır.' : 'Önizlemede anahtar sunucuda AI_API_KEY olarak tutulur ya da buraya girilebilir.' }),
+      el('div', { className: 'acts' }, go), state),
+    el('div', { className: 'set-card' },
+      el('div', { className: 'sc-title' }, el('span', { textContent: 'Analiz Derinliği' })),
+      el('p', { className: 'note', style: 'margin-bottom:8px', textContent: 'Chat modunda fast · vision · web · code · deep çok adımlı orkestrasyon çalışır.' }),
+      el('div', { className: 'seg' }, ...ai.DEPTHS.map(([v, t]) =>
+        segBtn(settings.depth ?? 'deep', v, t, () => { settings.depth = v; save('settings', settings); ai.clearCache(); showSettings(); })))),
+    el('div', { className: 'set-card' },
+      el('div', { className: 'sc-title' }, el('span', { textContent: 'Görünüm' })),
+      el('div', { className: 'seg', style: 'margin-top:8px' },
+        segBtn(settings.theme, 'dark', 'Koyu', () => { settings.theme = 'dark'; save('settings', settings); paintTheme(); if (ws) ws.setTheme('dark'); showSettings(); }),
+        segBtn(settings.theme, 'light', 'Açık', () => { settings.theme = 'light'; save('settings', settings); paintTheme(); if (ws) ws.setTheme('light'); showSettings(); }))),
+    el('p', { className: 'pad note', style: 'margin:8px 4px', textContent: 'Fiyatlar Yahoo Finance üzerinden ~15 dk gecikmeli gelir. Gram altın ons × kur hesabıdır. Yatırım tavsiyesi değildir. Grafik: Vela™ (LuxAlgo).' }));
+}
+$('btn-settings').onclick = showSettings;
+$('btn-hub-settings').onclick = showSettings;
+
+// ---------- Android Geri Tuşu ----------
+if (isApp) App.addListener('backButton', () => {
+  if (sheet.open) return sheet.close();
+  if (hasChart()) {
+    const open = [...document.querySelectorAll('.vela-dialog, .vela-menu, .vela-popover, [class*="vela-"][class*="drawer"]')]
+      .some((e) => e.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && e.getBoundingClientRect().height > 0);
+    if (open) return document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  }
+  if (currentView === 'chart' && !$('chat').hidden) return openChat(false);
+  if (currentView === 'chart') return goView(lastHubView || 'home');
+  if (currentView !== 'home') return goView('home');
+  App.minimizeApp();
+});
+
+// ---------- Başlangıç (Hızlı: Vela açılışta yüklenmez!) ----------
+goView('home');
+refreshTape();
+refreshAiStatus();
+if (settings.mcp?.autoStart && settings.mcp?.url && settings.mcp?.token) {
+  setTimeout(() => mcpBridge.connect(), 800);
+}
+setInterval(() => { if (!document.hidden) refreshTape(); }, 60_000);
+setInterval(() => { if (!document.hidden && currentView === 'chart' && hasChart()) header(); }, 30_000);
+
+if (!isApp) {
+  globalThis.borsam = {
+    get ws() { return ws; },
+    get currentView() { return currentView; },
+    goView,
+    ensureChart,
+    openAsset,
+    perform,
+    submit,
+    bars,
+    auto: () => auto,
+    tapeQuotes,
+    settings,
+    showDraw,
+    showIndicators,
+    showAlarms,
+    showSettings,
+    captureChartJpeg: () => (hasChart() ? captureChartJpeg(chart(), { hostEl: $('chart'), theme: settings.theme }) : null),
+  };
+}
