@@ -64,8 +64,10 @@ test('v7.3.0 P0: get_quote ve get_candles AYNI seriden okur (canlı günlük bar
   assert.equal(quote.body.price, last.close, 'quote fiyatı son mumun kapanışı olmalı');
   assert.equal(quote.body.asOf, new Date(last.time).toISOString(), 'asOf son barın açılış anı olmalı');
   assert.equal(quote.body.live, true, 'bugünün günlük barı canlı sayılmalı');
-  const closedAt = new Date(last.time + DAY).toISOString();
+  // BOR-05: günlük kapanış artık seans kapanışıdır (18:10 TRT), time+24s değil.
+  const closedAt = new Date(last.time + 8 * 3600_000 + 40 * 60_000).toISOString();
   assert.equal(quote.body.lastBarClosedAt, closedAt);
+  assert.equal(quote.body.barCloseEstimated, true, 'kapanış kestirimi işaretlenmeli');
   assert.ok(quote.body.closedPrice > 0, 'kapanmış seriden referans fiyat dönmeli');
   assert.notEqual(quote.body.closedPrice, quote.body.price, 'kapanmış fiyat ile canlı fiyat ayrı alanlarda');
   assert.equal(quote.body.meta.live, true);
@@ -236,8 +238,8 @@ test('v7.3.0 P2: telefon durumu canlı timeframe + geçiş hedefi taşır', asyn
 });
 
 test('v7.3.0: sürüm alanları / en az bir yanıtta workerVersion taşır', async () => {
-  assert.equal(WORKER_VERSION, '7.3.0');
-  assert.equal(APP_VERSION, '7.3.0');
-  assert.equal(APP_BUILD, 11);
-  assert.equal(SCHEMA_VERSION, '2026-12-25.v3');
+  assert.equal(WORKER_VERSION, '7.4.0');
+  assert.equal(APP_VERSION, '7.4.0');
+  assert.equal(APP_BUILD, 12);
+  assert.equal(SCHEMA_VERSION, '2026-12-25.v4');
 });

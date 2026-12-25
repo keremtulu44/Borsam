@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Borsam APK 11.0 (düzeltilmiş imza) üreteci — saf Python.
+"""Borsam APK 12.0 (v7.4.0) imzalı üreteci — saf Python.
 
 v11 ilk denemede APK Signature Scheme v2/v3 "ID-value" çiftleri yanlış bayt
 sırasıyla yazılmıştı ([id:u64][len:u32]); Android imzayı göremediği için kurulum
@@ -26,14 +26,14 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.serialization import pkcs7, pkcs12
 
-REFERENCE = '/home/user/Borsam/google_drive/borsam-v10.apk'
+REFERENCE = '/home/user/Borsam/borsam-v11.apk'  # son imzalı APK taban (v12 için de aynı taban)
 WWW = '/home/user/Borsam/borsam/www'
 KEYSTORE = '/tmp/imza/imza/borsam.jks'
 PROPS = '/tmp/imza/imza/imza.properties'
 ALIAS = 'borsam'
-OUT = '/home/user/Borsam/borsam-v11.apk'
-VERSION_CODE = 11
-VERSION_NAME = '11.0'
+OUT = '/home/user/Borsam/borsam-v12.apk'
+VERSION_CODE = 12
+VERSION_NAME = '12.0'
 PKG = 'assets/public/'
 
 V2_ID = 0x7109871A
@@ -327,7 +327,7 @@ def main():
                        ('META-INF/BORSAM.RSA', rsa)):
         entries.append((name, blob, 8, 0o644 << 16))
 
-    unsigned = '/tmp/borsam-v11-unsigned.apk'
+    unsigned = '/tmp/borsam-v12-unsigned.apk'
     build_zip(entries, unsigned)
     print('paket:', os.path.getsize(unsigned), 'bayt, girdi:', len(entries))
 

@@ -2051,8 +2051,16 @@ const mcpBridge = new McpBridgeClient({
         symbol: activeAssetId,
         timeframe: tf(),
         layer: key,
+        // BOR-13/14 + BOR-24: sayaçlar ve seri sınırları ayrı ayrı, bar indeksi telefon tabanlı.
         barsAvailable: bs.length,
+        barsAvailableMeaning: 'phoneLoadedBars',
+        barIndexBase: 'phone',
+        firstBarTime: bs[0]?.time ?? null,
+        lastBarTime: bs.at(-1)?.time ?? null,
         drawn,
+        drawnNow: drawn,
+        // BOR-07: tuvalde duran TOPLAM nesne (bu çağrıda çizilen değil).
+        canvasObjects: (() => { try { return chart()?.drawings?.all?.()?.length ?? 0; } catch { return 0; } })(),
         rendered,
         failed: Math.max(0, (ver.verification?.objectsCreated ?? drawn) - drawn),
         ids: [...(auto.owned[key] ?? [])],
@@ -2117,7 +2125,14 @@ const mcpBridge = new McpBridgeClient({
         symbol: activeAssetId,
         timeframe: tf(),
         barsAvailable: bs.length,
+        barsAvailableMeaning: 'phoneLoadedBars',
+        barIndexBase: 'phone',
+        firstBarTime: bs[0]?.time ?? null,
+        lastBarTime: bs.at(-1)?.time ?? null,
         drawn: rep.drawn ?? 0,
+        drawnNow: rep.drawn ?? 0,
+        // BOR-07: drawn (bu çağrı) ≠ canvasObjects (tuval toplamı) — ikisi ayrı raporlanır.
+        canvasObjects: (() => { try { return chart()?.drawings?.all?.()?.length ?? 0; } catch { return 0; } })(),
         rendered,
         failed: Math.max(0, (rep.verification?.objectsCreated ?? rep.drawn ?? 0) - (rep.drawn ?? 0)),
         ids: [...(auto.owned.ozel ?? [])],
@@ -2232,9 +2247,34 @@ const mcpBridge = new McpBridgeClient({
           frameHash = [...new Uint8Array(buf)].slice(0, 8).map((b) => b.toString(16).padStart(2, '0')).join('');
         }
       } catch { /* hash opsiyonel */ }
+      // BOR-26: kare metasına GÖRÜNÜR ARALIK — çizim/temizleme sonrası pan-zoom kayması ölçülebilir.
+      let viewport = null;
+      try {
+        const vr = chart()?.getVisibleRange?.();
+        const vis = vr && Number.isFinite(vr.from) && Number.isFinite(vr.to)
+          ? cleanTailBars.filter((b) => b.time >= vr.from && b.time <= vr.to)
+          : [];
+        if (vis.length) {
+          let min = Infinity, max = -Infinity;
+          for (const b of vis) { if (b.low < min) min = b.low; if (b.high > max) max = b.high; }
+          viewport = {
+            firstBarTime: vis[0].time, lastBarTime: vis.at(-1).time,
+            firstBarIndex: cleanTailBars.indexOf(vis[0]), lastBarIndex: cleanTailBars.indexOf(vis.at(-1)),
+            barsVisible: vis.length, minPrice: min, maxPrice: max,
+            barIndexBase: 'phone',
+          };
+        }
+      } catch { viewport = null; }
       return {
         base64, mimeType: 'image/jpeg', symbol: activeAssetId, timeframe: tf(),
+        // BOR-13/14: barsAvailable'ın anlamı açık alanlarla ayrılır (telefon tarafı).
         barsAvailable: cleanTailBars.length,
+        barsAvailableMeaning: 'phoneLoadedBars',
+        seriesLength: cleanTailBars.length,
+        loadedBars: bars().length,
+        returned: cleanTailBars.length,
+        barIndexBase: 'phone',
+        viewport,
         bytes: Math.floor((base64.length * 3) / 4),
         capturedAt: now, deviceClock: now, chartClock, barSpanMs: spanMs,
         ageMs: fresh.ageMs, stale: fresh.stale, staleReason: fresh.staleReason,

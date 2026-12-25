@@ -1,6 +1,22 @@
 // Fiyat analizi: saf fonksiyonlar. Girdi: [{time, open, high, low, close, volume}], eskiden yeniye.
 // Yapay zekâ bu dosyada yoktur; çizilen her seviye buradan, gerçek mumlardan hesaplanır.
 
+/** BOR-20: trend çizgisi bandı çok darsa (fiyatın %0,15'i) anlamsızdır; gecerli:false döner. */
+export function trendBand(sup, res, price) {
+  const alt = sup ? round(sup.now) : null;
+  const ust = res ? round(res.now) : null;
+  if (alt == null && ust == null) return null;
+  if (alt != null && ust != null && price > 0) {
+    const span = Math.abs(ust - alt);
+    const bandYuzde = round((span / price) * 100);
+    if (span < price * 0.0015) {
+      return { alt, ust, bandYuzde, gecerli: false, not: 'Bant fiyatın %0,15 inden dar; yatay seviye olarak kullanılmaz.' };
+    }
+    return { alt, ust, bandYuzde, gecerli: true };
+  }
+  return { alt, ust, bandYuzde: null, gecerli: true };
+}
+
 const last = (a) => a[a.length - 1];
 const tr = (v, d = 2) => v.toLocaleString('tr-TR', { minimumFractionDigits: d, maximumFractionDigits: d });
 export const round = (v) => Math.round(v * 100) / 100;
@@ -106,16 +122,20 @@ export function cleanTail(bars, limit = 0.3) {
 export function zoneSet(bars, opts = {}) {
   const clean = cleanTail(bars);
   const b = clean.bars;
+  // BOR-15: zoneId öneki zaman diliminden üretilir (15-…), aksi halde günlük öneki kalıyordu.
+  const tfPrefix = String(opts.tf ?? opts.timeframe ?? 'D');
   if (b.length < 20) return { zones: [], barsUsed: b.length, zonesFrom: 'supportResistance', asOf: null, syntheticBarsExcluded: clean.syntheticBarsExcluded, cleanTailApplied: clean.cleanTailApplied };
   const minTouches = Number.isFinite(Number(opts.minTouches)) ? Math.max(1, Math.round(Number(opts.minTouches))) : null;
   const maxDistancePct = Number.isFinite(Number(opts.maxDistancePct)) ? Math.max(0, Number(opts.maxDistancePct)) : null;
   const price = b.at(-1).close;
   let zones = supportResistance(b).map((z) => {
     const low = round(z.low), high = round(z.high), mid = round(z.mid);
-    const zoneId = `${z.side === 'support' ? 'D' : 'R'}-${Math.round(low * 100)}-${Math.round(high * 100)}`;
+    const zoneId = `${tfPrefix}-${z.side === 'support' ? 'D' : 'R'}-${Math.round(low * 100)}-${Math.round(high * 100)}`;
     return {
       side: z.side, low, high, mid,
       touches: z.touches, from: z.from, to: z.to, rank: z.rank, zoneId,
+      widthAtr: z.widthAtr ?? null, lowConfidenceZone: Boolean(z.lowConfidenceZone),
+      ...(z.lowConfidenceZone ? { originalLow: z.originalLow, originalHigh: z.originalHigh } : {}),
     };
   });
   if (minTouches != null) zones = zones.filter((z) => z.touches >= minTouches);
@@ -206,11 +226,24 @@ export function supportResistance(all, { lookback = 250, perSide = 2 } = {}) {
     let low = g.pts[0].price, high = last(g.pts).price;
     const min = 0.25 * a;
     if (high - low < min) { low = mid - min / 2; high = mid + min / 2; }
+    // BOR-33: bölge genişliği standardı — maks. 1,2×ATR. Aşarsa geometri ATR'ye sıkıştırılır ve
+    // düşük güven işaretlenir (orijinal sınırlar da döner, sessizce kaybolmaz).
+    const maxWidth = 1.2 * a;
+    let widthAtr = a > 0 ? round((high - low) / a) : null;
+    let lowConfidenceZone = false;
+    const originalLow = round(low), originalHigh = round(high);
+    if (a > 0 && (high - low) > maxWidth) {
+      lowConfidenceZone = true;
+      low = mid - maxWidth / 2;
+      high = mid + maxWidth / 2;
+      widthAtr = round(maxWidth / a);
+    }
     const score = g.pts.reduce((s, p) => s + 0.5 ** ((n - 1 - p.i) / 100), 0);
     return {
       side: mid <= price ? 'support' : 'resistance', low, high, mid, touches: g.pts.length,
       from: Math.min(...g.pts.map((p) => p.time)), to: last(bars).time,
       rank: score / (1 + Math.abs(mid - price) / (6 * a)),
+      widthAtr, lowConfidenceZone, originalLow, originalHigh,
     };
   });
   const pick = (side) => suppressOverlaps(
@@ -526,7 +559,7 @@ export function performance(bars) {
 const pctDiff = (from, to) => (from && to != null ? round(((to / from) - 1) * 100) : null);
 
 /** Yoruma ve yapay zekâya giden zenginleştirilmiş sayısal özet. */
-export function facts(all) {
+export function facts(all, opts = {}) {
   const { bars, jump } = cleanTail(all);
   if (bars.length < 5) return null;
   const c = bars.map((b) => b.close), price = last(c), a = atr(bars.slice(-250));
@@ -586,7 +619,8 @@ export function facts(all) {
     fiyat: round(price),
     degisim: {
       base: 'prevClose',
-      barClosedAt: new Date(last(bars).time + barSpanMs(bars)).toISOString(),
+      // Kapanış anı: meta.asOf ile birebir aynı (BOR-18). Verilmezse medyan bar aralığına düşer.
+      barClosedAt: new Date(Number.isFinite(opts.asOfMs) ? opts.asOfMs : last(bars).time + barSpanMs(bars)).toISOString(),
       mum1: back(1), mum20: back(20), mum60: back(60),
     },
     ortalama: { mum20: m20, mum50: m50, mum200: m200 },
@@ -622,7 +656,8 @@ export function facts(all) {
     },
     yapi: { yon: st.trend, sonTepe: st.lastHigh && round(st.lastHigh), sonDip: st.lastLow && round(st.lastLow), kirilim: st.broke },
     bolgeler,
-    trendCizgisi: { alt: t.support && round(t.support.now), ust: t.resistance && round(t.resistance.now) },
+    // BOR-20: trend çizgisi bandı fiyatın %0,15'inden darsa yatay seviye olarak anlamsızdır → gecerli:false.
+    trendCizgisi: trendBand(t.support, t.resistance, price),
     kanal: ch ? { egim: ch.slope > 0 ? 'yükselen' : 'alçalan', alt: round(ch.lower), ust: round(ch.upper) } : null,
     fibonacci: fib ? {
       yon: fib.up ? 'yükseliş' : 'düşüş', baslangic: round(fib.start.price), bitis: round(fib.end.price),
@@ -632,7 +667,16 @@ export function facts(all) {
     ...(fvg.length ? { bosluklarFVG: fvg } : {}),
     ...(ob.length ? { orderBloklar: ob } : {}),
     ...(liq.length ? { likidite: liq } : {}),
-    ...(plan?.ok ? { islemSenaryosu: { giris: round(plan.entry), stop: round(plan.stop), hedef: round(plan.target), riskOdul: round(plan.rr), stopKaynak: plan.stopFrom, hedefKaynak: plan.targetFrom } } : plan ? { islemSenaryosuNotu: plan.reason } : {}),
+    ...(plan?.ok ? {
+      islemSenaryosu: {
+        yon: plan.direction,                                   // BOR-32: long | short açıkça döner
+        giris: round(plan.entry), stop: round(plan.stop), hedef: round(plan.target),
+        riskOdul: round(plan.rr), riskOdulHedef: plan.rr >= 2 ? round(plan.rr) : 2,
+        stopKaynak: plan.stopFrom, hedefKaynak: plan.targetFrom,
+        invalidation: round(plan.stop),                        // stop'un kırılması planı geçersizleştirir
+        illustrative: true,
+      },
+    } : plan ? { islemSenaryosuNotu: plan.reason } : {}),
     sonMumlar,
     veriUyarisi: jump ? `Veride %${jump.pct} sıçrama var (bölünme veya bedelsiz olabilir), öncesi hesaba katılmadı.` : null,
   };
