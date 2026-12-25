@@ -1,8 +1,8 @@
 // Borsam MCP Worker & Android App sürüm / şema / derleme meta verisi (P3).
-export const APP_VERSION = '7.2.0';
-export const WORKER_VERSION = '7.2.0';
-export const APP_BUILD = 10;
-export const SCHEMA_VERSION = '2026-12-25.v2';
+export const APP_VERSION = '7.3.0';
+export const WORKER_VERSION = '7.3.0';
+export const APP_BUILD = 11;
+export const SCHEMA_VERSION = '2026-12-25.v3';
 export const MIN_COMPAT_APP_VERSION = '7.0';
 
 export const RELEASE_NOTES = {
@@ -14,6 +14,25 @@ export const RELEASE_NOTES = {
 };
 
 export const CHANGELOG = [
+  {
+    version: '7.3.0',
+    build: APP_BUILD,
+    schemaVersion: SCHEMA_VERSION,
+    date: '2026-12-25',
+    summary: 'Çizim katmanı tek motora indirildi; yıkıcı olmayan çizim yaşam döngüsü, sıkı doğrulama ve tutarlı quote/candle sözleşmesi.',
+    changes: [
+      'P0: Çift renderer kaldırıldı (görünür #borsam-vector-canvas → ekran dışı doğrulama tuvali). 1 öğe = 1 Vela nesnesi + native etiket; drawn == items.length; pan/zoom kayması ve +230px etiket ofseti bitti.',
+      'P0: time tabanlı zone artık verilen GERÇEK iki fiyatı kullanır (335,75–337,25 isteği 335,57–335,93 çizmiyordu); low/high alanları da desteklenir.',
+      'P0: bar koordinatı canlandı — ham bar indeksi ve son bardan göreli barsBack/barsForward çalışır; out_of_range hatası barsAvailable + validRange döner.',
+      'P0: get_quote artık get_candles ile aynı seriden okur (canlı günlük bar dahil), asOf = son bar zamanı, lastBarClosedAt ayrı alan.',
+      'P1: ok = (rendered > 0); "hepsi doğrulandı" ayrı verified alanı. {ok:false, drawn:8} çelişkisi bitti.',
+      'P1: Yıkıcı olmayan çizim: draw_custom_sketch varsayılan append:true, öğe id leri döner; yeni list_drawings / delete_drawings / undo_drawing; clear_drawings(ids) seçmeli.',
+      'P1: destek katmanı örtüşen bölgeleri tek banda birleştirir (E2); anlamsız "Not" etiketleri kaldırıldı.',
+      'P2: labelPosition yalnız start|mid|end, geçersiz değer allowed listesiyle reddedilir ve Vela place ile gerçek görsel etki yapar.',
+      'P2: open_asset(15) sonrası get_phone_status canlı timeframe döner; geçiş hedefi requestedTimeframe, süre boyunca timeframeSwitching:true.',
+      'P2: get_scorecard total + components alanlarını dolu döner; her MCP yanıtında workerVersion/appVersion/schemaVersion.',
+    ],
+  },
   {
     version: '7.2.0',
     build: APP_BUILD,

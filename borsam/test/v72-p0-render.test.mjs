@@ -119,24 +119,29 @@ test('P0: AutoDraw.sketch — arrow (zIndex:10000 + arrowRight:true), line, chan
     { kind: 'fib', from: 'P1', to: 'P2', label: 'Fib' },
     { kind: 'scenario', to: 'SON', color: '#38bdf8', label: 'Hedef' },
     { kind: 'path', points: ['P5', 'P6'], label: 'Yol' },
-    { kind: 'note', label: '' }, // boş metin -> 'Not' olarak çizilmeli, render_failed vermemeli!
+    { kind: 'note', label: '' }, // v7.3.0: boş not artık anlamsız "Not" yazısı üretmez, açık hatayla reddedilir!
   ];
   const norm = normalizeSketch(items, pts, bars);
-  assert.equal(norm.skipped.length, 0, JSON.stringify(norm.skipped));
+  assert.equal(norm.skipped.length, 1, JSON.stringify(norm.skipped));
+  assert.equal(norm.skipped[0].reason, 'missing_label');
   const said = await draw.sketch(norm.items, norm.points, bars, async () => {}, { instant: true });
-  assert.ok(said.length >= 7, `çizim özetleri eksik: ${said.join(' | ')}`);
+  assert.equal(said.length, 6, `çizim özetleri eksik: ${said.join(' | ')}`);
   assert.equal(draw.lastSketch.verified, true);
   assert.equal(draw.lastSketch.drawn, draw.lastSketch.rendered);
-  assert.ok(draw.lastSketch.drawn >= 7);
+  assert.equal(draw.lastSketch.drawn, 6, '1 öğe = 1 nesne: 6 öğe 6 nesne olmalı');
+  assert.equal(draw.lastSketch.ok, true);
   assert.equal(draw.lastSketch.failures.length, 0);
 
   // Tüm Vela çizimleri mum üstü zIndex: 10000 almalı ve ok arrowRight:true taşımalı!
   const allVela = chart.drawings.all();
+  assert.equal(allVela.length, 6, '1 öğe = 1 geometri (ayrı text nesnesi açılmaz)');
   assert.ok(allVela.every((d) => d.zIndex === TOP_Z_INDEX), 'tüm çizimler zIndex:10000 olmalı');
   const arrowVela = allVela.find((d) => d.type === 'arrow' && d.style?.lineStyle === 'dashed');
   assert.ok(arrowVela && arrowVela.style.arrowRight === true, 'ok kesinlikle arrowRight:true taşımalı');
-  assert.ok(allVela.some((d) => d.type === 'text' && /%25/.test(d.text?.value ?? '')), 'probability: 25 -> %25 etiketi olmalı (%100 değil)');
-  assert.ok(allVela.some((d) => (d.type === 'note' || d.type === 'text') && d.text?.value === 'Not'), 'boş note varsayılan "Not" etiketiyle çizilmeli');
+  // v7.3.0: etiket çizimin KENDİ native text alanında taşınır (ayrı 'text' nesnesi YOK).
+  assert.equal(allVela.filter((d) => d.type === 'text').length, 0, 'ayrı text nesnesi açılmamalı');
+  assert.ok(allVela.some((d) => /%25/.test(d.text?.value ?? '')), 'probability: 25 -> %25 etiketi olmalı (%100 değil)');
+  assert.ok(!allVela.some((d) => d.text?.value === 'Not'), 'anlamsız "Not" etiketi üretilmemeli');
 });
 
 test('P0: aynı kare tuval boş (0 piksel) ise verified:false döner (sahte onay üretilmez)', async () => {

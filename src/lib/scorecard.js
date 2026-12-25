@@ -77,9 +77,22 @@ export function scorecard(bars) {
     + (f.rsi14 != null && f.macd?.hist != null ? 10 : 0)
     + (f.atrYuzde > 0 && f.atrYuzde <= 4 ? 10 : 0), 100,
   );
+  // v7.3.0 (P2): geriye dönük uyumlu şema — `total` ve `components` artık ASLA null değil.
+  // Eski istemler `scorecard.total` / `scorecard.components` bekliyordu; ikisi de dolu döner.
+  const comp = (p) => (p ? { label: p.label, pts: p.pts, max: p.max, note: p.note, ...(p.excluded ? { excluded: true } : {}) } : null);
+  const components = {
+    trend: comp(parts[0]),
+    momentum: comp(parts[1]),
+    position: comp(parts[2]),
+    volume: comp(parts[3]),
+  };
   return {
-    score, label: volumeMissing ? `${label} (hacim verisi yok)` : label, tone, parts, penalty, trendPenalty,
-    dataQuality, factsFiyat: f.fiyat, confidence, volumeConfirmed, capped, scoringProfile: 'full-v1',
+    score,
+    total: score,
+    max: 100,
+    label: volumeMissing ? `${label} (hacim verisi yok)` : label,
+    tone, parts, components, penalty, trendPenalty,
+    dataQuality, factsFiyat: f.fiyat, confidence, volumeConfirmed, capped, scoringProfile: 'full-v2',
   };
 }
 

@@ -1,7 +1,15 @@
-# Borsam v7.2.0 (APK 10.0 / Build 10)
+# Borsam v7.3.0 (APK 11.0 / Build 11)
 
 BIST hisseleri, altın/gümüş ve döviz için grafik + çizim + yapay zekâ + hibrit MCP köprüsü asistanı.
 Kişisel kullanım için Android uygulaması (Capacitor).
+
+## v7.3.0 (APK 11.0 / versionCode 11)
+- **P0 1 öğe = 1 nesne:** Görünür ikinci çizim katmanı (`#borsam-vector-canvas`) kaldırıldı; doğrulama ekran dışı tuvalde. Her öğe tek Vela nesnesi + kendi native etiketi (`place`/`side`), `drawn == items.length`.
+- **P0 zone:** `time` tabanlı bölge verilen iki gerçek fiyatı kullanır (`low`/`high` desteği); ±ATR genişletme yalnız tek fiyatta.
+- **P0 bar:** Ham bar indeksi, negatif `barsBack`, `out_of_range` + `validRange` raporu; doğrulama telefonun `barsAvailable` değerine göre.
+- **P1 yaşam döngüsü:** `draw_custom_sketch` varsayılan `append:true`; `list_drawings`, `delete_drawings(ids)`, `undo_drawing`; `clear_drawings(ids)` seçmeli.
+- **P1 ok sözleşmesi:** `ok = (rendered > 0)`, `verified` ayrı; `{ok:false, drawn:8}` çelişkisi bitti; anlamsız "Not" etiketleri kaldırıldı; destek bantları tek kutuda birleşir.
+- **P2:** `labelPosition` yalnız `start|mid|end` (aksi halde `allowed` ile hata) ve `place` ile gerçek görsel etki; `get_phone_status.timeframe` canlı grafikten; zaman dilimi `15m/1h/4h/1d` kısa yazımları; `get_scorecard.total`/`components` dolu.
 
 ## v7.2.0 (APK 10.0 / versionCode 10)
 - **P0:** `pointToScreen` (`bar→x`, `price→y`) + `computeScreenGeometry` ekran koordinatlı vektörel çizim katmanı (`arrow`, `line`, `channel`, `fib`, `scenario`, `path`, `note`, `zIndex: 10000`) + aynı karede piksel/nesne doğrulaması (`verified: true|false`).

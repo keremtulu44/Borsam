@@ -59,7 +59,7 @@ export const MCP_TOOLS = [
       properties: {
         symbol: { type: 'string' },
         timeframe: { type: 'string', enum: ['1', '5', '15', '30', '60', '120', '240', 'D', 'W', 'M'], default: 'D' },
-        limit: { type: 'integer', minimum: 30, maximum: 300, default: 80 },
+        limit: { type: 'integer', minimum: 30, maximum: 500, default: 220 },
       },
       required: ['symbol'],
     },
@@ -254,15 +254,47 @@ export const MCP_TOOLS = [
         },
         symbol: { type: 'string', description: 'Opsiyonel: hedef varlık' },
         timeframe: { type: 'string', enum: ['1', '5', '15', '30', '60', '120', '240', 'D', 'W', 'M'], description: 'Opsiyonel: hedef zaman dilimi' },
-        barsBack: { type: 'integer', minimum: 0, description: 'bar koordinatlarını son bardan geriye göreli yorumla (E4)' },
-        barsForward: { type: 'integer', minimum: 0, description: 'bar koordinatlarını son bardan ileriye göreli yorumla (E4)' },
+        barsBack: { type: 'integer', description: 'bar koordinatlarını son bardan geriye göreli yorumla (E4); işaret önemsiz, mutlak değer kullanılır' },
+        barsForward: { type: 'integer', description: 'bar koordinatlarını son bardan ileriye göreli yorumla (E4)' },
+        append: { type: 'boolean', default: true, description: 'v7.3.0: true (varsayılan) ise önceki çizimler SİLİNMEZ, yenileri eklenir ve yanıtta ids/newIds döner' },
+        replace: { type: 'boolean', default: false, description: 'v7.3.0: true ise önceki "ozel" katmanı temizlenir (yıkıcı, açıkça istenmeli)' },
       },
       required: ['items'],
     },
   },
   {
     name: 'clear_drawings',
-    description: 'Telefondaki aktif grafikten otomatik çizimleri temizler.',
+    description: 'Telefondaki aktif grafikten otomatik çizimleri temizler. `ids` verilirse YALNIZ o nesneler silinir (tümü silinmez).',
+    group: 'phone',
+    mutating: true,
+    inputSchema: {
+      type: 'object',
+      properties: { ids: { type: 'array', items: { type: 'string' }, description: 'Opsiyonel: yalnız bu çizim id leri silinir' } },
+    },
+  },
+  {
+    name: 'list_drawings',
+    description: 'Telefondaki grafikte Borsam katmanlarının çizdiği nesneleri id + katman olarak listeler (silinebilir id kaynağı).',
+    group: 'phone',
+    mutating: false,
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'delete_drawings',
+    description: 'Tek öğe / seçili öğe siler. `ids` verilmezse son "ozel" (serbest çizim) katmanı silinir. `all:true` hepsini temizler (yıkıcı).',
+    group: 'phone',
+    mutating: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ids: { type: 'array', items: { type: 'string' }, description: 'Silinecek çizim id leri (list_drawings veya draw_custom_sketch.ids)' },
+        all: { type: 'boolean', default: false, description: 'Tüm çizimleri sil (yıkıcı)' },
+      },
+    },
+  },
+  {
+    name: 'undo_drawing',
+    description: 'Telefondaki grafikte son çizim işlemini geri alır (Vela history undo).',
     group: 'phone',
     mutating: true,
     inputSchema: { type: 'object', properties: {} },
@@ -390,24 +422,43 @@ const channelExamplePayload = (bars, fallbackPrice = 100) => {
  * P1/P2/A1/E4: telefon komutundan önce şema, kanal nokta gereksinimi ve aktif zaman dilimindeki bar aralığı doğrulaması.
  * Kanalda 3 elemanlı points[] verildiyse from/to/through'a normalize eder; eksikse needs_from_to_through + example döner.
  */
-function validateSketch(args, bars = null, tf = 'D') {
+/**
+ * v7.3.0 (P0) — İstemci tarafı ön doğrulama.
+ * Bar indeksleri TELEFONUN gerçek serisine göre denetlenir (`barsAvailable`), bulutun ~220 barlık
+ * analiz penceresine göre DEĞİL: eskiden telefon 500 bar tutarken 220'den büyük her indeks
+ * `out_of_range` dönüyordu. `labelPosition` ve `note` da sıkı doğrulanır.
+ */
+function validateSketch(args, bars = null, tf = 'D', phoneBarsAvailable = null) {
   const items = Array.isArray(args.items) ? args.items : [];
   const failures = [];
   const normalizedItems = [];
-  const n = bars?.length ?? null;
+  const phoneN = Number.isFinite(Number(phoneBarsAvailable)) && Number(phoneBarsAvailable) > 0 ? Number(phoneBarsAvailable) : null;
+  const cloudN = bars?.length ?? null;
+  const n = phoneN ?? cloudN;
   let processed = 0;
-  const offset = Number.isFinite(Number(args.barsBack)) ? -Number(args.barsBack)
-    : Number.isFinite(Number(args.barsForward)) ? Number(args.barsForward) : null;
+  // v7.3.0: barsBack işareti ne olursa olsun geriye kaydırır (eskiden -5 ileri sarıyordu).
+  const offset = Number.isFinite(Number(args.barsBack)) && Number(args.barsBack) !== 0 ? -Math.abs(Number(args.barsBack))
+    : Number.isFinite(Number(args.barsForward)) && Number(args.barsForward) !== 0 ? Math.abs(Number(args.barsForward)) : null;
 
   const checkBar = (val, field, index, kind) => {
-    if (val == null || typeof val !== 'object') return;
-    const raw = val.bar ?? val.index;
+    if (val == null) return;
+    let raw = null;
+    if (typeof val === 'number') raw = val;
+    else if (typeof val === 'object') raw = val.bar ?? val.index ?? null;
     if (raw == null || n == null) return;
     const num = Number(raw);
-    if (!Number.isFinite(num)) { failures.push({ index, kind, field, reason: 'bad_bar', barsAvailable: n, timeframe: tf }); return; }
+    if (!Number.isFinite(num) || !Number.isInteger(num)) {
+      failures.push({ index, kind, field, reason: 'bad_bar', code: 'bad_bar', value: raw, barsAvailable: n, timeframe: tf, hint: 'bar tam sayı indeks olmalı; ISO tarih veya {time} kullanın.' });
+      return;
+    }
     const resolved = offset != null ? n - 1 + offset + num : num;
     if (resolved < 0 || resolved >= n) {
-      failures.push({ index, kind, field, reason: 'out_of_range', barsAvailable: n, timeframe: tf });
+      failures.push({
+        index, kind, field, reason: 'out_of_range', code: 'bar_out_of_range',
+        value: num, barsAvailable: n, resolvedIndex: Math.round(resolved), timeframe: tf,
+        validRange: offset != null ? [0, Math.max(0, n - 1 + offset)] : [0, Math.max(0, n - 1)],
+        hint: offset != null ? 'barsBack/barsForward verildiği için bar son bardan göreli sayılır.' : `bar 0..${Math.max(0, n - 1)} aralığında olmalı (telefon ${n} bar tutuyor).`,
+      });
     }
   };
 
@@ -415,8 +466,44 @@ function validateSketch(args, bars = null, tf = 'D') {
     const rawKind = String(it?.kind ?? it?.type ?? '').toLowerCase();
     const kind = KIND_ALIAS[rawKind] ?? rawKind;
     if (!SKETCH_KINDS.has(kind)) {
-      failures.push({ index, kind: rawKind || null, field: `items[${index}].kind`, reason: 'unsupported_kind', barsAvailable: n, timeframe: tf });
+      failures.push({ index, kind: rawKind || null, field: `items[${index}].kind`, reason: 'unsupported_kind', allowed: [...SKETCH_KINDS], barsAvailable: n, timeframe: tf });
       return;
+    }
+    // v7.3.0: labelPosition SADECE start|mid|end — geçersiz değer sessizce yutulmaz.
+    if (it?.labelPosition != null && it.labelPosition !== '') {
+      const lp = String(it.labelPosition).trim().toLowerCase();
+      if (!['start', 'mid', 'end'].includes(lp)) {
+        failures.push({
+          index, kind, field: `items[${index}].labelPosition`, reason: 'invalid_enum', code: 'invalid_label_position',
+          value: it.labelPosition, allowed: ['start', 'mid', 'end'], barsAvailable: n, timeframe: tf,
+          hint: 'Etiket konumu start | mid | end olmalı ("left" gibi değerler reddedilir).',
+        });
+        return;
+      }
+    }
+    // v7.3.0: note metni zorunlu (boş metin anlamsız "Not" yazısı üretiyordu).
+    if (kind === 'note' && !String(it?.label ?? it?.name ?? it?.text ?? it?.note ?? '').trim()) {
+      failures.push({
+        index, kind, field: `items[${index}].label`, reason: 'missing_label', code: 'missing_label',
+        barsAvailable: n, timeframe: tf,
+        hint: 'Not için label zorunlu (boş metin anlamsız "Not" yazısı üretiyordu).',
+      });
+      return;
+    }
+    // v7.3.0: zone için gerçek fiyat sınırları — low/high veya en az 2 fiyat noktası.
+    if (kind === 'zone') {
+      const hasLowHigh = Number.isFinite(Number(it?.low)) && Number.isFinite(Number(it?.high));
+      const pts = [it?.from, it?.to, it?.at, ...(Array.isArray(it?.points) ? it.points : [])]
+        .filter((x) => x && typeof x === 'object' && Number.isFinite(Number(x.price)));
+      if (!hasLowHigh && pts.length < 2) {
+        failures.push({
+          index, kind, field: `items[${index}].points`, reason: 'zone_needs_two_prices', code: 'zone_needs_two_prices',
+          barsAvailable: n, timeframe: tf,
+          hint: 'Bölge için iki farklı fiyat noktası ya da low/high verin; tek fiyat ±ATR ile genişletilir.',
+          example: { kind: 'zone', low: 335.75, high: 337.25, from: { bar: 120, price: 335.75 }, to: { bar: 160, price: 337.25 }, label: 'Direnç bölgesi' },
+        });
+        return;
+      }
     }
     processed++;
     const copy = { ...it, kind };
@@ -497,7 +584,10 @@ const drawEnvelope = (res, { tool, args, symbol, timeframe, barsAvailable = null
   const firstFail = res?.failures?.[0] ?? null;
   const isChannelErr = res?.error === 'needs_from_to_through' || res?.reason === 'needs_from_to_through' || firstFail?.reason === 'needs_from_to_through';
 
-  if (res?.ok === false || res?.error === 'render_failed' || res?.error === 'needs_from_to_through' || (explicitVerified === false && !noPattern) || ((rendered ?? 0) === 0 && !noPattern)) {
+  // v7.3.0 sözleşmesi: ok = (rendered > 0). Kısmi başarı (verified:false ama rendered>0) BAŞARIDIR;
+  // yalnız hiç nesne çizilmediyse ya da telefon açıkça ok:false dediyse hata zarfı döner.
+  const renderedPositive = (rendered ?? 0) > 0;
+  if (res?.ok === false || res?.error === 'render_failed' || res?.error === 'needs_from_to_through' || (!renderedPositive && !noPattern)) {
     const errCode = isChannelErr ? 'needs_from_to_through' : 'render_failed';
     const reason = res?.reason && res.reason !== 'render_failed'
       ? res.reason
@@ -539,6 +629,10 @@ const drawEnvelope = (res, { tool, args, symbol, timeframe, barsAvailable = null
     ...(noPattern ? { reason: 'no_pattern' } : {}),
     ...(res?.summary ? { summary: res.summary } : {}),
     ...(res?.failures?.length ? { failures: res.failures } : {}),
+    ...(Number.isFinite(res?.failed) ? { failed: res.failed } : {}),
+    ...(Array.isArray(res?.ids) ? { ids: res.ids } : {}),
+    ...(Array.isArray(res?.newIds) ? { newIds: res.newIds } : {}),
+    ...(typeof res?.replace === 'boolean' ? { replace: res.replace, appended: res.appended } : {}),
     ...(res?.zones ? { zones: res.zones } : {}),
     ...(res?.plan ? { plan: res.plan } : {}),
   };
@@ -550,8 +644,10 @@ const drawEnvelope = (res, { tool, args, symbol, timeframe, barsAvailable = null
     verified,
     phoneRenderConfirmed,
     note: verified
-      ? 'Aynı karede ekran koordinatlı tuval nesne/piksel doğrulaması geçti (verified:true).'
-      : (noPattern ? 'Bu zaman diliminde çizilecek desen bulunamadı (no_pattern).' : 'Çizim doğrulanamadı.'),
+      ? 'Tüm nesneler tek karede doğrulandı (verified:true).'
+      : (noPattern
+        ? 'Bu zaman diliminde çizilecek desen bulunamadı (no_pattern).'
+        : `Kısmi başarı: ${common.rendered ?? 0} nesne çizildi, bazı öğeler görünür alan dışında kaldı (failures[] ve objects[] içinde).`),
   };
   return okData(payload, finalMeta, warnings);
 };
@@ -902,7 +998,8 @@ export async function runTool(name, args = {}, ctx = {}) {
         } catch { /* bar doğrulaması opsiyonel */ }
       }
       const barsAvailable = aa.barsAvailable ?? bars?.length ?? null;
-      const check = validateSketch(args, bars, resolvedTf);
+      // v7.3.0: doğrulama TELEFONUN bar sayısıyla (barsAvailable), bulutun 220'lik penceresiyle değil.
+      const check = validateSketch(args, bars, resolvedTf, aa.barsAvailable ?? null);
       if (check.failures.length) {
         const first = check.failures[0];
         const isChannel = first.reason === 'needs_from_to_through';
@@ -917,11 +1014,15 @@ export async function runTool(name, args = {}, ctx = {}) {
           skipped: check.skipped,
           failedIndex: first.index,
           reason: first.reason,
+          ...(first.code ? { code: first.code } : {}),
           field: first.field,
           barsAvailable,
           timeframe: resolvedTf,
           symbol: symArg ?? null,
           failures: check.failures,
+          ...(first.allowed ? { allowed: first.allowed } : {}),
+          ...(first.validRange ? { validRange: first.validRange } : {}),
+          ...(first.value != null ? { value: first.value } : {}),
           ...(first.hint ? { hint: first.hint } : {}),
           ...(first.example ? { example: first.example } : {}),
           warnings: [],

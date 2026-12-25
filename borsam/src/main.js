@@ -96,6 +96,9 @@ const recordRecent = (id) => { if (!findAsset(id)) return; recent = [id, ...rece
 
 let activeAssetId = findAsset(load('lastAsset', 'BIST:THYAO'))?.id ?? 'BIST:THYAO';
 let activeTf = 'D';
+// v7.3.0 (P2): geçiş sürerken Vela'nın iç marketi hâlâ ESKİ dilimde olabilir. `pendingTf` hedefi tutar;
+// böylece `get_phone_status` 1–2 sn "D" demez ve market:changed olayı hedefi ezmez.
+let pendingTf = null;
 let pendingImage = null;
 let marketCtx = null;
 let mtfCtx = null;
@@ -180,7 +183,7 @@ async function ensureChart(targetId = activeAssetId) {
     ws = new VelaWorkspace('#chart', {
       layout: false,
       symbol: activeAssetId,
-      timeframe: { D: '1D', M: '1M' }[activeTf] ?? activeTf,
+      timeframe: { D: '1D', M: '1M' }[tf()] ?? tf(),
       bars: 500,
       live: true,
       theme: settings.theme,
@@ -209,7 +212,8 @@ async function ensureChart(targetId = activeAssetId) {
     chart().on('market:changed', () => {
       const next = assetId();
       activeAssetId = next;
-      activeTf = tf();
+      // v7.3.0: hedef zaman dilimi bekleniyorsa canlı (henüz eski) değeri yazma!
+      if (pendingTf == null || tf() === pendingTf) { activeTf = tf(); pendingTf = null; }
       if (next !== currentChartAsset) {
         currentChartAsset = next;
         save('lastAsset', next);
@@ -1863,28 +1867,37 @@ async function ensureSymbolAndTf(symbol, timeframe) {
   }
   const warnings = [];
   let timeframeApplied = false;
-  const prevTf = activeTf;
+  let requestedTf = null;
   if (timeframe) {
-    const nextTf = normTf(timeframe);
-    if (nextTf && hasChart()) {
-      const velaTf = { D: '1D', M: '1M' }[nextTf] ?? nextTf;
+    requestedTf = normTf(timeframe);
+    if (requestedTf == null) {
+      // v7.3.0 (sıkı doğrulama): geçersiz zaman dilimi sessizce yutulmaz.
+      const err = new Error(`Geçersiz zaman dilimi: ${timeframe}. Kabul edilenler: 1, 5, 15, 30, 60, 120, 240, 1D/1G, 1W, 1M (15m, 1h, 4h, 1d gibi kısa yazımlar da geçerli).`);
+      err.code = 'invalid_timeframe';
+      throw err;
+    }
+    if (hasChart()) {
+      const velaTf = { D: '1D', M: '1M' }[requestedTf] ?? requestedTf;
       try {
         const setter = ws?.active?.setTimeframe ?? chart().setTimeframe;
         if (typeof setter === 'function') {
+          pendingTf = requestedTf;
+          activeTf = requestedTf;
           if (ws?.active?.setTimeframe) ws.active.setTimeframe(velaTf);
           else chart().setTimeframe(velaTf);
-          activeTf = nextTf;
-          timeframeApplied = nextTf === prevTf || tf() === nextTf;
           syncMbar();
-          if (tf() !== nextTf) await arrive(() => tf() === nextTf);
-          timeframeApplied = true;
+          if (tf() !== requestedTf) await arrive(() => tf() === requestedTf);
+          timeframeApplied = tf() === requestedTf;
+          if (timeframeApplied) { activeTf = requestedTf; pendingTf = null; }
+          else warnings.push(`Zaman dilimi ${requestedTf} henüz uygulanmadı (grafik ${tf()}).`);
         } else {
           warnings.push(`Zaman dilimi uygulanamadı (setTimeframe desteklenmiyor): ${velaTf}`);
         }
       } catch (e) {
         warnings.push(`Zaman dilimi uygulanamadı (${e?.message || String(e)}): ${velaTf}`);
+        pendingTf = null;
       }
-    } else if (!hasChart()) {
+    } else {
       warnings.push('Grafik henüz hazır olmadığı için zaman dilimi uygulanamadı.');
     }
   }
@@ -1903,7 +1916,7 @@ async function ensureSymbolAndTf(symbol, timeframe) {
     await sleep(100);
   }
   const bs = loaded.key === expectedKey && loaded.bars.length ? loaded.bars : bars();
-  return { symbol: activeAssetId, timeframe: expectedTf, timeframeApplied, bars: bs, barsAvailable: bs.length, warnings };
+  return { symbol: activeAssetId, timeframe: expectedTf, requestedTf, timeframeApplied, bars: bs, barsAvailable: bs.length, warnings };
 }
 
 // Grafikte gerçekten duran (Vela'ya kaydedilmiş) çizim nesnesi sayısı: görünürlük teyidi (H-01).
@@ -1920,7 +1933,7 @@ const mcpBridge = new McpBridgeClient({
     if (typeof mcpUiUpdater === 'function') mcpUiUpdater(st);
   },
   handlers: {
-    getActiveAsset: () => ({ symbol: activeAssetId, timeframe: activeTf, barsAvailable: loaded.bars.length }),
+    getActiveAsset: () => ({ symbol: activeAssetId, timeframe: tf(), requestedTimeframe: pendingTf, barsAvailable: loaded.bars.length }),
     get_phone_status: () => ({
       ok: true,
       connected: mcpBridge.state === 'connected',
@@ -1930,9 +1943,12 @@ const mcpBridge = new McpBridgeClient({
       schemaVersion: SCHEMA_VERSION,
       releaseNotes: RELEASE_NOTES,
       symbol: activeAssetId,
-      timeframe: activeTf,
+      // v7.3.0 (P2): zaman dilimi KAYNAKTAN (canlı grafik) okunur; geçiş hedefi ayrıca bildirilir.
+      timeframe: tf(),
+      requestedTimeframe: pendingTf,
+      timeframeSwitching: pendingTf != null,
       barsAvailable: loaded.bars.length,
-      activeAsset: { symbol: activeAssetId, timeframe: activeTf, barsAvailable: loaded.bars.length },
+      activeAsset: { symbol: activeAssetId, timeframe: tf(), requestedTimeframe: pendingTf, barsAvailable: loaded.bars.length },
       marketStatus: bistStatus(),
       rttMs: mcpBridge.lastRttMs,
       clockSkewMs: mcpBridge.lastClockSkewMs,
@@ -1954,14 +1970,19 @@ const mcpBridge = new McpBridgeClient({
       const a = findAsset(symbol);
       if (!a) throw new Error(`Varlık bulunamadı: ${symbol}`);
       const res = await ensureSymbolAndTf(a.id, timeframe);
+      // v7.3.0: `ok` yalnız istenen zaman dilimi GERÇEKTEN uygulandıysa true (eskiden her durumda true idi).
+      const ok = timeframe ? Boolean(res.timeframeApplied) : true;
       return {
-        ok: true,
+        ok,
         symbol: a.id,
-        timeframe: res.timeframe,
-        requestedTimeframe: timeframe ? normTf(timeframe) : null,
-        timeframeApplied: res.timeframeApplied,
+        timeframe: tf(),
+        requestedTimeframe: res.requestedTf ?? null,
+        timeframeApplied: Boolean(res.timeframeApplied),
         barsAvailable: res.barsAvailable,
         lastBarTime: res.bars.length ? res.bars.at(-1).time : null,
+        appVersion: APP_VERSION,
+        build: APP_BUILD,
+        schemaVersion: SCHEMA_VERSION,
         warnings: res.warnings,
       };
     },
@@ -2001,10 +2022,12 @@ const mcpBridge = new McpBridgeClient({
       getCursor()?.clear();
       auto.forceFramePaint();
       keep();
-      const ver = auto.lastReport ?? { drawn: 0, rendered: 0, verified: false, verification: null };
+      const ver = auto.lastReport ?? { ok: false, drawn: 0, rendered: 0, verified: false, verification: null };
       const rendered = countRendered(key);
-      const drawn = auto.owned[key]?.length ?? 0;
-      const verified = Boolean(ver.verified && rendered > 0 && drawn > 0);
+      const drawn = ver.drawn ?? auto.owned[key]?.length ?? 0;
+      // v7.3.0 sözleşmesi: ok = (rendered > 0). Kısmi başarı başarıdır; "hepsi doğrulandı" ayrı `verified` alanındadır.
+      const ok = rendered > 0;
+      const verified = Boolean(ver.verified && rendered > 0);
       const noPattern = /bulamadım|yeterli mum yok|belirgin bir formasyon yok/i.test(String(text ?? '')) && drawn === 0;
       // B1: destek katmanında gerçekten çizilen bölgeleri birebir [{ side, low, high, touches, zoneId }] olarak dön!
       let outZones = null;
@@ -2021,20 +2044,26 @@ const mcpBridge = new McpBridgeClient({
         }));
       }
       const out = {
-        ok: noPattern || verified,
+        ok: ok && !noPattern,
         verified,
-        phoneRenderConfirmed: verified,
+        phoneRenderConfirmed: ok,
         verification: ver.verification ?? null,
         symbol: activeAssetId,
-        timeframe: res.timeframe,
+        timeframe: tf(),
         layer: key,
         barsAvailable: bs.length,
-        drawn: verified ? ver.drawn : drawn,
-        rendered: verified ? ver.rendered : rendered,
-        reason: noPattern ? 'no_pattern' : (verified ? null : 'render_failed'),
+        drawn,
+        rendered,
+        failed: Math.max(0, (ver.verification?.objectsCreated ?? drawn) - drawn),
+        ids: [...(auto.owned[key] ?? [])],
+        objects: (ver.objects ?? []).filter((o) => !o.verified).slice(0, 8),
+        reason: noPattern ? 'no_pattern' : (ok ? null : 'render_failed'),
         warnings: res.warnings,
-        error: verified || noPattern ? null : 'render_failed',
+        error: ok || noPattern ? null : 'render_failed',
         summary: text,
+        appVersion: APP_VERSION,
+        build: APP_BUILD,
+        schemaVersion: SCHEMA_VERSION,
       };
       if (outZones) out.zones = outZones;
       if (key === 'plan') {
@@ -2052,54 +2081,125 @@ const mcpBridge = new McpBridgeClient({
       }
       return out;
     },
-    async draw_custom_sketch({ items, points, barsBack, barsForward, symbol, timeframe } = {}) {
+    /**
+     * v7.3.0 — Yıkıcı olmayan serbest çizim.
+     * `append` varsayılan TRUE: önceki 'ozel' çizimler SİLİNMEZ, yenileri eklenir ve yanıtta id'leri döner.
+     * `replace:true` (veya `append:false`) bilinçli olarak eski katmanı temizler.
+     */
+    async draw_custom_sketch({ items, points, barsBack, barsForward, symbol, timeframe, append = true, replace = false } = {}) {
       if (!Array.isArray(items) || !items.length) throw new Error('Geçerli çizim öğesi yok.');
+      const doReplace = replace === true || append === false;
       const res = await ensureSymbolAndTf(symbol, timeframe);
       const bs = res.bars;
       if (!bs.length) throw new Error('Grafik verisi henüz yüklenmedi.');
       // P0: imleç animasyonunu durdur ki renderFrame engellenmesin!
       getCursor()?.clear();
       const norm = normalizeSketch(items, points, bs, { barsBack, barsForward });
-      const said = await auto.sketch(norm.items, norm.points, bs, () => sleep(0), { instant: true, cursor: null });
+      const before = (auto.owned.ozel ?? []).length;
+      const said = await auto.sketch(norm.items, norm.points, bs, () => sleep(0), {
+        instant: true, cursor: null, replace: doReplace, append: !doReplace,
+      });
       getCursor()?.clear();
       auto.forceFramePaint();
       keep();
-      const rep = auto.lastSketch ?? { processed: 0, skipped: 0, failures: [], drawn: 0, rendered: 0, verified: false };
+      const rep = auto.lastSketch ?? { ok: false, processed: 0, skipped: 0, failures: [], drawn: 0, rendered: 0, verified: false };
       const rendered = countRendered('ozel');
-      const verified = Boolean(rep.verified && rep.verification?.verified && rendered > 0 && (rep.drawn ?? 0) > 0);
+      // v7.3.0 sözleşmesi: ok = (rendered > 0). "Hepsi doğrulandı" ayrı `verified` alanındadır.
+      const ok = rendered > 0;
+      const verified = Boolean(rep.verified && ok);
       const failures = [...(norm.skipped ?? []), ...(norm.failures ?? []), ...(rep.failures ?? [])];
       const firstFail = failures[0] ?? null;
       return {
-        ok: verified,
+        ok,
         verified,
-        phoneRenderConfirmed: verified,
+        phoneRenderConfirmed: ok,
         verification: rep.verification ?? null,
         symbol: activeAssetId,
-        timeframe: res.timeframe,
+        timeframe: tf(),
         barsAvailable: bs.length,
         drawn: rep.drawn ?? 0,
-        rendered: verified ? (rep.rendered ?? rendered) : 0,
+        rendered,
+        failed: Math.max(0, (rep.verification?.objectsCreated ?? rep.drawn ?? 0) - (rep.drawn ?? 0)),
+        ids: [...(auto.owned.ozel ?? [])],
+        newIds: [...(auto.owned.ozel ?? [])].slice(before),
+        replace: doReplace,
+        appended: !doReplace,
         objects: rep.objects ?? [],
         processed: rep.processed,
         skipped: rep.skipped,
         failures,
         failedIndex: firstFail?.index ?? null,
-        reason: firstFail?.reason ?? (verified ? null : 'render_failed'),
+        reason: firstFail?.reason ?? (ok ? null : 'render_failed'),
         field: firstFail?.field ?? null,
+        ...(firstFail?.allowed ? { allowed: firstFail.allowed } : {}),
+        ...(firstFail?.validRange ? { validRange: firstFail.validRange } : {}),
         ...(firstFail?.hint ? { hint: firstFail.hint } : {}),
         ...(firstFail?.example ? { example: firstFail.example } : {}),
         warnings: res.warnings,
-        error: verified ? null : (firstFail?.reason === 'needs_from_to_through' ? 'needs_from_to_through' : 'render_failed'),
+        error: ok ? null : (firstFail?.reason === 'needs_from_to_through' ? 'needs_from_to_through' : 'render_failed'),
         said,
+        appVersion: APP_VERSION,
+        build: APP_BUILD,
+        schemaVersion: SCHEMA_VERSION,
       };
     },
-    async clear_drawings() {
+    /** v7.3.0 — Sahiplenilen çizimlerin listesi (id + katman). */
+    list_drawings() {
+      const list = hasChart() ? auto.listOwned() : { drawings: [], count: 0, tools: [] };
+      return {
+        ok: true,
+        symbol: activeAssetId,
+        timeframe: tf(),
+        ...list,
+        allCount: hasChart() ? chart().drawings.all().length : 0,
+      };
+    },
+    /** v7.3.0 — Tek öğe / seçili öğe silme. `all:true` hepsini siler (yıkıcı, açıkça istenmeli). */
+    delete_drawings({ ids, all = false } = {}) {
+      if (!hasChart()) return { ok: false, deleted: [], deletedCount: 0, error: 'Grafik hazır değil.' };
+      if (all === true) {
+        const cleared = chart().drawings.all().length;
+        getCursor()?.clear();
+        auto.clear();
+        keep();
+        return { ok: true, all: true, deleted: [], deletedCount: cleared, missing: [], symbol: activeAssetId, timeframe: tf() };
+      }
+      let list = Array.isArray(ids) ? ids : (ids != null ? [ids] : []);
+      list = list.map((x) => String(x ?? '').trim()).filter(Boolean);
+      if (!list.length) {
+        // ids verilmediyse son 'ozel' katmanını sil (yıkıcı olmayan tek adım).
+        list = [...(auto.owned.ozel ?? [])];
+        const r = auto.deleteByIds(list);
+        keep();
+        return { ok: true, deleted: r.deleted, deletedCount: r.deletedCount, missing: r.missing, scope: 'ozel', symbol: activeAssetId, timeframe: tf() };
+      }
+      const r = auto.deleteByIds(list);
+      keep();
+      return { ok: true, ...r, symbol: activeAssetId, timeframe: tf() };
+    },
+    /** v7.3.0 — Son çizim işlemini geri al. */
+    undo_drawing() {
+      if (!hasChart()) return { ok: false, undo: false, error: 'Grafik hazır değil.' };
+      const r = auto.undo();
+      keep();
+      return { ...r, symbol: activeAssetId, timeframe: tf(), drawingsCount: chart().drawings.all().length };
+    },
+    async clear_drawings({ ids = null } = {}) {
+      if (Array.isArray(ids) && ids.length) {
+        const r = hasChart() ? auto.deleteByIds(ids) : { deleted: [], deletedCount: 0, missing: [] };
+        keep();
+        return {
+          ok: true, partial: true, ...r,
+          symbol: activeAssetId, timeframe: tf(),
+          barsAvailable: loaded.bars.length, drawn: 0, rendered: 0, warnings: [],
+        };
+      }
       const cleared = hasChart() ? chart().drawings.all().length : 0;
       getCursor()?.clear();
       if (hasChart()) { if (auto) auto.clear(); keep(); }
       return {
         ok: true, verified: true, phoneRenderConfirmed: true,
-        symbol: activeAssetId, timeframe: activeTf,
+        symbol: activeAssetId, timeframe: tf(),
         barsAvailable: loaded.bars.length, drawn: 0, rendered: 0, cleared, warnings: [],
       };
     },
@@ -2117,13 +2217,13 @@ const mcpBridge = new McpBridgeClient({
       const cleanTailBars = cleanTail(bars()).bars;
       const lastBar = cleanTailBars.at(-1);
       // D2 + Audit: Hafta sonu/seans boşluğunda bozulmayan gerçek medyan barSpanMs kullan!
-      const spanMs = barSpanMs(cleanTailBars, activeTf);
+      const spanMs = barSpanMs(cleanTailBars, tf());
       // D2: chartClock = son kapalı barın kapanış anı (gerçek cihaz saati deviceClock).
       const chartClock = lastBar ? new Date(lastBar.time + spanMs).toISOString() : null;
       const mkt = bistStatus(new Date(nowMs));
       const fresh = computeFreshness({
         now: nowMs, deviceClock: now, chartClock, barSpanMs: spanMs,
-        timeframe: activeTf, isBist: activeAssetId.startsWith('BIST:'), marketStatus: mkt,
+        timeframe: tf(), isBist: activeAssetId.startsWith('BIST:'), marketStatus: mkt,
       });
       let frameHash = null;
       try {
@@ -2133,7 +2233,7 @@ const mcpBridge = new McpBridgeClient({
         }
       } catch { /* hash opsiyonel */ }
       return {
-        base64, mimeType: 'image/jpeg', symbol: activeAssetId, timeframe: activeTf,
+        base64, mimeType: 'image/jpeg', symbol: activeAssetId, timeframe: tf(),
         barsAvailable: cleanTailBars.length,
         bytes: Math.floor((base64.length * 3) / 4),
         capturedAt: now, deviceClock: now, chartClock, barSpanMs: spanMs,

@@ -13,9 +13,11 @@ export const PERMISSIONS = [
 ];
 
 const READONLY_METHODS = new Set(['get_phone_status', 'get_watchlist', 'proxy_yahoo']);
+// v7.3.0: yıkıcı olmayan çizim yaşam döngüsü araçları da izinli (yeni MCP metodları BURAYA eklenmeli!).
 const CHART_ALERT_METHODS = new Set([
   ...READONLY_METHODS,
   'open_asset', 'draw_layer', 'draw_custom_sketch', 'clear_drawings', 'capture_chart_image', 'manage_alerts',
+  'list_drawings', 'delete_drawings', 'undo_drawing',
 ]);
 
 export function isMethodAllowed(method, params, permission = 'chart_alert') {

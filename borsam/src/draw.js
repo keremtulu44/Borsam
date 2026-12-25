@@ -29,6 +29,38 @@ export function resolveColor(spec, midPrice, price) {
   return BLUE;
 }
 
+/**
+ * v7.3.0 (E2) — Destek/direnç bantlarını birleştirir: fiyat aralığı %40'tan fazla örtüşen bölgeler tek banda iner.
+ * Aynı bantta destek+direnç karışırsa kutu "Nötr bölge" olarak işaretlenir; temas sayıları toplanır.
+ */
+export function mergeZoneBands(zones, { overlap = 0.33 } = {}) {
+  const out = [];
+  for (const z of [...zones].sort((x, y) => x.low - y.low)) {
+    const lo = Number(z.low), hi = Number(z.high);
+    if (!Number.isFinite(lo) || !Number.isFinite(hi)) continue;
+    const hit = out.find((k) => {
+      const inter = Math.min(hi, k.high) - Math.max(lo, k.low);
+      return inter > 0 && inter / Math.min(Math.max(1e-9, hi - lo), Math.max(1e-9, k.high - k.low)) >= overlap;
+    });
+    if (!hit) {
+      out.push({ ...z, low: lo, high: hi, sides: new Set([z.side]), from: z.from, to: z.to });
+      continue;
+    }
+    hit.sides.add(z.side);
+    hit.low = Math.min(hit.low, lo);
+    hit.high = Math.max(hit.high, hi);
+    hit.touches = (Number(hit.touches) || 0) + (Number(z.touches) || 0);
+    hit.from = Math.min(hit.from ?? z.from, z.from ?? hit.from);
+    hit.to = Math.max(hit.to ?? z.to, z.to ?? hit.to);
+  }
+  return out.map(({ sides, ...k }) => ({
+    ...k,
+    side: sides.size > 1 ? 'both' : [...sides][0],
+    both: sides.size > 1,
+    touches: Math.max(2, Math.round(Number(k.touches) || 2)),
+  }));
+}
+
 /** E2: ≥%70 örtüşen bölgeleri birleştirir; etiketler "+", aralık ortak kutu sınırlarından oluşur. */
 export function mergeZones(zones, { overlap = 0.7 } = {}) {
   const out = [];
@@ -53,6 +85,28 @@ export function mergeZones(zones, { overlap = 0.7 } = {}) {
 const tl = (v) => Number(v).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const span = ({ low, high }) => (tl(low) === tl(high) ? tl(low) : `${tl(low)} – ${tl(high)}`);
 const label = (value, color, hAlign = 'left', vAlign = 'center') => ({ value, color, size: 'small', hAlign, vAlign, bold: true });
+
+/**
+ * v7.3.0 (E2) — Etiket konumu: SADECE start|mid|end. Başka bir değer sessizce yutulmaz.
+ */
+export const LABEL_POSITIONS = ['start', 'mid', 'end'];
+
+/** hAlign → Vela native `text.place` ('start'|'middle'|'end'). */
+const PLACE_OF = { left: 'start', start: 'start', center: 'middle', mid: 'middle', middle: 'middle', right: 'end', end: 'end' };
+
+/**
+ * v7.3.0 — TEK MOTOR: etiket, çizim nesnesinin kendi Vela `text` alanına yazılır.
+ * Böylece 1 öğe = 1 geometri + 1 etiket olur (ayrı `text` nesnesi açılmaz, çift etiket/çift geometri bitmiştir).
+ * Vela `place`/`side` destekler ve hline/hray etiketlerini `keepLabelInside()` ile otomatik sığdırır.
+ */
+export function velaTextOf(lbl, labelPosition = null) {
+  const t = lbl && typeof lbl === 'object' ? lbl : null;
+  if (!t || t.value == null || t.value === '') return null;
+  const place = PLACE_OF[String(labelPosition ?? t.hAlign ?? 'end').toLowerCase()] ?? 'end';
+  // Canvas'ta vAlign:'top' metni çizginin ALTINA yazar; Vela'da bu `side:'below'`.
+  const side = t.vAlign === 'top' ? 'below' : 'above';
+  return { value: String(t.value), color: t.color, size: 'small', bold: true, place, side };
+}
 
 /** AI çiziminde fiyatın üstündeki "destek" / altındaki "direnç" gibi ters etiketleri düzeltir. */
 export function fixZoneLabel(name, midPrice, lastClose) {
@@ -480,7 +534,9 @@ export function paintVectorObject(ctx, geom, theme = 'dark') {
     drawBadge(ctx, `Stop ${tl(s.price)}`, (x1 + x2) / 2, yStop + 10, lossColor); ops++;
   } else if ((type === 'note' || type === 'text') && pts.length >= 1) {
     const p = clampPt(pts[0]);
-    const val = text?.value || extra?.label || 'Not';
+    // v7.3.0: etiketi olmayan nesneye harfi harfine "Not" yazma! Boşsa hiçbir şey boyanmaz.
+    const val = String(text?.value ?? extra?.label ?? extra?.tag ?? '').trim();
+    if (!val) { ctx.restore(); return { ops: 0, pixels: 0 }; }
     if (type === 'note') {
       ctx.setLineDash([]);
       ctx.fillStyle = color;
@@ -568,15 +624,23 @@ export function verifySameFrameObjects(objects, {
     };
   });
 
-  const verified = objects.length > 0 && verifiedCount === objects.length;
+  const failedCount = objects.length - verifiedCount;
+  // v7.3.0 sözleşmesi: `ok = rendered > 0` (kısmi başarı da başarıdır), `verified` ise hepsi-doğrulandı demektir.
+  // Böylece `{ok:false, drawn:8}` çelişkisi imkânsız hale gelir.
+  const verified = objects.length > 0 && failedCount === 0;
+  const ok = verifiedCount > 0;
   return {
+    ok,
     drawn: verifiedCount,
     rendered: verifiedCount,
+    failed: failedCount,
     verified,
     verification: {
+      ok,
       verified,
       objectsCreated: objects.length,
       objectsPainted: verifiedCount,
+      objectsFailed: failedCount,
       objectsInViewport: inViewportCount,
       paintedPixels: totalPixels,
       sameFrame: true,
@@ -615,21 +679,26 @@ const TOOLS = {
         zoneId: x.zoneId ?? `${x.side === 'support' ? 'D' : 'R'}-${Math.round(x.low * 100)}-${Math.round(x.high * 100)}`,
       }));
       if (!z.length) return 'Belirgin bir destek veya direnç bölgesi bulamadım.';
-      const placed = declutter(z.map((x) => ({ price: x.side === 'support' ? x.low : x.high })), viewRange(bars), { blockers, heightPx: proj?.height || 480 });
+      // v7.3.0 (E2): örtüşen bölgeler TEK kutuya birleşir — 6 yığılmış kutu yerine en fazla 3 net bant.
+      const zr = mergeZoneBands(z);
+      opts._emittedZones = zr.map((x) => ({
+        side: x.side, low: x.low, high: x.high, touches: x.touches,
+        zoneId: x.zoneId ?? `${x.side === 'support' ? 'D' : 'R'}-${Math.round(x.low * 100)}-${Math.round(x.high * 100)}`,
+      }));
+      const placed = declutter(zr.map((x) => ({ price: x.side === 'support' ? x.low : x.high })), viewRange(bars), { blockers, heightPx: proj?.height || 480 });
       const labelTime = bars.at(-Math.min(bars.length - 1, Math.max(8, Math.round(bars.length * 0.14)))).time;
       const end = bars.at(-1);
       const rightTime = clampFutureTime(end.time, bars, view, 0.90);
-      z.forEach((x, i) => {
-        const c = (opts?.color || opts?.semantic) ? resolveColor(opts, (x.high + x.low) / 2, end.close) : (x.side === 'support' ? UP : DOWN);
-        const name = x.side === 'support' ? 'D' : 'R';
-        add('box', [{ time: Math.min(x.from, end.time), price: x.high }, { time: Math.max(x.to, rightTime), price: x.low }],
-          { lineColor: c, lineWidth: 1.5, fillColor: c + '26' }, { tag: name, zone: x });
-        const midT = x.from + (Math.max(x.to, rightTime) - x.from) * 0.72;
-        if (!placed[i].hidden) add('text', [{ time: Math.min(midT, labelTime), price: placed[i].price }], {}, {
-          text: label(`${name} · ${x.touches}×`, c, 'center', x.side === 'support' ? 'top' : 'bottom'),
-        });
+      zr.forEach((x, i) => {
+        const c = (opts?.color || opts?.semantic) ? resolveColor(opts, (x.high + x.low) / 2, end.close) : (x.side === 'support' ? UP : x.side === 'resistance' ? DOWN : CH_C);
+        const name = x.side === 'support' ? 'D' : x.side === 'resistance' ? 'R' : 'N';
+        const boxStyle = { lineColor: c, lineWidth: 1.5, fillColor: c + '26' };
+        const boxAnchors = [{ time: Math.min(x.from, end.time), price: x.high }, { time: Math.max(x.to, rightTime), price: x.low }];
+        // 1 bölge = 1 kutu + kendi native etiketi (ayrı 'text' nesnesi yok, çift etiket yok).
+        if (placed[i].hidden) add('box', boxAnchors, boxStyle, { tag: name, zone: x });
+        else add('box', boxAnchors, boxStyle, { tag: name, zone: x, text: label(`${name} · ${x.touches}× ${span(x)}`, c, 'center', x.side === 'support' ? 'top' : 'bottom') });
       });
-      return z.map((x) => `${x.side === 'support' ? 'Destek' : 'Direnç'} ${span(x)} (${x.touches} temas)`).join('\n');
+      return zr.map((x) => `${x.side === 'support' ? 'Destek' : 'Direnç'} ${span(x)} (${x.touches} temas)`).join('\n');
     },
   },
   trend: {
@@ -859,17 +928,27 @@ export function normalizeSketch(items, rawPoints = [], bars = [], opts = {}) {
   const at = new Map();
   let seq = 0;
   const n = bars.length;
-  const offset = Number.isFinite(Number(opts.barsBack)) ? -Number(opts.barsBack)
-    : Number.isFinite(Number(opts.barsForward)) ? Number(opts.barsForward) : null;
+  // v7.3.0: barsBack işareti ne olursa olsun "geriye" kaydırır (eskiden barsBack:-5 ileri sarıp out_of_range veriyordu).
+  const offset = Number.isFinite(Number(opts.barsBack)) && Number(opts.barsBack) !== 0 ? -Math.abs(Number(opts.barsBack))
+    : Number.isFinite(Number(opts.barsForward)) && Number(opts.barsForward) !== 0 ? Math.abs(Number(opts.barsForward)) : null;
   const fail = [];
+  const barIndex = (num) => (offset != null ? n - 1 + offset + num : num); // E4: mutlak veya son bardan göreli
   const barTime = (v, field = 'points') => {
     if (v == null) return null;
     if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v)) { const t = Date.parse(v); return Number.isFinite(t) ? t : null; }
     const num = Number(v);
-    if (!Number.isFinite(num)) { fail.push({ field, reason: 'bad_bar' }); return null; }
+    if (!Number.isFinite(num)) { fail.push({ field, reason: 'bad_bar', hint: 'bar alanı tam sayı indeks, ISO tarih veya epoch ms olmalı.' }); return null; }
     if (num > 1e11) return num; // epoch ms
-    const idx = offset != null ? n - 1 + offset + num : num; // E4: mutlak veya son bardan göreli
-    if (!Number.isInteger(idx) || idx < 0 || idx >= n) { fail.push({ field, reason: 'out_of_range' }); return null; }
+    const idx = barIndex(num);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= n) {
+      fail.push({
+        field, reason: 'out_of_range', code: 'bar_out_of_range',
+        value: num, barsAvailable: n, resolvedIndex: Math.round(idx),
+        validRange: offset != null ? [0, Math.max(0, n - 1 + offset)] : [0, Math.max(0, n - 1)],
+        hint: offset != null ? 'barsBack/barsForward verildiği için bar değeri son bardan göreli sayılır.' : 'bar 0..barsAvailable-1 aralığında mutlak indekstir.',
+      });
+      return null;
+    }
     return bars[Math.round(idx)].time;
   };
   const put = (p, field = 'points') => {
@@ -892,10 +971,27 @@ export function normalizeSketch(items, rawPoints = [], bars = [], opts = {}) {
 
   const ref = (v, field) => {
     if (v == null) return null;
+    // v7.3.0: ham bar indeksi (`from: 60`, `at: 120`) artık ölü değil — o barın kapanışına bağlanır.
     if (typeof v === 'number' && Number.isFinite(v) && n > 0) {
-      return null;
+      const t = barTime(v, field);
+      if (!Number.isFinite(t)) return null;
+      const idx = Math.max(0, Math.min(n - 1, Math.round(barIndex(v))));
+      const id = `B${idx}`;
+      if (!at.has(id)) at.set(id, { id, time: t, price: bars[idx].close, kind: 'bar' });
+      return id;
     }
     if (typeof v === 'string') {
+      if (/^\d{4}-\d{2}-\d{2}/.test(v.trim())) {
+        const t = Date.parse(v.trim());
+        if (Number.isFinite(t)) {
+          const id = `T${t}`;
+          if (!at.has(id)) {
+            const near = bars.reduce((best, b) => (Math.abs(b.time - t) < Math.abs(best.time - t) ? b : best), bars[0]);
+            at.set(id, { id, time: t, price: near?.close ?? 0, kind: 'time' });
+          }
+          return id;
+        }
+      }
       const id = v.trim().toUpperCase();
       if (id === 'SON' && !at.has('SON') && n > 0) {
         at.set('SON', { id: 'SON', time: bars[n - 1].time, price: bars[n - 1].close, kind: 'son' });
@@ -957,6 +1053,20 @@ export function normalizeSketch(items, rawPoints = [], bars = [], opts = {}) {
       ? (rawProb > 1 && rawProb <= 100 ? rawProb / 100 : Math.max(0, Math.min(1, rawProb)))
       : null;
 
+    // v7.3.0 (sıkı doğrulama): labelPosition SADECE start|mid|end. Geçersiz değer sessizce yutulmaz.
+    if (it.labelPosition != null && it.labelPosition !== '') {
+      const lp = String(it.labelPosition).trim().toLowerCase();
+      if (!LABEL_POSITIONS.includes(lp)) {
+        skipped.push({
+          index, kind, reason: 'invalid_enum', code: 'invalid_label_position',
+          field: `items[${index}].labelPosition`, value: it.labelPosition,
+          allowed: LABEL_POSITIONS,
+          hint: 'Etiket konumu start | mid | end olmalı ("left" gibi değerler reddedilir).',
+        });
+        return;
+      }
+    }
+
     const item = {
       index,
       kind,
@@ -970,19 +1080,37 @@ export function normalizeSketch(items, rawPoints = [], bars = [], opts = {}) {
       color: it.color ?? it.semantic ?? null,
       semantic: it.semantic ?? null,
       dashed: Boolean(it.dashed),
-      labelPosition: ['start', 'mid', 'end'].includes(it.labelPosition) ? it.labelPosition : null,
+      labelPosition: it.labelPosition != null && it.labelPosition !== '' ? String(it.labelPosition).trim().toLowerCase() : null,
       probability,
       extend: it.extend,
+      // v7.3.0: zone için açıkça verilen gerçek fiyat sınırları (verilmezse nokta fiyatlarından türetilir).
+      low: Number.isFinite(Number(it.low)) ? Number(it.low) : null,
+      high: Number.isFinite(Number(it.high)) ? Number(it.high) : null,
     };
 
     if (!kind) { skipped.push({ index, kind: it.kind ?? null, reason: 'unsupported_kind', field: `items[${index}].kind` }); return; }
+    // v7.3.0: note metni zorunlu — boş metin anlamsız "Not" yazısı üretiyordu.
+    if (kind === 'note' && !item.label) {
+      skipped.push({
+        index, kind, reason: 'missing_label', code: 'missing_label', field: `items[${index}].label`,
+        hint: 'Not için label zorunlu (boş metin anlamsız "Not" yazısı üretiyordu).',
+      });
+      return;
+    }
     if (!item.points.length && !item.from && !item.to && !item.at && !item.through) {
       if (item.kind === 'note' && n > 0) {
         const sonId = ref('SON', `items[${index}].at`);
         item.at = sonId;
       } else {
         const f = fail.slice(startFails).at(-1);
-        skipped.push({ index, kind, reason: f?.reason ?? 'bad_bar', field: f?.field ?? `items[${index}].points` });
+        skipped.push({
+          index, kind, reason: f?.reason ?? 'bad_bar', field: f?.field ?? `items[${index}].points`,
+          ...(f?.code ? { code: f.code } : {}),
+          ...(f?.barsAvailable != null ? { barsAvailable: f.barsAvailable } : {}),
+          ...(f?.validRange ? { validRange: f.validRange } : {}),
+          ...(f?.value != null ? { value: f.value } : {}),
+          ...(f?.hint ? { hint: f.hint } : {}),
+        });
         return;
       }
     }
@@ -1030,40 +1158,43 @@ export class AutoDraw {
     return Object.keys(this.owned).filter((k) => this.owned[k].some((id) => live.has(id)));
   }
 
+  /**
+   * v7.3.0 (TEK MOTOR) — Doğrulama tuvali artık **ekran dışı** (offscreen) bir Canvas2D'dir:
+   * DOM'a eklenmez, görünmez, pan/zoom'da donup Vela ile çakışmaz. Tek görünür motor Vela native'dir.
+   * Piksel doğrulaması (aynı kare) için yalnız belleğe boyanır.
+   */
   _ensureVectorCanvas(width, height) {
     if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
-    if (this._overlayCanvas && this._overlayCtx) {
-      const dpr = Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) || 1);
-      if (this._overlayCanvas.width !== Math.round(width * dpr) || this._overlayCanvas.height !== Math.round(height * dpr)) {
-        this._overlayCanvas.width = Math.max(1, Math.round(width * dpr));
-        this._overlayCanvas.height = Math.max(1, Math.round(height * dpr));
-        this._overlayCanvas.style.width = `${width}px`;
-        this._overlayCanvas.style.height = `${height}px`;
-        this._overlayCtx.setTransform?.(dpr, 0, 0, dpr, 0, 0);
-        this._overlayCtx._borsamDpr = dpr;
-      }
-      return this._overlayCtx;
-    }
-    const cv = document.createElement('canvas');
-    cv.id = 'borsam-vector-canvas';
-    cv.setAttribute('aria-hidden', 'true');
+    // Eski sürümlerden kalan görünür katmanı temizle (v7.2.0 çift çizim kaynağı).
+    try {
+      const legacy = document.getElementById?.('borsam-vector-canvas');
+      if (legacy) legacy.remove?.();
+    } catch { /* yoksay */ }
     const dpr = Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) || 1);
-    cv.width = Math.max(1, Math.round(width * dpr));
-    cv.height = Math.max(1, Math.round(height * dpr));
-    Object.assign(cv.style, {
-      position: 'absolute', left: '0', top: '0',
-      width: `${width}px`, height: `${height}px`,
-      pointerEvents: 'none', zIndex: '45',
-    });
-    const ctx = cv.getContext?.('2d');
-    if (!ctx) return null;
-    ctx.setTransform?.(dpr, 0, 0, dpr, 0, 0);
-    ctx._borsamDpr = dpr;
-    const host = document.getElementById('chart');
-    if (host) host.append(cv);
-    this._overlayCanvas = cv;
-    this._overlayCtx = ctx;
-    return ctx;
+    if (!this._overlayCanvas) {
+      const cv = document.createElement('canvas');
+      cv.id = 'borsam-verify-canvas';
+      cv.setAttribute('aria-hidden', 'true');
+      try { cv.setAttribute('data-borsam-role', 'verify-offscreen'); } catch { /* yoksay */ }
+      this._overlayCanvas = cv;
+      this._overlayCtx = null;
+    }
+    const cv = this._overlayCanvas;
+    const nextW = Math.max(1, Math.round(width * dpr));
+    const nextH = Math.max(1, Math.round(height * dpr));
+    if (cv.width !== nextW || cv.height !== nextH) {
+      cv.width = nextW;
+      cv.height = nextH;
+      this._overlayCtx = null;
+    }
+    if (!this._overlayCtx) {
+      const ctx = cv.getContext?.('2d');
+      if (!ctx) return null;
+      ctx.setTransform?.(dpr, 0, 0, dpr, 0, 0);
+      ctx._borsamDpr = dpr;
+      this._overlayCtx = ctx;
+    }
+    return this._overlayCtx;
   }
 
   _clearVectorCanvas() {
@@ -1141,12 +1272,16 @@ export class AutoDraw {
       style.arrowRight = style.arrowRight !== false;
       style.lineWidth = Math.max(2, Number(style.lineWidth) || 2);
     }
-    const { extra: _ex, text: _tx, ...rest } = payload;
+    // v7.3.0: etiket her zaman Vela native biçimine normalize edilir (place/side) — çift etiket yok.
+    const nativeText = velaText
+      ? (velaText.place ? velaText : velaTextOf(velaText, payload.labelPosition ?? extra?.labelPosition ?? null))
+      : null;
+    const { extra: _ex, text: _tx, labelPosition: _lp, ...rest } = payload;
     const opts = {
       ...rest,
       zIndex: TOP_Z_INDEX,
       ...(style ? { style } : {}),
-      ...(velaText ? { text: velaText } : {}),
+      ...(nativeText ? { text: nativeText } : {}),
       ...(extra && Object.keys(extra).length ? { extra } : {}),
     };
     return d.add(type, opts);
@@ -1377,13 +1512,15 @@ export class AutoDraw {
   }
 
   level(price, name) {
-    const d = this.getChart().drawings;
+    // v7.3.0: 1 seviye = 1 Vela nesnesi (hline + kendi native etiketi). Ayrı 'text' nesnesi açılmaz.
     const now = Date.now();
-    const [pl] = declutter([{ price }], Math.abs(price) * 0.1 || 1, { blockers: this.blockers() });
-    const x = this._addVela('hline', { anchors: [{ time: now, price }], style: { lineColor: AMBER, lineWidth: 1.5, lineStyle: 'dashed' } });
+    const x = this._addVela('hline', {
+      anchors: [{ time: now, price }],
+      style: { lineColor: AMBER, lineWidth: 1.5, lineStyle: 'dashed' },
+      ...(name ? { text: velaTextOf(label(name, AMBER, 'right', 'center'), 'end') } : {}),
+    });
     if (x) (this.owned.seviye ??= []).push(x.id);
-    const t = this._addVela('text', { anchors: [{ time: now, price: pl.price }], text: label(name, AMBER, 'right', 'center') });
-    if (t) (this.owned.seviye ??= []).push(t.id);
+    return x?.id ?? null;
   }
 
   /**
@@ -1394,10 +1531,19 @@ export class AutoDraw {
    *   boyanmış ve doğrulanmış tuval nesnelerini sayar; `report.verified` boolean olarak döner.
    */
   async sketch(items, points, allBars, step = async () => {}, hooks = {}) {
-    this.remove('ozel');
+    // v7.3.0: varsayılan NON-DESTRUCTIVE — önceki çizim silinmez, yeni öğeler eklenir.
+    // replace:true verilirse (veya append:false) eski 'ozel' katmanı temizlenir.
+    const replace = hooks?.replace === true || hooks?.append === false;
+    const toolKey = hooks?.toolKey ?? 'ozel';
+    if (replace) this.remove(toolKey);
+    else if (this.owned[toolKey]?.length) this.keptPrevious = this.owned[toolKey].length;
     if (hooks?.cursor) hooks.cursor.clear?.();
     const bars = A.cleanTail(allBars).bars;
-    const report = { processed: 0, skipped: 0, failures: [], drawn: 0, rendered: 0, verified: false, verification: null, objects: [] };
+    const report = {
+      processed: 0, skipped: 0, failures: [], drawn: 0, rendered: 0, failed: 0,
+      ok: false, verified: false, verification: null, objects: [], ids: [],
+      replace, appended: !replace, toolKey,
+    };
     this.lastSketch = report;
     if (bars.length < 20) {
       report.failures.push({ index: null, reason: 'bad_bar', field: 'bars' });
@@ -1410,7 +1556,7 @@ export class AutoDraw {
     const proj = hooks?.projector ?? this.projector();
     const at = new Map((points ?? []).map((p) => [String(p.id ?? '').trim().toUpperCase(), p]));
     const P = (id) => (id == null ? null : at.get(String(id).trim().toUpperCase()));
-    const ids = (this.owned.ozel = []), said = [], specs = [];
+    const ids = (this.owned[toolKey] ??= []), said = [], specs = [];
     const signal = hooks?.signal ?? null;
     const cursor = hooks?.instant === true ? null : (hooks?.cursor ?? null);
 
@@ -1474,16 +1620,24 @@ export class AutoDraw {
         } else {
           report.skipped++; report.failures.push({ index, kind: 'level', reason: 'out_of_range', field: `items[${index}].at.price` }); return;
         }
-      } else if (it?.kind === 'zone' && (many.length || (p && q))) {
-        const zpts = many.length ? many : [p, q];
-        const rawZones = zpts.map((pt) => ({ low: pt.price, high: pt.price, time: pt.time, tag: it.tag ?? 'Bölge', side: pt.kind }));
-        const merged = mergeZones(rawZones);
-        const z = merged[0];
-        let low = Math.min(z.low, z.high), high = Math.max(z.low, z.high);
-        if (high - low > 12 * a) {
-          report.skipped++; report.failures.push({ index, kind: 'zone', reason: 'out_of_range', field: `items[${index}].points` }); return;
+      } else if (it?.kind === 'zone' && (many.length || (p && q) || Number.isFinite(Number(it?.low)) || Number.isFinite(Number(it?.high)))) {
+        const zpts = many.length >= 1 ? many : [p, q].filter(Boolean);
+        // v7.3.0 (P0 #3): bölge sınırları VERİLEN TÜM fiyatlardan türetilir; ikinci fiyat asla atılmaz.
+        // (Eskiden her nokta {low:price,high:price} 0-yükseklik kutusuydu, mergeZones[0] ikinci fiyatı atıyor ve
+        //  ±0.25*ATR yapay genişletme 335.75–337.25 yerine 335.57–335.93 çiziyordu.)
+        const prices = zpts.map((pt) => Number(pt.price)).filter((v) => Number.isFinite(v) && v > 0);
+        if (it?.low != null && Number.isFinite(Number(it.low))) prices.push(Number(it.low));
+        if (it?.high != null && Number.isFinite(Number(it.high))) prices.push(Number(it.high));
+        if (!prices.length) {
+          report.skipped++; report.failures.push({ index, kind: 'zone', reason: 'bad_price', field: `items[${index}].points[].price` }); return;
         }
-        if (high - low < 0.4 * a) { const m = (low + high) / 2; low = m - 0.25 * a; high = m + 0.25 * a; }
+        let low = Math.min(...prices), high = Math.max(...prices);
+        const distinct = new Set(prices.map((v) => v.toFixed(4))).size > 1;
+        if (high - low > 12 * a) {
+          report.skipped++; report.failures.push({ index, kind: 'zone', reason: 'out_of_range', field: `items[${index}].points`, low, high }); return;
+        }
+        // Genişletme YALNIZCA tek fiyat verildiğinde (anlamlı bir bant yoksa) uygulanır.
+        if (!distinct || high - low < 1e-9) { const m = (low + high) / 2; low = m - 0.25 * a; high = m + 0.25 * a; }
         const dupZone = jobs.some((j) => {
           if (j.spec?.type !== 'box') return false;
           const jHi = Math.max(j.spec.anchors[0].price, j.spec.anchors[1].price);
@@ -1502,9 +1656,10 @@ export class AutoDraw {
         job.color = zoneColor;
         job.name = fixedName;
         job.spec = { type: 'box', anchors: [{ time: zpts[0].time, price: high }, { time: rightT, price: low }], style: { lineColor: zoneColor, lineWidth: 1.5, fillColor: zoneColor + '26' } };
-        const mergedLbl = fixedName || `${z.tag} ${span({ low, high })}`;
-        if (mergedLbl) job.label = { value: mergedLbl, color: zoneColor, time: zLblTime, price: midZ > end.close ? high : low, hAlign: 'center', vAlign: midZ > end.close ? 'bottom' : 'top' };
-        job.said = () => `${mergedLbl}: ${span({ low, high })}`;
+        const sideName = Number.isFinite(end?.close) && midZ < end.close ? 'Destek bölgesi' : 'Direnç bölgesi';
+        const mergedLbl = fixedName || `${sideName} ${span({ low, high })}`;
+        job.label = { value: mergedLbl, color: zoneColor, time: zLblTime, price: midZ, hAlign: 'center', vAlign: 'center' };
+        job.said = () => `${mergedLbl}`;
       } else if (it?.kind === 'arrow' && ([P(it.from), P(it.to), ...many].filter(Boolean).length >= 2)) {
         const pts = [P(it.from), ...many, P(it.to)].filter(Boolean).sort((x, y) => x.time - y.time);
         const p1 = pts[0], p2 = pts.at(-1);
@@ -1567,9 +1722,14 @@ export class AutoDraw {
         if (name) job.label = { value: name, color: c, time: (t1 + t2) / 2, price: Math.max(f1.price, f2.price), hAlign: 'center', vAlign: 'bottom' };
         job.said = () => name || 'Fibonacci';
       } else if (it?.kind === 'note' && (P(it.at) || many.length >= 1 || p)) {
-        // P0: note sessizce render_failed vermez! at, points veya from desteklenir, boş metin 'Not' olur, declutter gizlemez.
+        // v7.3.0: not metni ZORUNLU. Boş not harfi harfine "Not" olarak çizilmez; açık hatayla reddedilir.
         const k = P(it.at) ?? many[0] ?? p;
-        const noteText = name || 'Not';
+        if (!name) {
+          report.skipped++;
+          report.failures.push({ index, kind: 'note', reason: 'missing_label', code: 'missing_label', field: `items[${index}].label`, hint: 'Not için label zorunlu (boş metin anlamsız "Not" yazısı üretiyordu).' });
+          return;
+        }
+        const noteText = name;
         const sp = spot(k, k.kind === 'low' ? -0.6 * a : 1.2 * a);
         job.color = c;
         job.name = noteText;
@@ -1597,21 +1757,20 @@ export class AutoDraw {
       jobs.push(job);
     });
 
-    // Aşama 2: etiket dizilimi — açıkça istenen 'note' etiketleri asla gizlenmez (allowHide:false).
+    // Aşama 2 (v7.3.0): ayrı etiket nesnesi YOK. Etiket, çizimin kendi Vela `text` alanına yazılır;
+    // konumu Vela native `place`/`side` + `keepLabelInside()` belirler (pan/zoom'da birlikte hareket eder).
     const li = jobs.filter((j) => j.label);
     const pRange = viewPrices(bars, view);
     li.forEach((j) => { if (j.label.hAlign !== 'right') j.label.time = clampViewTime(j.label.time, view, j.label.hAlign, j.label.price, pRange); });
-    const placed = declutter(li.map((j) => ({ price: j.label.price, allowHide: j.label.allowHide })), viewRange(bars), { blockers: this.blockers() });
-    li.forEach((j, i) => { j.labelAt = placed[i].hidden ? null : { time: j.label.time, price: placed[i].price }; });
 
-    // Aşama 3: diyagonal ve vektörel nesneleri çiz + aynı karede doğrula!
+    // Aşama 3: her öğe TEK Vela nesnesi (geometri + native etiket) olarak çizilir ve aynı karede doğrulanır!
     if (cursor && jobs.length) {
       await cursor.scan(jobs.flatMap((j) => j.targets.slice(0, 1)), bars, { label: `${jobs.length} çizim`, signal, perMs: 85 });
     }
     for (let idx = 0; idx < jobs.length; idx++) {
       if (signal?.aborted) {
         this.rollbackIds(ids);
-        report.aborted = true; report.drawn = 0; report.rendered = 0; report.verified = false;
+        report.aborted = true; report.drawn = 0; report.rendered = 0; report.verified = false; report.ok = false;
         return [];
       }
       const j = jobs[idx];
@@ -1620,9 +1779,12 @@ export class AutoDraw {
 
       if (j.spec) {
         const { type, anchors, style } = j.spec;
+        // 1 öğe = 1 nesne: etiket nesnenin `text` alanında taşınır (ayrı 'text' nesnesi açılmaz).
+        const nativeText = j.label ? velaTextOf(j.label, j.labelPosition) : null;
+        const specText = j.label ? { ...j.label, value: j.label.value } : null;
         if (cursor && (type === 'box' || type === 'trendline' || type === 'fibretracement' || type === 'arrow') && anchors.length >= 2) {
           const [p1, p2] = anchors;
-          const x = put(type, [p1, p1], style);
+          const x = put(type, [p1, p1], style, nativeText);
           ok = !!x;
           if (x) {
             await cursor.dragShape(p1, p2, bars, {
@@ -1635,12 +1797,11 @@ export class AutoDraw {
             if (!signal?.aborted) {
               try { this.getChart().drawings.update(x.id, { anchors: [p1, p2], zIndex: TOP_Z_INDEX, style }); } catch { /* sessiz */ }
             }
-            const vecText = j.label ? { ...j.label, time: j.labelAt?.time ?? j.label.time, price: j.labelAt?.price ?? j.label.price } : null;
-            specs.push({ ...j.spec, kind: j.kind, text: vecText, extra: { labelPosition: j.labelPosition, label: j.name }, velaId: x.id });
+            specs.push({ type, anchors: [p1, p2], style: style ?? {}, text: specText, extra: { labelPosition: j.labelPosition }, velaId: x.id, kind: j.kind });
           }
         } else if (cursor && type === 'parallelchannel' && anchors.length >= 3) {
           const [p1, p2, p3] = anchors;
-          const x = put(type, [p1, p1, p1], style);
+          const x = put(type, [p1, p1, p1], style, nativeText);
           ok = !!x;
           if (x) {
             await cursor.dragShape(p1, p2, bars, {
@@ -1661,32 +1822,22 @@ export class AutoDraw {
               });
               try { this.getChart().drawings.update(x.id, { anchors: [p1, p2, p3], zIndex: TOP_Z_INDEX, style }); } catch { /* sessiz */ }
             }
-            const vecText = j.label ? { ...j.label, time: j.labelAt?.time ?? j.label.time, price: j.labelAt?.price ?? j.label.price } : null;
-            specs.push({ ...j.spec, kind: j.kind, text: vecText, extra: { labelPosition: j.labelPosition, label: j.name }, velaId: x.id });
+            specs.push({ type, anchors: [p1, p2, p3], style: style ?? {}, text: specText, extra: { labelPosition: j.labelPosition }, velaId: x.id, kind: j.kind });
           }
         } else {
           if (j.targets.length && hooks?.beforeItem) await hooks.beforeItem(j.targets);
           else if (cursor && anchors[0]) await cursor.moveTo(anchors[0], bars, { label: j.name || `Çizim ${idx + 1}`, duration: 160, signal });
-          const vecText = j.label ? { ...j.label, time: j.labelAt?.time ?? j.label.time, price: j.labelAt?.price ?? j.label.price } : null;
-          const x = put(type, anchors, style, type === 'note' ? label(j.label?.value ?? j.name ?? 'Not', j.color, 'center', 'center') : null);
+          const x = put(type, anchors, style, nativeText);
           ok = !!x;
-          if (x) {
-            specs.push({ ...j.spec, kind: j.kind, text: vecText, extra: { labelPosition: j.labelPosition, label: j.name }, velaId: x.id });
-          }
+          if (x) specs.push({ type, anchors, style: style ?? {}, text: specText, extra: { labelPosition: j.labelPosition }, velaId: x.id, kind: j.kind });
         }
       }
       if (signal?.aborted) {
         this.rollbackIds(ids);
-        report.aborted = true; report.drawn = 0; report.rendered = 0; report.verified = false;
+        report.aborted = true; report.drawn = 0; report.rendered = 0; report.verified = false; report.ok = false;
         return [];
       }
       if (ok) {
-        // note kendi metnini doğrudan çizer; diğer türlerde etiket hem Vela text hem vektörel rozet olarak çizilir ve doğrulanır.
-        if (j.spec?.type !== 'note' && j.labelAt) {
-          const lblStyle = label(j.label.value, j.label.color, j.label.hAlign, j.label.vAlign);
-          const tx = put('text', [j.labelAt], {}, lblStyle);
-          specs.push({ type: 'text', kind: 'text', anchors: [j.labelAt], text: lblStyle, velaId: tx?.id ?? null });
-        }
         if (j.said) said.push(j.said());
         await step();
       } else {
@@ -1695,26 +1846,68 @@ export class AutoDraw {
       }
     }
 
-    // P0: Aynı karede ekran koordinatına çevir, vektörel tuvale boya ve piksel/nesne doğrula!
+    // P0: Aynı karede ekran koordinatına çevir, EKRAN DIŞI doğrulama tuvaline boya ve piksel/nesne doğrula!
     const ver = this.verifyAndPaintFrame('ozel', specs, bars, {
       frameVerifier: hooks?.frameVerifier ?? null,
       projOverride: proj,
     });
+    report.ok = Boolean(ver.ok);
     report.drawn = ver.drawn;
     report.rendered = ver.rendered;
+    report.failed = ver.failed ?? Math.max(0, specs.length - ver.drawn);
     report.verified = ver.verified;
     report.verification = ver.verification;
     report.objects = ver.objects;
-    // Ekran dışına kalan veya doğrulanamayan nesneleri açık hata olarak raporla.
+    report.ids = [...ids];
+    // Ekran dışına kalan veya doğrulanamayan nesneler artık `ok`u düşürmez; ayrı raporlanır.
     for (const obj of ver.objects) {
       if (!obj.verified) {
-        report.skipped++;
-        report.failures.push({ index: null, kind: obj.kind, reason: 'not_visible_in_viewport', field: 'viewport' });
+        report.failures.push({ index: null, kind: obj.kind, reason: 'not_visible_in_viewport', field: 'viewport', id: obj.id });
       }
     }
     report.skipped = Math.max(report.skipped, (items ?? []).length - report.processed);
-    if (!report.drawn) delete this.owned.ozel;
+    if (!report.drawn && !ids.length) delete this.owned[toolKey];
+    if (replace) this.lastReplaceCount = report.drawn;
     return said;
+  }
+
+  /** v7.3.0 — Tek öğe silme (yıkıcı olmayan çizim yaşam döngüsü). */
+  deleteByIds(ids) {
+    const list = (Array.isArray(ids) ? ids : [ids]).map((x) => String(x ?? '').trim()).filter(Boolean);
+    if (!list.length) return { ok: true, deleted: [], missing: [], deletedCount: 0 };
+    const live = new Set(this.getChart().drawings.all().map((d) => d.id));
+    const gone = list.filter((id) => live.has(id));
+    if (gone.length) {
+      try { this.getChart().drawings.removeMany(gone); } catch { try { for (const id of gone) this.getChart().drawings.remove(id); } catch { /* sessiz */ } }
+    }
+    const set = new Set(list);
+    this.vectorObjects = this.vectorObjects.filter((o) => !set.has(o.velaId) && !set.has(o.id));
+    for (const k of Object.keys(this.owned)) {
+      this.owned[k] = this.owned[k].filter((id) => !set.has(id));
+      if (!this.owned[k].length) delete this.owned[k];
+    }
+    const missing = list.filter((id) => !live.has(id));
+    return { ok: true, deleted: gone, missing, deletedCount: gone.length };
+  }
+
+  /** v7.3.0 — Bizim çizdiğimiz (sahiplenilen) nesnelerin canlı listesi. */
+  listOwned() {
+    let live = new Set();
+    try { live = new Set(this.getChart().drawings.all().map((d) => d.id)); } catch { /* sessiz */ }
+    const out = [];
+    for (const [tool, ids] of Object.entries(this.owned)) {
+      for (const id of ids) if (live.has(id)) out.push({ id, tool });
+    }
+    return { drawings: out, count: out.length, tools: [...new Set(out.map((x) => x.tool))] };
+  }
+
+  /** v7.3.0 — Son çizim işlemini geri al (Vela history). */
+  undo() {
+    try {
+      const d = this.getChart().drawings;
+      if (typeof d.undo === 'function') { d.undo(); return { ok: true, undo: true }; }
+      return { ok: false, undo: false, error: 'undo desteklenmiyor' };
+    } catch (e) { return { ok: false, undo: false, error: e?.message || String(e) }; }
   }
 
   clear() {

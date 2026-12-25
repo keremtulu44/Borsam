@@ -163,15 +163,33 @@ test('P0: phoneRenderConfirmed YALNIZCA verified:true iken true olur (verified:f
       warnings: [],
     }),
   });
+  // v7.3.0: ok = rendered>0 → kısmi başarı HATA DEĞİL; ama phoneRenderConfirmed asla true olmaz.
   const rFalse = await callTool(envFalse, 'draw_custom_sketch', {
-    items: [{ kind: 'arrow', points: [{ bar: 150, price: 305 }, { bar: 170, price: 315 }] }],
+    items: [{ kind: 'arrow', points: [{ bar: 20, price: 305 }, { bar: 40, price: 315 }] }],
   });
-  assert.equal(rFalse.isError, true);
-  assert.equal(rFalse.body.ok, false);
+  assert.equal(rFalse.isError, false);
+  assert.equal(rFalse.body.ok, true);
   assert.equal(rFalse.body.verified, false);
   assert.equal(rFalse.body.phoneRenderConfirmed, false);
   assert.equal(rFalse.body.meta.phoneRenderConfirmed, false);
-  assert.equal(rFalse.body.error, 'render_failed');
+  assert.match(String(rFalse.body.meta.note), /Kısmi başarı/);
+
+  // Hiç nesne çizilmediyse (rendered = 0) hata zarfı döner.
+  const envZero = makeEnv({
+    phoneCall: async () => ({
+      ok: false, drawn: 0, rendered: 0, verified: false, phoneRenderConfirmed: false,
+      verification: { verified: false, paintedPixels: 0, sameFrame: true },
+      failures: [{ index: 0, kind: 'arrow', reason: 'not_visible_in_viewport', field: 'viewport' }],
+      warnings: [],
+    }),
+  });
+  const rZero = await callTool(envZero, 'draw_custom_sketch', {
+    items: [{ kind: 'arrow', points: [{ bar: 20, price: 305 }, { bar: 40, price: 315 }] }],
+  });
+  assert.equal(rZero.isError, true);
+  assert.equal(rZero.body.ok, false);
+  assert.equal(rZero.body.phoneRenderConfirmed, false);
+  assert.equal(rZero.body.error, 'render_failed');
 
   const envTrue = makeEnv({
     phoneCall: async () => ({
@@ -366,37 +384,37 @@ test('P2: barsAvailable aktif timeframe\'e göre doğrulanır; eksik channel nee
   assert.ok(ps.body.barsAvailable > 0);
 });
 
-test('P3: sürüm ve gözlemlenebilirlik alanları tüm uçlarda ayrı ve tutarlı (v7.2.0 / build 10 / schema 2026-12-25.v2)', async () => {
+test('P3: sürüm ve gözlemlenebilirlik alanları tüm uçlarda ayrı ve tutarlı (v7.3.0 / build 11 / schema 2026-12-25.v3)', async () => {
   const env = makeEnv();
-  assert.equal(MCP_TOOLS.length, 23);
+  assert.equal(MCP_TOOLS.length, 26);
   const h = await worker.fetch(new Request(`${BASE}/health`), env);
   const hj = await h.json();
   assert.equal(hj.version, WORKER_VERSION);
-  assert.equal(hj.workerVersion, '7.2.0');
-  assert.equal(hj.appVersion, '7.2.0');
-  assert.equal(hj.build, 10);
-  assert.equal(hj.schemaVersion, '2026-12-25.v2');
+  assert.equal(hj.workerVersion, '7.3.0');
+  assert.equal(hj.appVersion, '7.3.0');
+  assert.equal(hj.build, 11);
+  assert.equal(hj.schemaVersion, '2026-12-25.v3');
   assert.ok(Array.isArray(hj.changelog) && hj.changelog.length >= 2);
   assert.ok(hj.releaseNotes && hj.releaseNotes.p0 && hj.releaseNotes.p1 && hj.releaseNotes.p2 && hj.releaseNotes.p3);
 
   const init = await handleMcpJsonRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }, { role: 'full' });
-  assert.equal(init.result.serverInfo.version, '7.2.0');
-  assert.equal(init.result.serverInfo.appVersion, '7.2.0');
-  assert.equal(init.result.serverInfo.build, 10);
-  assert.equal(init.result.serverInfo.schemaVersion, '2026-12-25.v2');
+  assert.equal(init.result.serverInfo.version, '7.3.0');
+  assert.equal(init.result.serverInfo.appVersion, '7.3.0');
+  assert.equal(init.result.serverInfo.build, 11);
+  assert.equal(init.result.serverInfo.schemaVersion, '2026-12-25.v3');
 
   const st = await callTool(env, 'get_market_status', {});
-  assert.equal(st.body.version, '7.2.0');
-  assert.equal(st.body.workerVersion, '7.2.0');
-  assert.equal(st.body.appVersion, '7.2.0');
-  assert.equal(st.body.build, 10);
-  assert.equal(st.body.schemaVersion, '2026-12-25.v2');
+  assert.equal(st.body.version, '7.3.0');
+  assert.equal(st.body.workerVersion, '7.3.0');
+  assert.equal(st.body.appVersion, '7.3.0');
+  assert.equal(st.body.build, 11);
+  assert.equal(st.body.schemaVersion, '2026-12-25.v3');
 
   const ps = await callTool(env, 'get_phone_status', {});
-  assert.equal(ps.body.workerVersion, '7.2.0');
-  assert.equal(ps.body.phoneAppVersion, '7.2.0');
-  assert.equal(ps.body.phoneBuild, 10);
-  assert.equal(ps.body.phoneSchemaVersion, '2026-12-25.v2');
+  assert.equal(ps.body.workerVersion, '7.3.0');
+  assert.equal(ps.body.phoneAppVersion, '7.3.0');
+  assert.equal(ps.body.phoneBuild, 11);
+  assert.equal(ps.body.phoneSchemaVersion, '2026-12-25.v3');
   assert.equal(ps.body.rttMs, 42);
 });
 
@@ -415,20 +433,20 @@ test('Audit: PhoneRelay ping->pong RTT ve clockSkew saklar ve /internal/status �
   await relay.webSocketMessage(fakeWs, JSON.stringify({
     type: 'ping', clientSentAt: sentAt, foreground: true, permissions: 'full',
     activeAsset: { symbol: 'BIST:THYAO', timeframe: '15', barsAvailable: 80 },
-    appVersion: '7.2.0', build: 10, schemaVersion: '2026-12-25.v2',
+    appVersion: '7.3.0', build: 11, schemaVersion: '2026-12-25.v3',
   }));
   assert.equal(sent.length, 1);
   assert.equal(sent[0].type, 'pong');
   assert.equal(sent[0].clientSentAt, sentAt);
   assert.ok(Number.isFinite(sent[0].serverAt));
-  assert.equal(att.build, 10);
-  assert.equal(att.schemaVersion, '2026-12-25.v2');
+  assert.equal(att.build, 11);
+  assert.equal(att.schemaVersion, '2026-12-25.v3');
   assert.equal(att.activeAsset.timeframe, '15');
   assert.equal(att.activeAsset.barsAvailable, 80);
 
   const stRes = await relay.fetch(new Request('https://relay.internal/internal/status'));
   const stJson = await stRes.json();
-  assert.equal(stJson.build, 10);
-  assert.equal(stJson.schemaVersion, '2026-12-25.v2');
+  assert.equal(stJson.build, 11);
+  assert.equal(stJson.schemaVersion, '2026-12-25.v3');
   assert.equal(stJson.activeAsset.timeframe, '15');
 });

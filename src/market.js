@@ -35,10 +35,36 @@ const FRAMES = {
   D: ['1d', DAY, 36500], W: ['1wk', 7 * DAY, 36500], M: ['1mo', 30 * DAY, 36500],
 };
 
-export const normTf = (tf = 'D') => {
-  const t = String(tf ?? 'D').toUpperCase().replace(/^1([DWM])$/, '$1');
-  return FRAMES[t] ? t : 'D';
-};
+/**
+ * v7.3.0: hem kanonik (15, 60, 240, D, W, M) hem kısa yazım (15m, 1h, 4h, 1d, 1w, 1M, 15dk, 1sa) kabul edilir.
+ * `resolveTf` geçersiz girişte null döner (sıkı doğrulama); `normTf` geriye dönük uyum için 'D'ye düşer.
+ */
+export function resolveTf(tf) {
+  const raw = String(tf ?? '').trim();
+  if (!raw) return null;
+  const up = raw.toUpperCase().replace(/\s+/g, '');
+  if (FRAMES[up]) return up;
+  const lowerM = /^(\d+)m$/.exec(raw.replace(/\s+/g, ''));   // küçük m = dakika
+  if (lowerM) return FRAMES[lowerM[1]] ? lowerM[1] : null;
+  const m = /^(\d+)(DK|M|H|SA|S|D|G|W|HA)$/.exec(up);
+  if (m) {
+    const n = Number(m[1]);
+    const unit = m[2];
+    if (unit === 'DK' || unit === 'M') {
+      if (unit === 'M' && n === 1) return 'M';
+      return FRAMES[String(n)] ? String(n) : null;
+    }
+    if (unit === 'H' || unit === 'SA' || unit === 'S') {
+      const v = String(n * 60);
+      return FRAMES[v] ? v : null;
+    }
+    if (unit === 'D' || unit === 'G') return n === 1 ? 'D' : null;
+    if (unit === 'W' || unit === 'HA') return n === 1 ? 'W' : null;
+  }
+  return null;
+}
+
+export const normTf = (tf = 'D') => resolveTf(tf) ?? 'D';
 
 const dayStart = (t) => Math.floor((t + TRT) / DAY) * DAY - TRT;
 function bucketBist(t, tf) {
@@ -84,6 +110,19 @@ export function closedBars(bars, tf = 'D', now = Date.now()) {
   const real = bars.filter((b) => !isSyntheticBar(b));
   const done = real.filter((b) => barCloseAt(b.time, tf) <= now);
   return done.length >= 20 ? done : real;
+}
+
+/**
+ * v7.3.0 (P0) — Son gerçek bar + canlı mı? BIST günlük barları 09:30 TRT'de açılır; kapanışı ertesi gün
+ * 09:30 olduğu için `closedBars` işlem saatinde bugünün barını HER ZAMAN eliyordu (quote 7 saat bayat).
+ * Artık quote/candles aynı seriden ve canlı bar dahil okunur.
+ */
+export function liveBarOf(bars = [], tf = 'D', now = Date.now()) {
+  const real = bars.filter((b) => !isSyntheticBar(b));
+  const last = real.at(-1) ?? null;
+  if (!last) return null;
+  const barClosedAt = barCloseAt(last.time, tf);
+  return { bar: last, live: barClosedAt > now, barClosedAt, spanMs: barClosedAt - last.time };
 }
 
 /** BIST seans açılış/kapanış anları (TRT 10:00–18:10); diğer piyasalarda gün sınırı. */
@@ -183,7 +222,7 @@ export async function getBars(query, tf = 'D', limit = 180, { phoneCall = null, 
   const asset = typeof query === 'object' ? query : findAsset(query);
   if (!asset) throw new Error(`Varlık bulunamadı: ${query}`);
   const f = normTf(tf);
-  const lim = Math.min(400, Math.max(30, Number(limit) || 180));
+  const lim = Math.min(800, Math.max(30, Number(limit) || 180));
   const cKey = `${asset.id}:${f}:${lim}`;
   const hit = cache.get(cKey);
   if (hit && Date.now() - hit.at < CACHE_TTL && !fetchFn) return { asset, tf: f, bars: hit.bars };
@@ -211,20 +250,33 @@ export async function getBars(query, tf = 'D', limit = 180, { phoneCall = null, 
 }
 
 export async function getQuote(query, opts = {}) {
-  const { asset, bars } = await getBars(query, 'D', 40, opts);
-  const closed = closedBars(bars, 'D');
-  if (!closed.length) throw new Error(`Fiyat alınamadı: ${asset.code}`);
-  const lastBar = closed.at(-1);
-  const prevBar = closed.at(-2) ?? lastBar;
+  // v7.3.0 (P0): quote ve candles AYNI seriden okur (aynı limit, aynı cache anahtarı).
+  const { asset, bars } = await getBars(query, 'D', ANALYSIS_LIMIT, opts);
+  const now = Date.now();
+  const live = liveBarOf(bars, 'D', now);
+  if (!live) throw new Error(`Fiyat alınamadı: ${asset.code}`);
+  const lastBar = live.bar;
+  const real = bars.filter((b) => !isSyntheticBar(b));
+  const prevBar = real.at(-2) ?? lastBar;
+  const closed = closedBars(bars, 'D', now);
+  const closedLast = closed.at(-1) ?? lastBar;
+  const closedPrev = closed.at(-2) ?? closedLast;
   const change = prevBar.close > 0 ? round(((lastBar.close / prevBar.close) - 1) * 100) : 0;
+  const closedChange = closedPrev.close > 0 ? round(((closedLast.close / closedPrev.close) - 1) * 100) : 0;
   const clean = cleanTail(closed);
   const sc = scorecard(clean.bars);
+  const asOf = new Date(lastBar.time).toISOString();
+  const lastBarClosedAt = new Date(live.barClosedAt).toISOString();
   const meta = seriesMeta(bars, {
     tf: 'D', clean, scorecard: sc, isBist: asset.market === 'BIST',
-    seriesLimit: 40,
+    seriesLimit: ANALYSIS_LIMIT,
     extra: {
       base: 'prevClose',
-      barClosedAt: new Date(barCloseAt(lastBar.time, 'D')).toISOString(),
+      live: live.live,
+      asOf,
+      lastBarClosedAt,
+      barClosedAt: lastBarClosedAt,
+      quoteSeries: `daily-${ANALYSIS_LIMIT}`,
       syntheticExcludedTotal: bars.filter(isSyntheticBar).length,
     },
   });
@@ -240,9 +292,20 @@ export async function getQuote(query, opts = {}) {
     high: round(lastBar.high),
     low: round(lastBar.low),
     volume: lastBar.volume ?? 0,
-    time: new Date(barCloseAt(lastBar.time, 'D')).toISOString(),
+    open: round(lastBar.open),
+    asOf,
+    live: live.live,
+    lastBarTime: asOf,
+    lastBarClosedAt,
+    barsAvailable: real.length,
+    // Kapanmış seriden gelen referans (analiz uçlarıyla birebir aynı): bayatlık iddiası yerine açık alan.
+    closedPrice: round(closedLast.close),
+    closedAsOf: new Date(closedLast.time).toISOString(),
+    closedChangePct: closedChange,
+    // Geriye dönük uyumluluk: `time` artık son barın açılış anı (eskiden ertesi günün kapanışıydı).
+    time: asOf,
     base: 'prevClose',
-    barClosedAt: new Date(barCloseAt(lastBar.time, 'D')).toISOString(),
+    barClosedAt: lastBarClosedAt,
     meta,
     ...(meta.dataQuality === 'volume_missing' ? { dataQuality: 'volume_missing' } : {}),
   };
@@ -263,8 +326,13 @@ export function computeScanRow(code, allBars) {
   const { bars } = cleanTail(closedBars(allBars, 'D'));
   if (bars.length < 25) return null;
   const closes = bars.map((b) => b.close);
-  const price = closes.at(-1);
-  const prev = closes.at(-2);
+  // v7.3.0 (P0): göstergeler kapanmış seriden, FİYAT ve günlük değişim canlı bardan (quote ile aynı).
+  const realAll = allBars.filter((b) => !isSyntheticBar(b));
+  const liveBar = realAll.at(-1) ?? null;
+  const livePrev = realAll.at(-2) ?? liveBar;
+  const liveInfo = liveBarOf(allBars, 'D');
+  const price = Number.isFinite(liveBar?.close) ? liveBar.close : closes.at(-1);
+  const prev = Number.isFinite(livePrev?.close) ? livePrev.close : closes.at(-2);
   const dayPct = prev > 0 ? round(((price / prev) - 1) * 100) : null;
   const perf = performance(bars);
   const r14 = rsi(closes, 14);
@@ -293,7 +361,11 @@ export function computeScanRow(code, allBars) {
     scoringProfile: sc?.scoringProfile ?? 'full-v1',
     confidence: sc?.confidence ?? null,
     volumeConfirmed: sc?.volumeConfirmed ?? false,
+    // v7.3.0: `asOf` analiz uçlarıyla aynı kalsın (son KAPANMIŞ barın kapanışı); canlı bar zamanı ayrı alanda.
     asOf: new Date(barCloseAt(bars.at(-1).time, 'D')).toISOString(),
+    lastBarTime: liveBar ? new Date(liveBar.time).toISOString() : null,
+    live: Boolean(liveInfo?.live),
+    lastBarClosedAt: liveInfo ? new Date(liveInfo.barClosedAt).toISOString() : null,
     structureTrend: st.trend,
     support: sup ? round(sup.high) : null,
     resistance: res ? round(res.low) : null,
