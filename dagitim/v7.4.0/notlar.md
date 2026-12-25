@@ -26,5 +26,9 @@ Sertleştirme: sessiz varsayılana düşme bitti (timeframe/universe/preset), ç
 - `dagitim/v7.4.0/borsam-worker-7.4.0.zip`
 - `dagitim/v7.4.0/SHA256SUMS.txt`
 
-Aynı dosyalar Google Drive klasöründe: `1IQvj9xqXtWKfWemKOa9aspiw0DklaPpR`.
+### Google Drive (aynı sürüm)
+- APK: https://drive.google.com/file/d/1oWAznNxlloETAOZvO-hV4nQJQ9SPGYE8/view
+- Kaynak zip: https://drive.google.com/file/d/1cIazpxjrntxjWqJh44iHnkKdS9KS68kT/view
+- Worker zip: https://drive.google.com/file/d/1qr4onq1P7Sx-jKIUXrsa5zTHQ8rbVrI2/view
+- Klasör: https://drive.google.com/drive/folders/1IQvj9xqXtWKfWemKOa9aspiw0DklaPpR
 > Not: APK asset’i bu yayında yok; hazır olduğunda `bash scripts/yayinla.sh --surumle` ile depoya ve Drive’a eklenir.

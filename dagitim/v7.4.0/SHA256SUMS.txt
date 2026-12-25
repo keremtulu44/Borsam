@@ -1,4 +1,4 @@
-0cbced3d7300e35f072f4ec59b62a20c4b920401377b7d402ffd523a4601b310  borsam-v7.4.0-kaynak.zip
-ae474830c811e033d324a9759d017b6aad7dfacaac0bbdd43b0aa9051bf2e72d  borsam-worker-7.4.0.zip
-4f4aaec7f60c39e1c01dd78e998bbfd5  borsam-v7.4.0-kaynak.zip
-d0e3906f9492b2cd8ff3bf9fa568232a  borsam-worker-7.4.0.zip
+c14cb52d83db0d24bcf42a50f8a4fc2c8b92814a6cffdc604a376e9a27bd1de9  borsam-v7.4.0-kaynak.zip
+1eae2ccc9865a3e06f5dab0c906f58ad935c98fa4c8429c4584ce16c04a91614  borsam-worker-7.4.0.zip
+d4c450dca7e18cf309e017948bc9260f  borsam-v7.4.0-kaynak.zip
+541c2c49677ce384890ee19c4c5701c1  borsam-worker-7.4.0.zip
