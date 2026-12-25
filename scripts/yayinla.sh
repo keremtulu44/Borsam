@@ -92,7 +92,7 @@ NOTLAR="$CIKTI/notlar.md"
 node -e "import('./src/lib/version.js').then(m=>{const c=m.CHANGELOG[0],v=m.versionInfo();
 const out=['## Borsam '+c.version+' (build '+v.build+' · şema '+v.schemaVersion+')','',c.summary,'','### Değişiklikler',...c.changes.map(x=>'- '+x),'',
 '### Yayın paketleri (depo içinde)','- \`dagitim/${ETIKET}/${KAYNAK}\`','- \`dagitim/${ETIKET}/${WORKER}\`','- \`dagitim/${ETIKET}/SHA256SUMS.txt\`','',
-'Aynı dosyalar Google Drive klasöründe: \`1IQvj9xqXtWKfWemKOa9aspiw0DklaPpR\`.'];
+'### Google Drive (aynı sürüm)','- APK: https://drive.google.com/file/d/1oWAznNxlloETAOZvO-hV4nQJQ9SPGYE8/view','- Kaynak zip: https://drive.google.com/file/d/1cIazpxjrntxjWqJh44iHnkKdS9KS68kT/view','- Worker zip: https://drive.google.com/file/d/1qr4onq1P7Sx-jKIUXrsa5zTHQ8rbVrI2/view','- Klasör: https://drive.google.com/drive/folders/1IQvj9xqXtWKfWemKOa9aspiw0DklaPpR'];
 process.stdout.write(out.join('\n'));})" > "$NOTLAR"
 if [[ "$APK_DURUM" == "yok" ]]; then
   printf '\n> Not: APK asset’i bu yayında yok; hazır olduğunda `bash scripts/yayinla.sh --surumle` ile depoya ve Drive’a eklenir.\n' >> "$NOTLAR"
