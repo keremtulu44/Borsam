@@ -1,20 +1,24 @@
 #!/usr/bin/env bash
-# Borsam sürüm yayınlama — GitHub Releases (+ Drive yönergesi).
+# Borsam sürüm yayınlama — artefaktları GitHub deposuna + GitHub Release'e (asset denemesi) + Drive'a.
+#
 # Kullanım:
-#   bash scripts/yayinla.sh                 # APK repo kökünde varsa onu da yükler
-#   bash scripts/yayinla.sh --cihaz-yok     # APK yoksa yalnız zip'leri yükler
-#   bash scripts/yayinla.sh --taslak        # release'i taslak olarak oluşturur
+#   bash scripts/yayinla.sh                # APK repo kökünde varsa paketlere eklenir
+#   bash scripts/yayinla.sh --cihaz-yok    # APK yoksa yalnız zip'ler
+#   bash scripts/yayinla.sh --asset-dene   # GitHub Release asset yüklemesini de dene (uploads.github.com gerekir)
+#   bash scripts/yayinla.sh --surumle      # commit + push yap (varsayılan: yalnız yerel üret)
 set -euo pipefail
 
 KOK="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$KOK"
 
 CIHAZ_YOK=0
-TASLAK=""
+ASSET_DENE=0
+SURUMLE=0
 for a in "$@"; do
   case "$a" in
     --cihaz-yok) CIHAZ_YOK=1 ;;
-    --taslak) TASLAK="--draft" ;;
+    --asset-dene) ASSET_DENE=1 ;;
+    --surumle) SURUMLE=1 ;;
     *) echo "Bilinmeyen argüman: $a" >&2; exit 2 ;;
   esac
 done
@@ -26,72 +30,121 @@ SEMA="$(node -e "import('./src/lib/version.js').then(m=>process.stdout.write(m.v
 ETIKET="v${VER}"
 echo "Sürüm: ${VER} · build ${BUILD} · şema ${SEMA} · etiket ${ETIKET}"
 
-CIKTI="$KOK/dagitim"
+CIKTI="$KOK/dagitim/${ETIKET}"
 mkdir -p "$CIKTI"
-rm -f "$CIKTI"/*.zip "$CIKTI"/SHA256SUMS.txt 2>/dev/null || true
+rm -f "$CIKTI"/*.zip "$CIKTI"/SHA256SUMS.txt "$CIKTI"/OKUBENI.md 2>/dev/null || true
 
 # --- 2. Paketler ---
 KAYNAK="borsam-v${VER}-kaynak.zip"
 WORKER="borsam-worker-${VER}.zip"
 
-( cd "$KOK" && zip -qr "$CIKTI/$KAYNAK" src test borsam/src borsam/test borsam/tools \
-    borsam/index.html borsam/vite.config.js borsam/package.json borsam/package-lock.json \
-    borsam/capacitor.config.json borsam/android/app/src/main/AndroidManifest.xml \
-    README.md SURUM-DAGITIMI.md \
-    -x "*/node_modules/*" "*/artifacts/*" "*/www/*" ) 
-( cd "$KOK" && zip -qr "$CIKTI/$WORKER" src package.json package-lock.json wrangler.toml README.md )
-
-DOSYALAR=("$CIKTI/$KAYNAK" "$CIKTI/$WORKER")
+zip -qr "$CIKTI/$KAYNAK" src test borsam/src borsam/test borsam/tools \
+  borsam/index.html borsam/vite.config.js borsam/package.json borsam/package-lock.json \
+  borsam/capacitor.config.json borsam/android/app/src/main/AndroidManifest.xml \
+  README.md SURUM-DAGITIMI.md \
+  -x "*/node_modules/*" "*/artifacts/*" "*/www/*"
+zip -qr "$CIKTI/$WORKER" src package.json package-lock.json wrangler.toml README.md
 
 # --- 3. APK ---
 APK="$KOK/borsam-v${BUILD}.apk"
+APK_DURUM="yok"
 if [[ -f "$APK" ]]; then
   cp "$APK" "$CIKTI/"
-  DOSYALAR+=("$CIKTI/borsam-v${BUILD}.apk")
-  echo "APK bulundu: borsam-v${BUILD}.apk ($(stat -c%s "$APK") bayt)"
+  APK_DURUM="var"
+  echo "APK: borsam-v${BUILD}.apk ($(stat -c%s "$APK") bayt)"
 elif [[ $CIHAZ_YOK -eq 0 ]]; then
-  echo "UYARI: borsam-v${BUILD}.apk bulunamadı. --cihaz-yok ile çalıştırın veya APK'yı repo köküne koyun." >&2
+  echo "UYARI: borsam-v${BUILD}.apk bulunamadı (--cihaz-yok ile yalnız zip üretilebilir)." >&2
   exit 3
 else
-  echo "APK yok: yalnız zip'ler yüklenecek (--cihaz-yok)."
+  echo "APK yok: yalnız zip'ler paketlendi."
 fi
 
-# --- 4. Özet listesi ---
-( cd "$CIKTI" && sha256sum *.zip *.apk 2>/dev/null > SHA256SUMS.txt || true
-  md5sum *.zip *.apk 2>/dev/null >> SHA256SUMS.txt || true )
-DOSYALAR+=("$CIKTI/SHA256SUMS.txt")
+# --- 4. Özet + okubeni ---
+( cd "$CIKTI" && { sha256sum *.zip *.apk 2>/dev/null || true; md5sum *.zip *.apk 2>/dev/null || true; } > SHA256SUMS.txt )
+
+cat > "$CIKTI/OKUBENI.md" <<EOF
+# Borsam ${VER} (build ${BUILD}) — yayın paketi
+
+Bu klasör **git içinde** durur; aynı dosyalar Google Drive klasöründe de vardır
+(\`1IQvj9xqXtWKfWemKOa9aspiw0DklaPpR\`). Kural: her sürüm **GitHub + Drive** çift kayıt.
+
+| Dosya | Durum |
+|---|---|
+| \`$KAYNAK\` | var |
+| \`$WORKER\` | var |
+| \`borsam-v${BUILD}.apk\` | ${APK_DURUM} |
+| \`SHA256SUMS.txt\` | sha256 + md5 |
+
+İmza kimliği (kurulu sürümle aynı olmalı): \`CN=Borsam\`, sha256 parmak izi
+\`3D:E1:BF:A1:01:49:D0:EA:55:78:BB:4C:B1:16:C2:2A:D6:B3:03:58:7E:65:7F:17:F3:7B:61:CA:26:13:88:F0\`.
+
+## APK eksikse
+\`\`\`bash
+# APK'yı repo köküne koyup yeniden çalıştır
+cp /indirilen/borsam-v${BUILD}.apk . && bash scripts/yayinla.sh --surumle
+\`\`\`
+GitHub Release asset yüklemesi bu ortamda \`uploads.github.com\` kapalı olduğu için
+denenir ama başarısız olabilir; asıl kopya **git içindeki bu klasördür**.
+EOF
 
 # --- 5. Sürüm notları ---
 NOTLAR="$CIKTI/notlar.md"
 node -e "import('./src/lib/version.js').then(m=>{const c=m.CHANGELOG[0],v=m.versionInfo();
-const out=['## Borsam '+c.version+' (build '+v.build+' · şema '+v.schemaVersion+')','',c.summary,'','### Değişiklikler',...c.changes.map(x=>'- '+x),''];
+const out=['## Borsam '+c.version+' (build '+v.build+' · şema '+v.schemaVersion+')','',c.summary,'','### Değişiklikler',...c.changes.map(x=>'- '+x),'',
+'### Yayın paketleri (depo içinde)','- \`dagitim/${ETIKET}/${KAYNAK}\`','- \`dagitim/${ETIKET}/${WORKER}\`','- \`dagitim/${ETIKET}/SHA256SUMS.txt\`','',
+'Aynı dosyalar Google Drive klasöründe: \`1IQvj9xqXtWKfWemKOa9aspiw0DklaPpR\`.'];
 process.stdout.write(out.join('\n'));})" > "$NOTLAR"
-if [[ $CIHAZ_YOK -eq 1 && ! -f "$APK" ]]; then
-  printf '\n> Not: APK asset’i bu yayında yok; hazır olduğunda `gh release upload %s borsam-v%s.apk --clobber` ile eklenir.\n' "$ETIKET" "$BUILD" >> "$NOTLAR"
-fi
-
-# --- 6. GitHub Release ---
-if ! gh auth status >/dev/null 2>&1; then
-  echo "HATA: gh oturumu yok. GitHub bağlantısı gerekiyor." >&2
-  exit 4
-fi
-
-if gh release view "$ETIKET" >/dev/null 2>&1; then
-  echo "Release ${ETIKET} var; asset'ler güncelleniyor."
-  gh release upload "$ETIKET" "${DOSYALAR[@]}" --clobber
-  gh release edit "$ETIKET" --notes-file "$NOTLAR"
+if [[ "$APK_DURUM" == "yok" ]]; then
+  printf '\n> Not: APK asset’i bu yayında yok; hazır olduğunda `bash scripts/yayinla.sh --surumle` ile depoya ve Drive’a eklenir.\n' >> "$NOTLAR"
 else
-  gh release create "$ETIKET" "${DOSYALAR[@]}" \
-    --target main \
-    --title "Borsam ${VER} (build ${BUILD})" \
-    --notes-file "$NOTLAR" $TASLAK
+  printf -- '- `dagitim/%s/borsam-v%s.apk`\n' "$ETIKET" "$BUILD" >> "$NOTLAR"
 fi
 
-echo
-echo "GitHub: https://github.com/keremtulu44/Borsam/releases/tag/${ETIKET}"
-echo
-echo "DRIVE (MCP bağlayıcısıyla update_file):"
-echo "  APK        -> 1oWAznNxlloETAOZvO-hV4nQJQ9SPGYE8   ($CIKTI/borsam-v${BUILD}.apk)"
-echo "  kaynak zip -> 1cIazpxjrntxjWqJh44iHnkKdS9KS68kT   ($CIKTI/$KAYNAK)"
-echo "  worker zip -> 1qr4onq1P7Sx-jKIUXrsa5zTHQ8rbVrI2   ($CIKTI/$WORKER)"
-echo "  klasör     -> 1IQvj9xqXtWKfWemKOa9aspiw0DklaPpR"
+# --- 6. Git (asıl GitHub kopyası) ---
+if [[ $SURUMLE -eq 1 ]]; then
+  git add -f "dagitim/${ETIKET}"
+  if git diff --cached --quiet; then
+    echo "Git: dagitim/${ETIKET} değişmedi, commit atlandı."
+  else
+    git commit -q -m "yayın: ${ETIKET} (build ${BUILD}) artefaktları + sha256"
+    git push -q origin "$(git rev-parse --abbrev-ref HEAD)"
+    echo "Git: dagitim/${ETIKET} commit + push tamam."
+  fi
+else
+  echo "Git: --surumle verilmedi; dagitim/${ETIKET} yalnız yerelde üretildi."
+  echo "     Yayınlamak için: bash scripts/yayinla.sh --surumle"
+fi
+
+# --- 7. GitHub Release (etiket + notlar; asset denemesi opsiyonel) ---
+if gh auth status >/dev/null 2>&1; then
+  if gh release view "$ETIKET" >/dev/null 2>&1; then
+    gh release edit "$ETIKET" --notes-file "$NOTLAR" >/dev/null && echo "Release: ${ETIKET} notları güncellendi."
+  else
+    gh release create "$ETIKET" --target main \
+      --title "Borsam ${VER} (build ${BUILD})" --notes-file "$NOTLAR" >/dev/null \
+      && echo "Release: ${ETIKET} oluşturuldu."
+  fi
+  if [[ $ASSET_DENE -eq 1 ]]; then
+    echo "Asset yüklemesi deneniyor (uploads.github.com gerekir)…"
+    gh release upload "$ETIKET" "$CIKTI"/*.zip "$CIKTI"/SHA256SUMS.txt --clobber \
+      && echo "Asset: yüklendi." \
+      || echo "Asset: yüklenemedi (ağ kısıtı). Depo içindeki dagitim/${ETIKET} kopyası geçerlidir."
+    if [[ "$APK_DURUM" == "var" ]]; then
+      gh release upload "$ETIKET" "$CIKTI/borsam-v${BUILD}.apk" --clobber >/dev/null 2>&1 \
+        && echo "Asset: APK yüklendi." || echo "Asset: APK yüklenemedi (ağ kısıtı)."
+    fi
+  fi
+  echo "GitHub: https://github.com/keremtulu44/Borsam/releases/tag/${ETIKET}"
+else
+  echo "UYARI: gh oturumu yok; release adımı atlandı." >&2
+fi
+
+# --- 8. Drive yönergesi ---
+cat <<EOF
+
+DRIVE (MCP bağlayıcısı → update_file):
+  APK        -> 1oWAznNxlloETAOZvO-hV4nQJQ9SPGYE8   ($CIKTI/borsam-v${BUILD}.apk)
+  kaynak zip -> 1cIazpxjrntxjWqJh44iHnkKdS9KS68kT   ($CIKTI/$KAYNAK)
+  worker zip -> 1qr4onq1P7Sx-jKIUXrsa5zTHQ8rbVrI2   ($CIKTI/$WORKER)
+  klasör     -> 1IQvj9xqXtWKfWemKOa9aspiw0DklaPpR
+EOF

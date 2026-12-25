@@ -29,19 +29,26 @@ cd borsam && npx vite build --outDir www && python3 tools/apk_imzala.py
 
 ## 3. Yayınla (tek komut)
 ```bash
-bash scripts/yayinla.sh
+bash scripts/yayinla.sh --surumle            # APK repo kökündeyse onu da pakete katar
+bash scripts/yayinla.sh --cihaz-yok --surumle # APK yoksa yalnız zip'ler
+bash scripts/yayinla.sh --asset-dene         # GitHub Release asset yüklemesini de dene
 ```
 Betik sırayla:
-1. sürüm kimliğini okur (`7.4.0` / `12`),
-2. iki zip üretir (`borsam-v<ver>-kaynak.zip`, `borsam-worker-<ver>.zip`),
-3. `sha256` + `md5` listesini yazar (`dağıtım/SHA256SUMS.txt`),
-4. GitHub Release'i oluşturur ve **APK + iki zip**'i asset olarak yükler,
-5. Google Drive adımlarını ekrana basar (dosya kimlikleri `scripts/yayinla.sh` içinde).
+1. sürüm kimliğini okur (`7.4.0` / `12` / `2026-12-25.v4`),
+2. `dagitim/v<ver>/` altında iki zip üretir (`borsam-v<ver>-kaynak.zip`, `borsam-worker-<ver>.zip`) ve varsa APK'yı kopyalar,
+3. `SHA256SUMS.txt` (sha256 + md5) ve `OKUBENI.md` yazar,
+4. **git'e ekleyip commit + push eder** (`git add -f dagitim/v<ver>`) — GitHub'daki asıl kopya budur,
+5. `v<ver>` etiketini/Release'i oluşturur ve sürüm notlarını depo içindeki yollara bağlar,
+6. `--asset-dene` verilirse `gh release upload` ile asset yüklemeyi dener,
+7. Drive dosya kimliklerini ekrana basar.
 
-APK elimizde yoksa (ör. temiz sandbox) betik `--cihaz-yok` ile çalışır: yalnız zip'ler yüklenir ve sürüm notuna *"APK asset'i sonradan eklenecek"* uyarısı düşer. APK'yı sonradan eklemek için:
+### Önemli ağ kısıtı
+Bu çalışma ortamında **`uploads.github.com` kapalı**; GitHub Release asset yüklemesi `EOF` ile düşer (`api.github.com` ve `github.com` açık). Bu yüzden ikili dosyaların GitHub'daki güvenilir kopyası **depo içindeki `dagitim/v<ver>/` klasörüdür**. Kısıt kalkarsa `--asset-dene` aynı dosyaları release'e de yükler; iki yol birbirini bozmaz.
 
+APK sonradan eklenecekse:
 ```bash
-gh release upload v7.4.0 borsam-v12.apk --clobber
+cp /indirilen/borsam-v12.apk .        # repo kökü
+bash scripts/yayinla.sh --surumle     # -> dagitim/v7.4.0/borsam-v12.apk + commit/push
 ```
 
 ## 4. Doğrulama (yayın sonrası zorunlu)

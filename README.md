@@ -51,9 +51,9 @@ Her sürümde aşağıdaki üç dosya **hem GitHub Releases** etiketine **hem Go
 
 | Dosya | GitHub | Drive |
 |---|---|---|
-| `borsam-v12.apk` (imzalı, versionCode 12) | Release asset | Drive dosyası |
-| `borsam-v7.4.0-kaynak.zip` | Release asset | Drive dosyası |
-| `borsam-worker-7.4.0.zip` | Release asset | Drive dosyası |
+| `borsam-v12.apk` (imzalı, versionCode 12) | Release + `dagitim/v7.4.0/` | Drive dosyası |
+| `borsam-v7.4.0-kaynak.zip` | Release + `dagitim/v7.4.0/` | Drive dosyası |
+| `borsam-worker-7.4.0.zip` | Release + `dagitim/v7.4.0/` | Drive dosyası |
 
 - **GitHub Releases:** <https://github.com/keremtulu44/Borsam/releases>
 - **Drive klasörü:** `1IQvj9xqXtWKfWemKOa9aspiw0DklaPpR`
