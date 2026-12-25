@@ -4,7 +4,7 @@
 import { PhoneRelay } from './relay-do.js';
 import { handleMcpJsonRpc, runTool } from './mcp.js';
 import { buildLlmsTxt, buildLlmsFull, buildGuideHtml, buildOpenApi } from './guide.js';
-import { scanBist } from './market.js';
+import { scanBist, validateScanRequest, resolveTf } from './market.js';
 import { bistStatus } from './lib/market-status.js';
 import { versionInfo } from './lib/version.js';
 
@@ -194,13 +194,20 @@ export default {
         const univ = decodeURIComponent(p.slice('/api/scan/'.length));
         const filters = {
           preset: url.searchParams.get('preset') || 'all',
+          timeframe: url.searchParams.get('tf') || url.searchParams.get('timeframe') || 'D',
           minRsi: url.searchParams.get('minRsi'),
           maxRsi: url.searchParams.get('maxRsi'),
           minVolumeRatio: url.searchParams.get('minVolumeRatio'),
           minScore: url.searchParams.get('minScore'),
           limit: url.searchParams.get('limit') || 30,
         };
-        return json(await scanBist(univ, filters, { phoneCall }));
+        // BOR-02/BOR-31: REST tarafı da sessiz varsayılana düşmez.
+        const req = validateScanRequest({ universe: univ, preset: filters.preset, filters });
+        const tfResolved = resolveTf(filters.timeframe);
+        if (!req.ok) return json({ ok: false, ...req.error }, 400);
+        if (!tfResolved) return json({ ok: false, reason: 'invalid_enum', code: 'invalid_timeframe', field: 'timeframe', value: String(filters.timeframe), allowed: ['1', '5', '15', '30', '60', '120', '240', 'D', 'W', 'M'] }, 400);
+        const scanRes = await scanBist(req.universe.id, { ...filters, preset: req.preset, timeframe: tfResolved }, { phoneCall });
+        return json(scanRes, scanRes?.ok === false ? 400 : 200);
       }
       if (p === '/api/phone/command' && request.method === 'POST') {
         if (role !== 'full') return json({ error: 'Telefon komutu için tam yetkili MCP_TOKEN gerekir.' }, 403);

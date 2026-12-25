@@ -5,3 +5,6 @@ imza/
 imza/
 ekranlar/
 apk/
+
+# DRAW-01 görsel doğrulama çıktıları (test her çalıştığında yeniden üretilir)
+artifacts/

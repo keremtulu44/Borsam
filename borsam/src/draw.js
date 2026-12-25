@@ -336,28 +336,130 @@ function drawArrowhead(ctx, x1, y1, x2, y2, color, size = 11) {
   ctx.restore();
 }
 
-/** Vektörel tuval üzerinde okunaklı koyu zeminli etiket rozeti çizer. */
-function drawBadge(ctx, text, x, y, color, { align = 'center', bg = 'rgba(8,10,15,0.86)' } = {}) {
+// --- Renk yardımcıları: okunabilirlik (kontrast) ölçülebilir olsun diye açıkça hesaplanır ---
+function hexToRgb(hex) {
+  const h = String(hex || '').trim().replace('#', '');
+  const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h;
+  if (!/^[0-9a-f]{6}$/i.test(full)) return null;
+  return { r: parseInt(full.slice(0, 2), 16), g: parseInt(full.slice(2, 4), 16), b: parseInt(full.slice(4, 6), 16) };
+}
+
+/** WCAG bağıl parlaklık (0..1). */
+export function luminanceOf(hex) {
+  const c = hexToRgb(hex);
+  if (!c) return 0;
+  const f = (v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; };
+  return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b);
+}
+
+/** İki renk arasındaki WCAG kontrast oranı (1..21). Etiket okunabilirliği bununla doğrulanır. */
+export function contrastRatio(hexA, hexB) {
+  const a = luminanceOf(hexA), b = luminanceOf(hexB);
+  const hi = Math.max(a, b), lo = Math.min(a, b);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/** Yarı saydam rengi opak zemine bindirir (kontrast ölçümü için). */
+export function blendOver(hex, alpha, baseHex = '#0b0f16') {
+  const c = hexToRgb(hex) ?? { r: 148, g: 163, b: 184 };
+  const b = hexToRgb(baseHex) ?? { r: 11, g: 15, b: 22 };
+  const mix = (x, y) => Math.round(x * alpha + y * (1 - alpha));
+  const to2 = (n) => n.toString(16).padStart(2, '0');
+  return `#${to2(mix(c.r, b.r))}${to2(mix(c.g, b.g))}${to2(mix(c.b, b.b))}`;
+}
+
+/** Koyu zeminde okunaklı metin rengi: rengi açar, gerekiyorsa nötr beyaza düşer. */
+export function readableTextColor(color, bgHex = '#0b0f16') {
+  const light = blendOver(color, 0.62, '#ffffff');
+  if (contrastRatio(light, bgHex) >= 4.5) return light;
+  return contrastRatio('#f8fafc', bgHex) >= 4.5 ? '#f8fafc' : '#0b0f16';
+}
+
+const rrect = (ctx, x, y, w, h, r) => {
+  const rr = Math.max(0, Math.min(r, h / 2, w / 2));
+  ctx.beginPath();
+  // roundRect → arcTo → düz dikdörtgen: test/offscreen bağlamlarında da çalışır.
+  if (typeof ctx.roundRect === 'function') { ctx.roundRect(x, y, w, h, rr); return; }
+  if (typeof ctx.arcTo === 'function' && rr > 0) {
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+    return;
+  }
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + w, y);
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x, y + h);
+  ctx.closePath();
+};
+
+/**
+ * Vektörel tuval üzerinde okunaklı etiket rozeti çizer.
+ * v7.4.0 (BOR-36/37): yuvarlatılmış köşe, hafif gölge, %92 opak zemin ve WCAG AA kontrastlı metin;
+ * metin rengi zemine göre otomatik açılır (koyu temada da açık temada da okunur).
+ */
+function drawBadge(ctx, text, x, y, color, { align = 'center', bg = 'rgba(9,12,18,0.92)', bgSolid = '#0b0f16', size = 11, border = true } = {}) {
   if (!text) return 0;
   const str = String(text);
   ctx.save();
-  ctx.font = '600 11px system-ui, -apple-system, sans-serif';
-  const m = typeof ctx.measureText === 'function' ? ctx.measureText(str) : { width: str.length * 6.5 };
-  const tw = Math.max(12, m.width || str.length * 6.5);
-  const padX = 5, padY = 3, h = 16;
-  let left = align === 'left' ? x : align === 'right' ? x - tw - padX * 2 : x - (tw + padX * 2) / 2;
-  const cw = ctx.canvas?.clientWidth || 360;
-  left = Math.max(4, Math.min(Math.max(4, cw - tw - padX * 2 - 4), left));
-  const top = Math.max(4, y - h / 2);
+  ctx.font = `600 ${size}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+  const m = typeof ctx.measureText === 'function' ? ctx.measureText(str) : { width: str.length * 6.4 };
+  const tw = Math.max(10, m.width || str.length * 6.4);
+  const padX = 6, h = size + 7, radius = 5;
+  const boxW = tw + padX * 2;
+  let left = align === 'left' ? x : align === 'right' ? x - boxW : x - boxW / 2;
+  const cw = ctx.canvas?.width || ctx.canvas?.clientWidth || 360;
+  left = Math.max(3, Math.min(Math.max(3, cw - boxW - 3), left));
+  const top = Math.max(3, y - h / 2);
+  // Gölge: etiket mumların üstünde okunur kalsın.
+  ctx.shadowColor = 'rgba(0,0,0,0.55)';
+  ctx.shadowBlur = 4;
+  ctx.shadowOffsetY = 1;
   ctx.fillStyle = bg;
-  if (typeof ctx.fillRect === 'function') ctx.fillRect(left, top, tw + padX * 2, h);
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 1;
-  if (typeof ctx.strokeRect === 'function') ctx.strokeRect(left, top, tw + padX * 2, h);
+  rrect(ctx, left, top, boxW, h, radius);
+  if (typeof ctx.fill === 'function') ctx.fill(); else if (typeof ctx.fillRect === 'function') ctx.fillRect(left, top, boxW, h);
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetY = 0;
+  if (border) {
+    ctx.strokeStyle = blendOver(color, 0.65, bgSolid);
+    ctx.lineWidth = 1;
+    rrect(ctx, left + 0.5, top + 0.5, boxW - 1, h - 1, radius - 0.5);
+    if (typeof ctx.stroke === 'function') ctx.stroke();
+  }
+  // Sol renk şeridi: hangi aileye ait olduğu tek bakışta anlaşılır.
   ctx.fillStyle = color;
+  if (typeof ctx.fillRect === 'function') ctx.fillRect(left + 1.5, top + 3, 2.5, h - 6);
+  ctx.fillStyle = readableTextColor(color, bgSolid);
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillText(str, left + padX, top + h / 2);
+  ctx.fillText(str, left + padX + 2, top + h / 2 + 0.5);
+  ctx.restore();
+  return 1;
+}
+
+/** Sağ eksende TradingView tarzı fiyat etiketi (dolu renkli pill + kontrast metin). */
+function drawPricePill(ctx, value, x, y, color, rect) {
+  const str = String(value);
+  ctx.save();
+  ctx.font = '700 11px system-ui, -apple-system, sans-serif';
+  const m = typeof ctx.measureText === 'function' ? ctx.measureText(str) : { width: str.length * 6.6 };
+  const w = Math.max(34, (m.width || 34) + 10);
+  const h = 17;
+  const left = Math.min(Math.max(0, x - w), Math.max(0, (rect?.width ?? 360) - w));
+  const top = Math.min(Math.max(rect?.top ?? 0, y - h / 2), (rect?.top ?? 0) + (rect?.height ?? 200) - h);
+  ctx.fillStyle = color;
+  rrect(ctx, left, top, w, h, 4);
+  if (typeof ctx.fill === 'function') ctx.fill();
+  ctx.fillStyle = readableTextColor('#f8fafc', blendOver(color, 1, '#000000')) === '#0b0f16' ? '#0b0f16' : '#ffffff';
+  // Dolu zemin üzerinde beyaz/siyah seçimi doğrudan kontrastla yapılır.
+  ctx.fillStyle = contrastRatio('#ffffff', color) >= 4.5 ? '#ffffff' : '#0b0f16';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(str, left + w / 2, top + h / 2 + 0.5);
   ctx.restore();
   return 1;
 }
@@ -390,20 +492,28 @@ export function paintVectorObject(ctx, geom, theme = 'dark') {
     const p1 = clampPt(pts[0]), p2 = clampPt(pts[1]);
     const x = Math.min(p1.x, p2.x), y = Math.min(p1.y, p2.y);
     const w = Math.max(4, Math.abs(p2.x - p1.x)), h = Math.max(4, Math.abs(p2.y - p1.y));
-    ctx.fillStyle = style.fillColor || `${color}26`;
-    ctx.globalAlpha = 0.25;
+    // BOR-37: bölge görünümü — %14 dolgu, 1,5px kenar, üst/alt ince çizgi (daha temiz, daha okunur).
+    ctx.fillStyle = style.fillColor || blendOver(color, 0.14, '#0b0f16');
+    ctx.globalAlpha = 0.22;
     ctx.fillRect(x, y, w, h); ops++;
     ctx.globalAlpha = 1;
     ctx.strokeStyle = color;
     ctx.lineWidth = Math.max(1.5, lw);
     ctx.strokeRect(x, y, w, h); ops++;
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + w, y);
+    ctx.moveTo(x, y + h); ctx.lineTo(x + w, y + h); ctx.stroke(); ops++;
+    ctx.globalAlpha = 1;
   } else if ((type === 'hray' || type === 'hline') && pts.length >= 1) {
     const p = clampPt(pts[0]);
     const y = p.y;
+    // BOR-38: seviye çizgisi tam genişlik + sağ eksende fiyat pill'i (TradingView davranışı).
     ctx.beginPath();
     ctx.moveTo(type === 'hline' ? 0 : Math.max(0, p.x), y);
     ctx.lineTo(rightEdge, y);
     ctx.stroke(); ops++;
+    if (Number.isFinite(pts[0].price)) ops += drawPricePill(ctx, tl(pts[0].price), rightEdge - 2, y, color, rect);
   } else if ((type === 'trendline' || type === 'line') && pts.length >= 2) {
     let p1 = pts[0], p2 = pts[1];
     if (style.extendRight && p2.x !== p1.x) {
@@ -529,9 +639,15 @@ export function paintVectorObject(ctx, geom, theme = 'dark') {
     drawLvl(yStop, lossColor, []);
     const rr = Math.abs(e.price - s.price) > 1e-9 ? Math.abs(t.price - e.price) / Math.abs(e.price - s.price) : 0;
     const dirTxt = isLong ? 'UZUN' : 'KISA';
-    drawBadge(ctx, `${dirTxt} Hedef ${tl(t.price)} (R:R ${rr.toFixed(1)})`, (x1 + x2) / 2, yTarget - 10, profitColor); ops++;
-    drawBadge(ctx, `Giriş ${tl(e.price)}`, (x1 + x2) / 2, yEntry, '#e2e8f0'); ops++;
-    drawBadge(ctx, `Stop ${tl(s.price)}`, (x1 + x2) / 2, yStop + 10, lossColor); ops++;
+    // BOR-39: etiketler kutunun içinde çakışmasın — sol hizalı ve dikey olarak kaydırılmış.
+    const insideBox = (yy, dy) => {
+      const top = Math.min(yTarget, yStop), bottom = Math.max(yTarget, yStop);
+      const cand = yy + dy;
+      return cand > top + 9 && cand < bottom - 9;
+    };
+    drawBadge(ctx, `${dirTxt} Hedef ${tl(t.price)} · R:R ${rr.toFixed(1)}`, x1 + 6, insideBox(yTarget, -11) ? yTarget - 11 : yTarget + 11, profitColor, { align: 'left' }); ops++;
+    drawBadge(ctx, `Giriş ${tl(e.price)}`, x1 + 6, yEntry - 11 < rect.top + 10 ? yEntry + 11 : yEntry - 11, '#e2e8f0', { align: 'left' }); ops++;
+    drawBadge(ctx, `Stop ${tl(s.price)}`, x1 + 6, insideBox(yStop, 11) ? yStop + 11 : yStop - 11, lossColor, { align: 'left' }); ops++;
   } else if ((type === 'note' || type === 'text') && pts.length >= 1) {
     const p = clampPt(pts[0]);
     // v7.3.0: etiketi olmayan nesneye harfi harfine "Not" yazma! Boşsa hiçbir şey boyanmaz.
@@ -1067,6 +1183,46 @@ export function normalizeSketch(items, rawPoints = [], bars = [], opts = {}) {
       }
     }
 
+    // v7.4.0 (BOR-09): labelAnchor yalnız axis|inside|auto; geçersiz değer sessizce yutulmaz.
+    const LABEL_ANCHORS = ['axis', 'inside', 'auto'];
+    if (it.labelAnchor != null && it.labelAnchor !== '') {
+      const la = String(it.labelAnchor).trim().toLowerCase();
+      if (!LABEL_ANCHORS.includes(la)) {
+        skipped.push({
+          index, kind, reason: 'invalid_enum', code: 'invalid_label_anchor',
+          field: `items[${index}].labelAnchor`, value: it.labelAnchor, allowed: LABEL_ANCHORS,
+          hint: 'Etiket çapası axis (sağ eksen) | inside (çizim içi) | auto olmalı.',
+        });
+        return;
+      }
+    }
+    // v7.4.0 (BOR-08): level/zone için span: "viewport" (tam genişlik) | "visible" | sayı (bar).
+    const rawSpan = it.span;
+    let spanMode = null;
+    if (rawSpan != null && rawSpan !== '') {
+      const sm = typeof rawSpan === 'string' ? rawSpan.trim().toLowerCase() : rawSpan;
+      if (typeof sm === 'string' && !['viewport', 'visible', 'candles'].includes(sm)) {
+        skipped.push({
+          index, kind, reason: 'invalid_enum', code: 'invalid_span',
+          field: `items[${index}].span`, value: rawSpan, allowed: ['viewport', 'visible', 'candles'],
+          hint: 'span "viewport" (tam genişlik), "visible" (görünür alan) veya bar sayısı olmalı.',
+        });
+        return;
+      }
+      spanMode = sm;
+    }
+    // v7.4.0 (BOR-41): dejenere geometri (aynı bar + aynı fiyat) sessizce "çizildi" sayılmaz.
+    const ptPrice = (id) => (id && at.get(id) ? at.get(id).price : null);
+    const ptTime = (id) => (id && at.get(id) ? at.get(id).time : null);
+    if (from && to && ptPrice(from) === ptPrice(to) && ptTime(from) === ptTime(to)) {
+      skipped.push({
+        index, kind, reason: 'degenerate_geometry', code: 'degenerate_geometry',
+        field: `items[${index}]`,
+        hint: 'İki nokta aynı bar ve aynı fiyatta; çizgi/ok sıfır uzunlukta olur. Farklı bar veya fiyat verin.',
+      });
+      return;
+    }
+
     const item = {
       index,
       kind,
@@ -1083,6 +1239,9 @@ export function normalizeSketch(items, rawPoints = [], bars = [], opts = {}) {
       labelPosition: it.labelPosition != null && it.labelPosition !== '' ? String(it.labelPosition).trim().toLowerCase() : null,
       probability,
       extend: it.extend,
+      labelAnchor: it.labelAnchor != null && it.labelAnchor !== '' ? String(it.labelAnchor).trim().toLowerCase() : null,
+      spanMode,
+      maxLines: Number.isFinite(Number(it.maxLines)) ? Math.max(1, Math.min(3, Math.round(Number(it.maxLines)))) : null,
       // v7.3.0: zone için açıkça verilen gerçek fiyat sınırları (verilmezse nokta fiyatlarından türetilir).
       low: Number.isFinite(Number(it.low)) ? Number(it.low) : null,
       high: Number.isFinite(Number(it.high)) ? Number(it.high) : null,

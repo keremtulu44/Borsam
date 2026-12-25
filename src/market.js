@@ -105,6 +105,41 @@ function toBars(json, tf, isBist) {
 /** Mum kapanış anı (bar açılışı + zaman dilimi genişliği). C2: asOf son KAPANMIŞ bar kapanışıdır. */
 export const barCloseAt = (time, tf = 'D') => time + (FRAMES[normTf(tf)]?.[1] ?? DAY);
 
+/**
+ * BOR-05: gerçek kapanış anı kestirimi. Günlük BIST barı 09:30 TRT'de açılır, 18:10 TRT'de kapanır;
+ * `time + 24 saat` yazmak kapanışı ertesi güne (+~15 saat) taşıyordu. Günlük barlarda seans kapanışı,
+ * diğer dilimlerde bar açılışı + dilim genişliği kullanılır.
+ */
+export const BIST_DAILY_SPAN_MS = 8 * 3600_000 + 40 * 60_000; // 09:30 → 18:10 = 8s40dk
+export function barCloseEstimate(time, tf = 'D', isBist = true) {
+  const f = normTf(tf);
+  if (f === 'D' && isBist) return time + BIST_DAILY_SPAN_MS;
+  return barCloseAt(time, f);
+}
+
+/** Zaman diliminin milisaniye genişliği (barSpanMs verilmediğinde kullanılır). */
+export function spanFromTf(tf) {
+  const f = normTf(tf);
+  if (f === 'D') return DAY;
+  if (f === 'W') return 7 * DAY;
+  if (f === 'M') return 30 * DAY;
+  return FRAMES[f]?.[1] ?? DAY;
+}
+
+/** barCloseEstimate sonucunu yanıt alanlarına çevirir (gelecek kapanış uyarısıyla). */
+export function closeInfoOf(time, tf, isBist, now = Date.now()) {
+  const est = barCloseEstimate(time, tf, isBist);
+  const deltaMs = est - now;
+  return {
+    barOpen: new Date(time).toISOString(),
+    lastBarClosedAt: new Date(est).toISOString(),
+    closesInMs: deltaMs,
+    barCloseEstimated: true,
+    barCloseInFuture: deltaMs > 0,
+    ...(deltaMs > 2 * 3600_000 ? { warning: 'live_bar_close_in_future' } : {}),
+  };
+}
+
 /** Son kapanmış (yer tutucu olmayan ve kapanış zamanı gelmiş) barlar. */
 export function closedBars(bars, tf = 'D', now = Date.now()) {
   const real = bars.filter((b) => !isSyntheticBar(b));
@@ -149,12 +184,22 @@ export function seriesMeta(bars = [], opts = {}) {
     source: 'Yahoo Finance (Cloudflare Worker)',
     delayed: true,
     timezone: 'Europe/Istanbul',
-    scoringProfile: 'full-v1',
+    // BOR-16: tek skor profili kimliği (skor kartı full-v2 üretiyor; legacy adı ayrı alanda).
+    scoringProfile: 'full-v2',
+    legacyProfile: 'full-v1',
     seriesLimit: opts.seriesLimit ?? ANALYSIS_LIMIT,
+    // BOR-14: `barCount` gösterge serisinin uzunluğudur; dönen bar sayısı ayrı alanda.
     barCount: used.length,
+    indicatorBars: used.length,
+    returnedBars: opts.returnedBars ?? (Array.isArray(bars) ? bars.length : used.length),
+    barCountNote: 'barCount = indicatorBars (göstergelere giren temiz bar); dönen seri için returnedBars.',
+    // BOR-18: BIST günlük barları Yahoo'da 09:30 TRT damgalıdır (seans açılışı 10:00).
+    barTimestampConvention: opts.isBist !== false ? 'yahoo_0930' : 'utc',
     fetchedAt: new Date().toISOString(),
-    asOf: closedAt ? new Date(closedAt).toISOString() : null,
-    lastBarClosedAt: closedAt ? new Date(closedAt).toISOString() : null,
+    // BOR-05/BOR-18: asOf = son barın SEANS kapanışı (günlük BIST barı 18:10 TRT).
+    asOf: last ? new Date(barCloseEstimate(last.time, tf, opts.isBist !== false)).toISOString() : null,
+    lastBarClosedAt: last ? new Date(barCloseEstimate(last.time, tf, opts.isBist !== false)).toISOString() : null,
+    asOfConvention: opts.isBist !== false ? 'bist_session_close' : 'bar_close',
     ...(last ? sessionWindow(last.time, opts.isBist !== false) : {}),
     syntheticBarsExcluded: clean.syntheticBarsExcluded ?? 0,
     cleanTailApplied: Boolean(clean.cleanTailApplied),
@@ -266,7 +311,10 @@ export async function getQuote(query, opts = {}) {
   const clean = cleanTail(closed);
   const sc = scorecard(clean.bars);
   const asOf = new Date(lastBar.time).toISOString();
-  const lastBarClosedAt = new Date(live.barClosedAt).toISOString();
+  // BOR-05: kapanış anı seans kapanışından kestirilir (time+24s hatası giderildi).
+  const ci = closeInfoOf(lastBar.time, 'D', asset.market === 'BIST', now);
+  const lastBarClosedAt = ci.lastBarClosedAt;
+  const quoteWarnings = ci.warning ? [ci.warning] : [];
   const meta = seriesMeta(bars, {
     tf: 'D', clean, scorecard: sc, isBist: asset.market === 'BIST',
     seriesLimit: ANALYSIS_LIMIT,
@@ -274,6 +322,10 @@ export async function getQuote(query, opts = {}) {
       base: 'prevClose',
       live: live.live,
       asOf,
+      liveBarOpen: asOf,
+      barCloseEstimated: ci.barCloseEstimated,
+      barCloseInFuture: ci.barCloseInFuture,
+      closesInMs: ci.closesInMs,
       lastBarClosedAt,
       barClosedAt: lastBarClosedAt,
       quoteSeries: `daily-${ANALYSIS_LIMIT}`,
@@ -297,7 +349,30 @@ export async function getQuote(query, opts = {}) {
     live: live.live,
     lastBarTime: asOf,
     lastBarClosedAt,
+    // BOR-05: canlı barın kapanışına kalan süre + gelecek kapanış uyarısı.
+    closesInMs: ci.closesInMs,
+    barCloseEstimated: ci.barCloseEstimated,
+    barCloseInFuture: ci.barCloseInFuture,
+    warnings: quoteWarnings,
+    // BOR-13: barsAvailable üç farklı anlamda kullanılıyordu; anlamı açık alanlara ayrıldı.
     barsAvailable: real.length,
+    barsAvailableMeaning: 'seriesLength',
+    seriesLength: real.length,
+    returned: real.length,
+    loadedBars: null,
+    // BOR-19: canlı fiyat ile son KAPANMIŞ bar kapanışı açıkça ayrılır.
+    // `price` geriye dönük uyum için SAYI kalır; ayrıntı `priceInfo` alanında.
+    priceInfo: {
+      live: { value: round(lastBar.close), at: asOf, live: true },
+      lastClosedBar: { value: round(closedLast.close), at: new Date(closedLast.time).toISOString() },
+    },
+    // BOR-24: bulut serisinin sınırları (telefon bar indeksiyle karıştırılmasın).
+    series: {
+      timeframe: 'D', source: 'cloud', barIndexBase: 'cloud',
+      barsAvailable: real.length, returned: real.length,
+      firstBarTime: real.length ? new Date(real[0].time).toISOString() : null,
+      lastBarTime: asOf,
+    },
     // Kapanmış seriden gelen referans (analiz uçlarıyla birebir aynı): bayatlık iddiası yerine açık alan.
     closedPrice: round(closedLast.close),
     closedAsOf: new Date(closedLast.time).toISOString(),
@@ -320,17 +395,95 @@ export function searchAssets(query, limit = 20) {
   return [...starts, ...rest].slice(0, lim).map(({ id, code, name, market, kind, currency }) => ({ id, code, name, market, kind, currency }));
 }
 
-export function computeScanRow(code, allBars) {
+export const SCAN_PRESETS = ['all', 'gainers', 'losers', 'volume', 'score', 'oversold', 'overbought', 'ema', 'squeeze'];
+
+/** BOR-28: preset eşikleri artık örtük değil — istemci ve kılavuz aynı tabloyu görür. */
+export const PRESET_CONFIG = {
+  oversoldRsi: 30,
+  overboughtRsi: 70,
+  volumeRatio: 1.5,
+  score: 65,
+  squeezeWidthPct: 9,
+  gainersMinChangePct: 0,
+  losersMaxChangePct: 0,
+};
+
+export const SCAN_FILTER_BOUNDS = {
+  minRsi: [0, 100], maxRsi: [0, 100], minVolumeRatio: [0, 50], minScore: [0, 100], limit: [1, 50],
+};
+
+/**
+ * BOR-02/BOR-03/BOR-31: tarama isteğini SIKI doğrular.
+ * - universe bilinmiyorsa `invalid_enum` + allowed (sessizce bist30'a düşmez)
+ * - preset bilinmiyorsa `invalid_enum` + allowed
+ * - sayısal olmayan filtre `invalid_value`; aralık dışı filtre kırpılır + `filter_out_of_range` uyarısı
+ * - minRsi > maxRsi → `empty_range` uyarısı (sonuç boş, hata değil)
+ */
+export function validateScanRequest({ universe, preset, filters } = {}) {
+  const warnings = [];
+  const rawU = String(universe ?? 'bist30').trim().toLowerCase();
+  const u = UNIVERSES[rawU];
+  if (!u) {
+    return {
+      ok: false,
+      error: {
+        reason: 'invalid_enum', code: 'invalid_universe', field: 'universe',
+        value: universe == null ? null : String(universe), allowed: Object.keys(UNIVERSES),
+        hint: 'scan_bist universe yalnız bist30 veya bist50 olabilir.',
+      },
+    };
+  }
+  const rawP = String(preset ?? 'all').trim().toLowerCase();
+  if (!SCAN_PRESETS.includes(rawP)) {
+    return {
+      ok: false,
+      error: {
+        reason: 'invalid_enum', code: 'invalid_preset', field: 'preset',
+        value: preset == null ? null : String(preset), allowed: SCAN_PRESETS,
+        hint: `Geçerli preset listesi: ${SCAN_PRESETS.join(', ')}`,
+      },
+    };
+  }
+  const applied = {};
+  for (const [key, [lo, hi]] of Object.entries(SCAN_FILTER_BOUNDS)) {
+    const raw = filters?.[key];
+    if (raw == null || raw === '') continue;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) {
+      return {
+        ok: false,
+        error: {
+          reason: 'invalid_value', code: 'invalid_filter', field: key, value: String(raw),
+          hint: `${key} sayısal olmalı (${lo}..${hi}).`,
+        },
+      };
+    }
+    if (n < lo || n > hi) {
+      const clamped = Math.min(hi, Math.max(lo, n));
+      applied[key] = clamped;
+      warnings.push(`filter_out_of_range: ${key}=${n} geçerli aralık ${lo}..${hi} dışında; ${clamped} uygulandı.`);
+    } else {
+      applied[key] = n;
+    }
+  }
+  if (applied.minRsi != null && applied.maxRsi != null && applied.minRsi > applied.maxRsi) {
+    warnings.push(`empty_range: minRsi (${applied.minRsi}) > maxRsi (${applied.maxRsi}); sonuç kümesi boş olacak.`);
+    applied.emptyRange = true;
+  }
+  return { ok: true, universe: u, preset: rawP, filters: applied, warnings };
+}
+
+export function computeScanRow(code, allBars, tf = 'D') {
   const asset = findAsset(`BIST:${code}`);
   if (!asset || !Array.isArray(allBars) || allBars.length < 30) return null;
-  const { bars } = cleanTail(closedBars(allBars, 'D'));
+  const { bars } = cleanTail(closedBars(allBars, tf));
   if (bars.length < 25) return null;
   const closes = bars.map((b) => b.close);
-  // v7.3.0 (P0): göstergeler kapanmış seriden, FİYAT ve günlük değişim canlı bardan (quote ile aynı).
+  // v7.3.0 (P0): göstergeler kapanmış seriden, FİYAT ve değişim canlı bardan (quote ile aynı).
   const realAll = allBars.filter((b) => !isSyntheticBar(b));
   const liveBar = realAll.at(-1) ?? null;
   const livePrev = realAll.at(-2) ?? liveBar;
-  const liveInfo = liveBarOf(allBars, 'D');
+  const liveInfo = liveBarOf(allBars, tf);
   const price = Number.isFinite(liveBar?.close) ? liveBar.close : closes.at(-1);
   const prev = Number.isFinite(livePrev?.close) ? livePrev.close : closes.at(-2);
   const dayPct = prev > 0 ? round(((price / prev) - 1) * 100) : null;
@@ -349,6 +502,7 @@ export function computeScanRow(code, allBars) {
   const res = sr.find((z) => z.side === 'resistance');
   return {
     id: asset.id, code: asset.code, name: asset.name,
+    timeframe: tf,
     price: round(price), changePct: dayPct, weekPct: perf.hafta, monthPct: perf.ay,
     rsi14: r14 == null ? null : Math.round(r14),
     volumeRatio: volRatio,
@@ -356,16 +510,21 @@ export function computeScanRow(code, allBars) {
     ema50: e50 == null ? null : round(e50),
     emaBull: e20 != null && e50 != null ? e20 >= e50 : null,
     bollingerWidthPct: bol?.genislikYuzde ?? null,
-    squeeze: bol?.genislikYuzde != null ? bol.genislikYuzde < 9 : false,
+    squeeze: bol?.genislikYuzde != null ? bol.genislikYuzde < PRESET_CONFIG.squeezeWidthPct : false,
     score: sc?.score ?? null, scoreLabel: sc?.label ?? null,
-    scoringProfile: sc?.scoringProfile ?? 'full-v1',
+    // BOR-16: tek profil kimliği
+    scoringProfile: 'full-v2',
+    legacyProfile: 'full-v1',
+    // BOR-29: skor modeli şeffaf
+    scoreBreakdown: sc?.scoreBreakdown ?? null,
+    capped: Boolean(sc?.capped), cap: sc?.cap ?? null, capReason: sc?.capReason ?? null,
+    atrPct: sc?.atrPct ?? null,
     confidence: sc?.confidence ?? null,
     volumeConfirmed: sc?.volumeConfirmed ?? false,
-    // v7.3.0: `asOf` analiz uçlarıyla aynı kalsın (son KAPANMIŞ barın kapanışı); canlı bar zamanı ayrı alanda.
-    asOf: new Date(barCloseAt(bars.at(-1).time, 'D')).toISOString(),
+    asOf: new Date(barCloseEstimate(bars.at(-1).time, tf, true)).toISOString(),
     lastBarTime: liveBar ? new Date(liveBar.time).toISOString() : null,
     live: Boolean(liveInfo?.live),
-    lastBarClosedAt: liveInfo ? new Date(liveInfo.barClosedAt).toISOString() : null,
+    lastBarClosedAt: liveInfo ? new Date(barCloseEstimate(liveInfo.bar.time, tf, true)).toISOString() : null,
     structureTrend: st.trend,
     support: sup ? round(sup.high) : null,
     resistance: res ? round(res.low) : null,
@@ -374,8 +533,24 @@ export function computeScanRow(code, allBars) {
   };
 }
 
+/** BOR-30: tavan/eşit skorda ayırt edici sıralama (eşit skorlu grup aynı tieGroup'u paylaşır). */
+function tieCompare(a, b) {
+  const num = (x, y) => (y ?? -Infinity) - (x ?? -Infinity);
+  return num(a.score, b.score)
+    || (Number(b.volumeConfirmed) - Number(a.volumeConfirmed))
+    || num(a.volumeRatio, b.volumeRatio)
+    || num(a.changePct, b.changePct)
+    || num(a.atrPct, b.atrPct)
+    || String(a.code).localeCompare(String(b.code));
+}
+
 export async function scanBist(universe = 'bist30', filters = {}, opts = {}) {
-  const u = UNIVERSES[String(universe ?? 'bist30').toLowerCase()] ?? UNIVERSES.bist30;
+  const req = validateScanRequest({ universe, preset: filters?.preset, filters });
+  if (!req.ok) {
+    return { ok: false, ...req.error, warnings: [], matched: 0, returned: 0, results: [] };
+  }
+  const u = req.universe;
+  const tf = resolveTf(opts.timeframe ?? filters?.timeframe) ?? 'D';
   const codes = u.codes;
   const rows = [];
   let idx = 0;
@@ -384,20 +559,21 @@ export async function scanBist(universe = 'bist30', filters = {}, opts = {}) {
     while (idx < codes.length) {
       const code = codes[idx++];
       try {
-        const { bars } = await getBars(`BIST:${code}`, 'D', ANALYSIS_LIMIT, opts);
-        const row = computeScanRow(code, bars);
+        const { bars } = await getBars(`BIST:${code}`, tf, ANALYSIS_LIMIT, opts);
+        const row = computeScanRow(code, bars, tf);
         if (row) rows.push(row);
       } catch { /* tek sembol hatası tüm taramayı durdurmaz */ }
     }
   };
   await Promise.all(Array.from({ length: 4 }, worker));
 
-  const preset = String(filters.preset ?? 'all');
-  const minRsi = filters.minRsi == null || filters.minRsi === '' ? null : Number(filters.minRsi);
-  const maxRsi = filters.maxRsi == null || filters.maxRsi === '' ? null : Number(filters.maxRsi);
-  const minVol = filters.minVolumeRatio == null || filters.minVolumeRatio === '' ? null : Number(filters.minVolumeRatio);
-  const minScore = filters.minScore == null || filters.minScore === '' ? null : Number(filters.minScore);
-
+  const { minRsi, maxRsi, minVol, minScore } = {
+    minRsi: req.filters.minRsi ?? null,
+    maxRsi: req.filters.maxRsi ?? null,
+    minVol: req.filters.minVolumeRatio ?? null,
+    minScore: req.filters.minScore ?? null,
+  };
+  const preset = req.preset;
   let out = rows.filter((r) => {
     if (minRsi != null && (r.rsi14 == null || r.rsi14 < minRsi)) return false;
     if (maxRsi != null && (r.rsi14 == null || r.rsi14 > maxRsi)) return false;
@@ -405,35 +581,79 @@ export async function scanBist(universe = 'bist30', filters = {}, opts = {}) {
     if (minScore != null && (r.score == null || r.score < minScore)) return false;
     return true;
   });
-  if (preset === 'gainers') out = out.sort((a, b) => (b.changePct ?? -999) - (a.changePct ?? -999));
-  else if (preset === 'losers') out = out.sort((a, b) => (a.changePct ?? 999) - (b.changePct ?? 999));
-  else if (preset === 'volume') out = out.filter((r) => (r.volumeRatio ?? 0) >= 1.5).sort((a, b) => (b.volumeRatio ?? 0) - (a.volumeRatio ?? 0));
-  else if (preset === 'score') out = out.filter((r) => (r.score ?? 0) >= 65).sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
-  else if (preset === 'oversold') out = out.filter((r) => r.rsi14 != null && r.rsi14 < 35).sort((a, b) => a.rsi14 - b.rsi14);
-  else if (preset === 'overbought') out = out.filter((r) => r.rsi14 != null && r.rsi14 > 70).sort((a, b) => b.rsi14 - a.rsi14);
-  else if (preset === 'ema') out = out.filter((r) => r.emaBull === true).sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
-  else if (preset === 'squeeze') out = out.filter((r) => r.squeeze).sort((a, b) => (a.bollingerWidthPct ?? 99) - (b.bollingerWidthPct ?? 99));
-  else out = out.sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
 
+  // BOR-27: gainers/losers artık SIRALAMA değil FİLTRE (pozitif/negatif değişim şartı).
+  if (preset === 'gainers') out = out.filter((r) => (r.changePct ?? 0) > PRESET_CONFIG.gainersMinChangePct);
+  else if (preset === 'losers') out = out.filter((r) => (r.changePct ?? 0) < PRESET_CONFIG.losersMaxChangePct);
+  else if (preset === 'volume') out = out.filter((r) => (r.volumeRatio ?? 0) >= PRESET_CONFIG.volumeRatio);
+  else if (preset === 'score') out = out.filter((r) => (r.score ?? 0) >= PRESET_CONFIG.score);
+  else if (preset === 'oversold') out = out.filter((r) => r.rsi14 != null && r.rsi14 <= PRESET_CONFIG.oversoldRsi);
+  else if (preset === 'overbought') out = out.filter((r) => r.rsi14 != null && r.rsi14 >= PRESET_CONFIG.overboughtRsi);
+  else if (preset === 'ema') out = out.filter((r) => r.emaBull === true);
+  else if (preset === 'squeeze') out = out.filter((r) => r.squeeze);
+
+  out = out.sort(tieCompare);
+  // BOR-30: eşit skorlu satırlar tieGroup ile işaretlenir.
+  let group = 0, prevScore = null;
+  out = out.map((r) => {
+    if (prevScore == null || r.score !== prevScore) { group += 1; prevScore = r.score; }
+    return { ...r, tieGroup: group };
+  });
+
+  const upCount = rows.filter((r) => (r.changePct ?? 0) > 0.05).length;
+  const downCount = rows.filter((r) => (r.changePct ?? 0) < -0.05).length;
+  const avgScore = rows.length ? Math.round((rows.reduce((a, r) => a + (r.score ?? 0), 0) / rows.length) * 10) / 10 : null;
+  // BOR-43: genişlik özeti — eski anahtarlar korunur, okunur adlar eklendi.
   const breadth = {
     total: rows.length,
-    up: rows.filter((r) => (r.changePct ?? 0) > 0.05).length,
-    down: rows.filter((r) => (r.changePct ?? 0) < -0.05).length,
+    up: upCount,
+    down: downCount,
     flat: rows.filter((r) => Math.abs(r.changePct ?? 0) <= 0.05).length,
     tavan: rows.filter((r) => r.isTavan).length,
     taban: rows.filter((r) => r.isTaban).length,
+    scanned: rows.length,
+    advancers: upCount,
+    decliners: downCount,
+    avgScore,
   };
-  const limit = Math.min(50, Math.max(1, Number(filters.limit) || out.length || 30));
+  // BOR-03: limit kırpılır ve uygulanan değer yanıtta görünür.
+  const rawLimit = req.filters.limit ?? out.length ?? 30;
+  const limit = Math.min(50, Math.max(1, Number(rawLimit) || out.length || 30));
+  const results = out.slice(0, limit);
   return {
     ok: true,
     universe: u.id, label: u.label,
+    timeframe: tf,
     scannedAt: new Date().toISOString(),
-    scoringProfile: 'full-v1',
+    scoringProfile: 'full-v2',
+    legacyProfile: 'full-v1',
     seriesLimit: ANALYSIS_LIMIT,
+    // BOR-28: preset + eşik tablosu yanıtta
+    preset,
+    presetConfig: PRESET_CONFIG,
+    filterBounds: SCAN_FILTER_BOUNDS,
+    filtersApplied: { ...req.filters, limit },
     meta: seriesMeta([], {
-      tf: 'D', isBist: true,
-      extra: { syntheticBarsExcluded: null, cleanTailApplied: true, scanCount: rows.length },
+      tf, isBist: true,
+      extra: { syntheticBarsExcluded: null, cleanTailApplied: true, scanCount: rows.length, timeframe: tf },
     }),
-    breadth, matched: out.length, results: out.slice(0, limit),
+    breadth,
+    matched: out.length,
+    returned: results.length,
+    // Satır listesi iki adla: `results` (eski) + `rows` (kılavuzda belgelenen ad).
+    results,
+    rows: results,
+    // BOR-30: aynı skoru paylaşan kodlar tek yerde (6 hisse 85'te eşitlenebiliyordu).
+    tieGroup: (() => {
+      const groups = new Map();
+      for (const r of out) {
+        if (r.score == null) continue;
+        if (!groups.has(r.score)) groups.set(r.score, []);
+        groups.get(r.score).push(r.code);
+      }
+      const ties = [...groups.entries()].filter(([, codes]) => codes.length > 1).sort((a, b) => b[1].length - a[1].length);
+      return ties.length ? { score: ties[0][0], codes: ties[0][1], groups: ties.map(([score, codes]) => ({ score, codes })) } : null;
+    })(),
+    warnings: req.warnings,
   };
 }

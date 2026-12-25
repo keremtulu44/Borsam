@@ -2,8 +2,9 @@
 // 23 araç (Bulut: piyasa + teknik analiz + BIST tarayıcı, Telefon: çizim + ekran görüntüsü + takip/alarm)
 // + 4 Resource + 2 Prompt.
 import {
-  getBars, getQuote, searchAssets, scanBist, ANALYSIS_LIMIT, normTf,
-  closedBars, seriesMeta, barCloseAt,
+  getBars, getQuote, searchAssets, scanBist, ANALYSIS_LIMIT, normTf, resolveTf,
+  closedBars, seriesMeta, barCloseAt, barCloseEstimate, spanFromTf,
+  validateScanRequest, SCAN_PRESETS, PRESET_CONFIG, SCAN_FILTER_BOUNDS,
 } from './market.js';
 import {
   facts, supportResistance, zoneSet, trendLines, channel, fibonacci,
@@ -172,18 +173,19 @@ export const MCP_TOOLS = [
   // ---------- BIST Tarayıcı (Bulut 7/24) ----------
   {
     name: 'scan_bist',
-    description: 'BIST 30 veya BIST 50 hisselerini RSI, hacim oranı, EMA20>EMA50, Bollinger sıkışması ve 0–100 skor ile tarayıp genişlik özetiyle döndürür.',
+    description: 'BIST 30 veya BIST 50 hisselerini RSI, hacim oranı, EMA20>EMA50, Bollinger sıkışması ve 0–100 skor ile tarayıp genişlik özetiyle döndürür. Geçersiz universe/preset invalid_enum + allowed ile reddedilir; filtreler sınırlara kelepçelenip warnings içinde raporlanır. Eşit skorlar tieGroup ile döner.',
     group: 'cloud',
     mutating: false,
     inputSchema: {
       type: 'object',
       properties: {
         universe: { type: 'string', enum: ['bist30', 'bist50'], default: 'bist30' },
-        preset: { type: 'string', enum: ['all', 'gainers', 'losers', 'volume', 'score', 'oversold', 'overbought', 'ema', 'squeeze'], default: 'all' },
-        minRsi: { type: 'number' },
-        maxRsi: { type: 'number' },
-        minVolumeRatio: { type: 'number' },
-        minScore: { type: 'number' },
+        preset: { type: 'string', enum: ['all', 'gainers', 'losers', 'volume', 'score', 'oversold', 'overbought', 'ema', 'squeeze', 'breakout'], default: 'all' },
+        timeframe: { type: 'string', enum: ['1', '5', '15', '30', '60', '120', '240', 'D', 'W', 'M'], default: 'D', description: 'Tarama zaman dilimi (göstergeler bu dilimden hesaplanır).' },
+        minRsi: { type: 'number', minimum: 0, maximum: 100 },
+        maxRsi: { type: 'number', minimum: 0, maximum: 100 },
+        minVolumeRatio: { type: 'number', minimum: 0 },
+        minScore: { type: 'number', minimum: 0, maximum: 100 },
         limit: { type: 'integer', minimum: 1, maximum: 50, default: 20 },
       },
     },
@@ -378,6 +380,41 @@ const analysisMeta = (bars, { tf = 'D', clean, scorecard: sc, isBist = true, raw
     },
   });
 };
+export const ALLOWED_TIMEFRAMES = ['1', '5', '15', '30', '60', '120', '240', 'D', 'W', 'M'];
+
+/** Zaman dilimi alan araçlar (BOR-01 kabul kriteri). */
+const TF_TOOLS = new Set([
+  'get_candles', 'get_full_analysis', 'get_scorecard', 'get_support_resistance', 'get_structure',
+  'get_fvg', 'get_order_blocks', 'get_patterns', 'get_fibonacci', 'get_trendlines',
+  'open_asset', 'draw_layer', 'draw_custom_sketch', 'scan_bist',
+]);
+
+/**
+ * BOR-01: geçersiz timeframe SESSİZCE D'ye düşmez. Kısa yazımlar (15m/1h/4h/1d/15dk/1sa) normalize edilir;
+ * tanınmayan değer reason:invalid_enum + code:invalid_timeframe + allowed ile reddedilir.
+ */
+function timeframeGuard(args = {}) {
+  const raw = args.timeframe ?? args.tf;
+  if (raw === undefined || raw === null || String(raw).trim() === '') return { ok: true, tf: 'D', requested: null };
+  const tf = resolveTf(raw);
+  if (!tf) {
+    return {
+      ok: false,
+      error: 'Geçersiz zaman dilimi.',
+      extra: {
+        reason: 'invalid_enum',
+        code: 'invalid_timeframe',
+        field: 'timeframe',
+        value: String(raw),
+        allowed: ALLOWED_TIMEFRAMES,
+        acceptedAliases: ['15m', '1h', '4h', '1d', '1w', '1M', '15dk', '1sa'],
+        hint: 'timeframe yalnız 1,5,15,30,60,120,240,D,W,M veya 15m/1h/4h/1d gibi kısa yazımlar olabilir.',
+      },
+    };
+  }
+  return { ok: true, tf, requested: String(raw) };
+}
+
 const okData = (data, meta = {}, warnings = []) => okEnvelope(data, meta, warnings);
 const failData = (error, extra = {}, meta = {}, warnings = []) => failEnvelope(error, extra, meta, warnings);
 
@@ -662,6 +699,14 @@ export async function runTool(name, args = {}, ctx = {}) {
   }
 
   const mOpts = { phoneCall, fetchFn };
+  // BOR-01: timeframe kullanan tüm araçlarda sıkı doğrulama (sessiz varsayılan yok).
+  let tfRequested = null;
+  if (TF_TOOLS.has(name)) {
+    const g = timeframeGuard(args);
+    if (!g.ok) return failData(g.error, g.extra, { symbol: args.symbol ?? null, timeframeRequested: args.timeframe ?? null });
+    tfRequested = g.requested;
+    args = { ...args, timeframe: g.tf };
+  }
   const analyzeFor = async (symbol, timeframe) => {
     const { asset, tf, bars } = await getBars(symbol, timeframe, ANALYSIS_LIMIT, mOpts);
     const clean = cleanTail(analysisBars(bars, tf));
@@ -700,8 +745,23 @@ export async function runTool(name, args = {}, ctx = {}) {
       const { asset, tf, bars } = await getBars(args.symbol, args.timeframe, args.limit, mOpts);
       const clean = cleanTail(bars);
       return okData({
-        symbol: asset.id, timeframe: tf, count: bars.length, barsAvailable: bars.length, candles: bars,
-        meta: seriesMeta(bars, { tf, clean, isBist: asset.market === 'BIST', seriesLimit: null, cleanTailAppliedOverride: false, extra: { barsAvailable: bars.length, cleanTailApplied: Boolean(clean.cleanTailApplied) } }),
+        symbol: asset.id, timeframe: tf, timeframeRequested: tfRequested,
+        count: bars.length,
+        // BOR-13: barsAvailable üç anlama geliyordu; her anlam ayrı alanda.
+        barsAvailable: bars.length,
+        barsAvailableMeaning: 'seriesLength',
+        returned: bars.length,
+        seriesLength: bars.length,
+        loadedBars: null,
+        candles: bars,
+        // BOR-24: bulut serisinin sınırları (telefon bar indeksiyle karıştırılmasın).
+        series: {
+          source: 'cloud', barIndexBase: 'cloud', timeframe: tf,
+          barsAvailable: bars.length, returned: bars.length,
+          firstBarTime: bars.length ? new Date(bars[0].time).toISOString() : null,
+          lastBarTime: bars.length ? new Date(bars.at(-1).time).toISOString() : null,
+        },
+        meta: seriesMeta(bars, { tf, clean, returnedBars: bars.length, isBist: asset.market === 'BIST', seriesLimit: null, cleanTailAppliedOverride: false, extra: { barsAvailable: bars.length, cleanTailApplied: Boolean(clean.cleanTailApplied) } }),
       }, {}, clean.syntheticBarsExcluded ? [`${clean.syntheticBarsExcluded} adet sıfır hacimli yer tutucu bar tespit edildi; göstergeler bunları kullanmaz.`] : []);
     }
     // Tüm teknik analiz araçları aynı kapanmış, yer tutuculardan arındırılmış 220 mumluk seriyi kullanır.
@@ -710,15 +770,15 @@ export async function runTool(name, args = {}, ctx = {}) {
       const { asset, tf, bars, clean, rawBars } = await analyze();
       const sc = scorecard(bars);
       return okData(
-        { symbol: asset.id, timeframe: tf, barsAvailable: bars.length, scorecard: sc, meta: analysisMeta(clean.bars, { tf, clean, rawBars, scorecard: sc, isBist: asset.market === 'BIST' }) },
+        { symbol: asset.id, timeframe: tf, timeframeRequested: tfRequested, barsAvailable: bars.length, scorecard: sc, meta: analysisMeta(clean.bars, { tf, clean, rawBars, scorecard: sc, isBist: asset.market === 'BIST' }) },
         {}, warnSynthetic(clean),
       );
     }
     if (name === 'get_support_resistance') {
       const { asset, tf, bars, clean, rawBars } = await analyze();
-      const z = zoneSet(bars);
+      const z = zoneSet(bars, { tf });
       return okData({
-        symbol: asset.id, timeframe: tf, barsAvailable: bars.length,
+        symbol: asset.id, timeframe: tf, timeframeRequested: tfRequested, barsAvailable: bars.length,
         zones: z.zones.map((x) => ({ side: x.side, low: x.low, high: x.high, touches: x.touches, zoneId: x.zoneId })),
         zonesFrom: z.zonesFrom, barsUsed: z.barsUsed, asOf: z.asOf,
         meta: analysisMeta(bars, { tf, clean, rawBars, isBist: asset.market === 'BIST' }),
@@ -726,37 +786,37 @@ export async function runTool(name, args = {}, ctx = {}) {
     }
     if (name === 'get_structure') {
       const { asset, tf, bars, clean, rawBars } = await analyze();
-      return okData({ symbol: asset.id, timeframe: tf, barsAvailable: bars.length, structure: structure(bars), meta: analysisMeta(bars, { tf, clean, rawBars, isBist: asset.market === 'BIST' }) }, {}, warnSynthetic(clean));
+      return okData({ symbol: asset.id, timeframe: tf, timeframeRequested: tfRequested, barsAvailable: bars.length, structure: structure(bars), meta: analysisMeta(bars, { tf, clean, rawBars, isBist: asset.market === 'BIST' }) }, {}, warnSynthetic(clean));
     }
     if (name === 'get_fvg') {
       const { asset, tf, bars, clean, rawBars } = await analyze();
       const g = fairValueGaps(bars, { max: 4 });
-      return okData({ symbol: asset.id, timeframe: tf, barsAvailable: bars.length, fvg: g.map((z) => ({ up: z.up, low: round(z.low), high: round(z.high), time: z.time })), fvgMeta: { limit: 4, returned: g.length }, meta: analysisMeta(bars, { tf, clean, rawBars, isBist: asset.market === 'BIST' }) }, {}, warnSynthetic(clean));
+      return okData({ symbol: asset.id, timeframe: tf, timeframeRequested: tfRequested, barsAvailable: bars.length, fvg: g.map((z) => ({ up: z.up, low: round(z.low), high: round(z.high), time: z.time })), fvgMeta: { limit: 4, returned: g.length }, meta: analysisMeta(bars, { tf, clean, rawBars, isBist: asset.market === 'BIST' }) }, {}, warnSynthetic(clean));
     }
     if (name === 'get_order_blocks') {
       const { asset, tf, bars, clean, rawBars } = await analyze();
-      return okData({ symbol: asset.id, timeframe: tf, barsAvailable: bars.length, orderBlocks: orderBlocks(bars, { perSide: 2 }).map((z) => ({ up: z.up, low: round(z.low), high: round(z.high), time: z.time })), meta: analysisMeta(bars, { tf, clean, rawBars, isBist: asset.market === 'BIST' }) }, {}, warnSynthetic(clean));
+      return okData({ symbol: asset.id, timeframe: tf, timeframeRequested: tfRequested, barsAvailable: bars.length, orderBlocks: orderBlocks(bars, { perSide: 2 }).map((z) => ({ up: z.up, low: round(z.low), high: round(z.high), time: z.time })), meta: analysisMeta(bars, { tf, clean, rawBars, isBist: asset.market === 'BIST' }) }, {}, warnSynthetic(clean));
     }
     if (name === 'get_patterns') {
       const { asset, tf, bars, clean, rawBars } = await analyze();
-      return okData({ symbol: asset.id, timeframe: tf, barsAvailable: bars.length, patterns: patterns(bars), meta: analysisMeta(bars, { tf, clean, rawBars, isBist: asset.market === 'BIST' }) }, {}, warnSynthetic(clean));
+      return okData({ symbol: asset.id, timeframe: tf, timeframeRequested: tfRequested, barsAvailable: bars.length, patterns: patterns(bars), meta: analysisMeta(bars, { tf, clean, rawBars, isBist: asset.market === 'BIST' }) }, {}, warnSynthetic(clean));
     }
     if (name === 'get_fibonacci') {
       const { asset, tf, bars, clean, rawBars } = await analyze();
-      return okData({ symbol: asset.id, timeframe: tf, barsAvailable: bars.length, fibonacci: fibonacci(bars), meta: analysisMeta(bars, { tf, clean, rawBars, isBist: asset.market === 'BIST' }) }, {}, warnSynthetic(clean));
+      return okData({ symbol: asset.id, timeframe: tf, timeframeRequested: tfRequested, barsAvailable: bars.length, fibonacci: fibonacci(bars), meta: analysisMeta(bars, { tf, clean, rawBars, isBist: asset.market === 'BIST' }) }, {}, warnSynthetic(clean));
     }
     if (name === 'get_trendlines') {
       const { asset, tf, bars, clean, rawBars } = await analyze();
-      return okData({ symbol: asset.id, timeframe: tf, barsAvailable: bars.length, trendLines: trendLines(bars), channel: channel(bars), meta: analysisMeta(bars, { tf, clean, rawBars, isBist: asset.market === 'BIST' }) }, {}, warnSynthetic(clean));
+      return okData({ symbol: asset.id, timeframe: tf, timeframeRequested: tfRequested, barsAvailable: bars.length, trendLines: trendLines(bars), channel: channel(bars), meta: analysisMeta(bars, { tf, clean, rawBars, isBist: asset.market === 'BIST' }) }, {}, warnSynthetic(clean));
     }
     if (name === 'get_full_analysis') {
       const { asset, tf, bars, clean, rawBars } = await analyze();
       const fvg = fairValueGaps(bars, { max: 4 });
       const sc = scorecard(bars);
-      const z = zoneSet(bars);
+      const z = zoneSet(bars, { tf });
       return okData({
-        symbol: asset.id, name: asset.name, timeframe: tf, barsAvailable: bars.length, bist: bistStatus(),
-        facts: facts(bars), scorecard: sc,
+        symbol: asset.id, name: asset.name, timeframe: tf, timeframeRequested: tfRequested, barsAvailable: bars.length, bist: bistStatus(),
+        facts: facts(bars, { asOfMs: bars.length ? barCloseEstimate(bars.at(-1).time, tf, asset.market === 'BIST') : undefined }), scorecard: sc,
         zones: z.zones.map((x) => ({ side: x.side, low: x.low, high: x.high, touches: x.touches, zoneId: x.zoneId })),
         supportResistance: z.zones.map((x) => ({ side: x.side, low: x.low, high: x.high, touches: x.touches, zoneId: x.zoneId })),
         zonesFrom: z.zonesFrom, barsUsed: z.barsUsed,
@@ -770,8 +830,13 @@ export async function runTool(name, args = {}, ctx = {}) {
       }, {}, warnSynthetic(clean));
     }
     if (name === 'scan_bist') {
-      const scan = await scanBist(args.universe ?? 'bist30', args, mOpts);
-      return okData(scan, scan.meta ?? {});
+      // BOR-02/BOR-03/BOR-31: universe + preset + filtreler sıkı doğrulanır (sessiz varsayılan yok).
+      const req = validateScanRequest({ universe: args.universe, preset: args.preset, filters: args });
+      if (!req.ok) return failData('Tarama parametreleri geçersiz.', { ...req.error, tool: 'scan_bist' });
+      const scan = await scanBist(req.universe.id, { ...args, preset: req.preset }, { ...mOpts, timeframe: args.timeframe });
+      if (scan?.ok === false) return failData('Tarama çalıştırılamadı.', { ...scan, tool: 'scan_bist' });
+      const scanWarnings = [...(scan.warnings ?? [])];
+      return okData({ ...scan, timeframeRequested: tfRequested }, scan.meta ?? {}, scanWarnings);
     }
     if (name === 'get_phone_status') {
       const relaySt = await phoneStatus();
@@ -806,9 +871,10 @@ export async function runTool(name, args = {}, ctx = {}) {
         const now = Date.now();
         const deviceMs = res.deviceClock && Number.isFinite(Date.parse(res.deviceClock)) ? Date.parse(res.deviceClock) : null;
         const chartMs = res.chartClock && Number.isFinite(Date.parse(res.chartClock)) ? Date.parse(res.chartClock) : null;
-        const spanMs = Number.isFinite(Number(res.barSpanMs)) && Number(res.barSpanMs) > 0 ? Number(res.barSpanMs) : 900_000;
         const sym = res.symbol ?? null;
         const tf = normTf(res.timeframe ?? 'D');
+        // BOR-22: barSpanMs eksikse zaman diliminden türet (eski sabit 15 dk varsayılanı çok gevşekti).
+        const spanMs = Number.isFinite(Number(res.barSpanMs)) && Number(res.barSpanMs) > 0 ? Number(res.barSpanMs) : spanFromTf(tf);
         const mkt = res.marketStatus ?? bistStatus(new Date(now));
         const isBist = typeof sym === 'string' ? sym.startsWith('BIST:') : true;
         const fresh = computeFreshness({
@@ -820,12 +886,24 @@ export async function runTool(name, args = {}, ctx = {}) {
           isBist,
           marketStatus: mkt,
         });
-        const stale = typeof res.stale === 'boolean' ? (res.stale && fresh.stale) : fresh.stale;
         const ageMs = res.ageMs != null && Number.isFinite(Number(res.ageMs)) ? Number(res.ageMs) : fresh.ageMs;
+        // BOR-22: yaş eşiği seans durumuna göre belirlenir; delayed:true + büyük ageMs artık "stale:false" demez.
+        // Günlük/haftalık barlarda bayatlık computeFreshness'a bırakılır (kapalı seans + günlük bar bayat değildir).
+        const isDailyTf = ['D', 'W', 'M'].includes(tf);
+        const ageThresholdMs = Math.max(2 * spanMs, 60_000);
+        const delayed = Boolean(res.delayed) || Boolean(mkt && mkt.open === false);
+        const marketOpenNow = mkt ? mkt.open !== false : false;
+        const ageStale = !isDailyTf && marketOpenNow && Number.isFinite(ageMs) && ageMs > ageThresholdMs;
+        const stale = typeof res.stale === 'boolean' ? (res.stale || ageStale || fresh.stale) : (fresh.stale || ageStale);
+        const staleReasons = [];
+        if (fresh.staleReason === 'device_clock_skew') staleReasons.push('device_clock_skew');
+        if (fresh.stale) staleReasons.push(fresh.staleReason || 'bar_age_exceeded');
+        if (ageStale) staleReasons.push('age_exceeded');
+        const staleReason = stale ? (res.staleReason ?? staleReasons[0] ?? 'age_exceeded') : null;
         const warnings = stale
-          ? [fresh.staleReason === 'device_clock_skew'
+          ? [staleReason === 'device_clock_skew'
             ? 'Cihaz saati sunucu saatiyle 5 sn’den fazla sapıyor; capture_chart_image yeniden çağrılmalı.'
-            : 'Grafik bar yaşı seans sınırını aşıyor; capture_chart_image yeniden çağrılmalı.']
+            : `Grafik karesi bayat (ageMs ${Math.round(ageMs ?? 0)} > eşik ${Math.round(ageThresholdMs)}); capture_chart_image yeniden çağrılmalı.`]
           : [];
         const barsAvailable = Number.isFinite(Number(res.barsAvailable)) ? Number(res.barsAvailable) : null;
         const meta = {
@@ -848,7 +926,11 @@ export async function runTool(name, args = {}, ctx = {}) {
           bistOpen: fresh.bistOpen,
           marketStatus: mkt,
           stale,
-          staleReason: stale ? (res.staleReason ?? fresh.staleReason) : null,
+          staleReason,
+          ageThresholdMs: Math.round(ageThresholdMs),
+          delayed,
+          // BOR-26: kare metasına görünür aralık — çizim/temizleme sonrası pan-zoom kayması ölçülebilir.
+          viewport: res.viewport ?? null,
         };
         const envelopeText = JSON.stringify({ ok: true, ...meta, data: meta, meta, _meta: meta, warnings, error: null });
         return {
@@ -912,7 +994,7 @@ export async function runTool(name, args = {}, ctx = {}) {
 
           if (layerKey === 'destek' || (layerKey === 'clean' && !(Array.isArray(args.exclude) && args.exclude.includes('destek')))) {
             // P1 (B1): get_full_analysis ile birebir aynı analyze() + zoneSet() bölgelerini hesapla!
-            const z = zoneSet(bars, drawOpts);
+            const z = zoneSet(bars, { ...drawOpts, tf: resolvedTf ?? tfArg });
             sharedZones = z.zones.map((x) => ({
               side: x.side, low: x.low, high: x.high, touches: x.touches, zoneId: x.zoneId,
             }));
