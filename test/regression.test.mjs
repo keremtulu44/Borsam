@@ -132,7 +132,10 @@ test('F2: /health configured:true + doğru kod; configured:false ise 503', async
   const d = await ok.json();
   assert.equal(d.ok, true);
   assert.equal(d.configured, true);
-  assert.equal(d.version, '7.1.0');
+  assert.equal(d.version, '7.2.0');
+  assert.equal(d.appVersion, '7.2.0');
+  assert.equal(d.build, 10);
+  assert.ok(d.schemaVersion && d.changelog);
 
   const noCfg = makeEnv({ configured: false });
   const bad = await worker.fetch(new Request(`${BASE}/health`), noCfg.env);

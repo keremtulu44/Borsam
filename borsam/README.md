@@ -1,10 +1,13 @@
-# Borsam v3
+# Borsam v7.2.0 (APK 10.0 / Build 10)
 
-BIST hisseleri, altın/gümüş ve döviz için grafik + çizim + yapay zekâ asistanı.
-Kişisel kullanım için Android uygulaması (Capacitor). v2'den farkı: **Çok varlıklı piyasa
-istasyonu** — BIST 100 ve hisselerle birlikte Gram Altın, Ons Altın, Ons Gümüş, Dolar/TL ve
-Euro/TL aynı grafik ekranında; üstte canlı piyasa şeridi, ana menüde takip listesi, kartlar,
-tarama tablosu, fiyat alarmları ve kategorili indikatör paneli.
+BIST hisseleri, altın/gümüş ve döviz için grafik + çizim + yapay zekâ + hibrit MCP köprüsü asistanı.
+Kişisel kullanım için Android uygulaması (Capacitor).
+
+## v7.2.0 (APK 10.0 / versionCode 10)
+- **P0:** `pointToScreen` (`bar→x`, `price→y`) + `computeScreenGeometry` ekran koordinatlı vektörel çizim katmanı (`arrow`, `line`, `channel`, `fib`, `scenario`, `path`, `note`, `zIndex: 10000`) + aynı karede piksel/nesne doğrulaması (`verified: true|false`).
+- **P1:** `tradePlan` (uzun/kısa örnek plan + `noPattern: true`), `zoneSet` deterministik `zoneId`, kapalı BIST seansında doğru `stale: false` + `ageMs`.
+- **P2–P3:** Aktif timeframe `barsAvailable`, eksik kanal `needs_from_to_through`, `version` / `appVersion` / `build` / `schemaVersion` metadata.
+- **Denetim:** `gradle.properties` ve `gradle-wrapper.properties` geri yüklendi, `open_asset` TF bar bekleme, `DrawCursor.clear()` animasyon iptali, hafta sonu `barSpanMs` düzeltmesi, `e.message` hata koruması.
 
 ## v3'te neler var
 - **Piyasa şeridi:** BIST 100 · Dolar/TL · Gram Altın · Ons Altın · Ons Gümüş · Euro/TL canlı kartları (dokununca grafiği açar).

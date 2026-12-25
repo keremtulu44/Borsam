@@ -1,6 +1,13 @@
-# Borsam v7.1 / APK 8.0 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
+# Borsam v7.2.0 / APK 10.0 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
 
-Bu klasör, **Borsam v7** için **7/24 çalışan ücretsiz bulut MCP sunucusu + telefon WebSocket köprüsüdür**.
+Bu klasör, **Borsam v7.2.0** için **7/24 çalışan ücretsiz bulut MCP sunucusu + telefon WebSocket köprüsüdür**.
+
+## 25.12.2026 v7.2.0 Sürümü (2. Tur Dış AI Doğrulama P0–P3 + Tam Kod Denetimi)
+- **P0 (Ekran Projeksiyonlu Vektörel Çizim + Aynı Kare Doğrulama):** Telefonda `AutoDraw.sketch` / `AutoDraw.run` her noktayı `pointToScreen` (`bar→x`, `price→y`) ve `computeScreenGeometry` ile gerçek ekran piksellerine çevirir; `arrow` (`zIndex: 10000`, `arrowRight: true`), `line`, `channel`, `fib`, `scenario` (`SON`), `path` (2 nokta), `note` görünür tuvale çizilir ve aynı karede piksel/nesne doğrulamasıyla `verified: true|false` döner. `phoneRenderConfirmed` YALNIZCA `verified: true` iken `true` olur.
+- **P1 (Plan + B1 Bölge Tutarlılığı + Kapalı Seans):** `draw_layer("plan")` yönlü uzun/kısa örnek plan çizer, görünür alan kırpması ve `<60` mumda temiz `no_pattern` döner. Bulut ve telefon `zoneId` ile birebir aynı `zoneSet` kullanır. Kapalı BIST seansında sahte `stale: false` + `ageMs` alanı.
+- **P2 (Aktif TF Bar Doğrulama + Kanal İpucu):** `barsAvailable` aktif timeframe'e göre doğrulanır; eksik `channel` için `needs_from_to_through` + `hint` + örnek payload.
+- **P3 (Sürüm & Gözlemlenebilirlik):** `/health`, `initialize`, `get_market_status`, `get_phone_status`, `/openapi.json` uçlarında ayrı `version`, `workerVersion`, `appVersion`, `build`, `schemaVersion`, `changelog`, `releaseNotes`.
+- **Tam Denetim:** Android `gradle.properties` + wrapper geri yüklendi, `open_asset` TF bar bekleme, MCP imleç animasyon iptali, `barSpanMs` hafta sonu düzeltmesi, `e.message` koruması, `PhoneRelay` `ping→pong` RTT/saat sapması takibi.
 
 ## 24.12.2026 Tespit Listesi (A1–E4) — Tamamlandı
 - **A1–A3 Çizim:** `line`/`level` artık `points[]` ile sessizce atlanmıyor; yeni `arrow` türü (`points`, `color`/`semantic`, `dashed`, `labelPosition`, `probability:0.25` → `"%25"`) eklendi. `render_failed` yanıtı `failedIndex`, `reason` (`unsupported_kind|bad_bar|out_of_range`), `field`, `processed`, `skipped` içerir. `open_asset` zaman dilimi uygulanamadığında `ok:true`, `timeframeApplied:false`, `warnings` döner.

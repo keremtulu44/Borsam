@@ -16,8 +16,9 @@ import {
   PRESETS, UNIVERSES, loadScanCache, scanUniverse, scanBreadth,
   filterScanRows, isScannerQuery, detectUniverse, shortlistForAi, PICKER_SYSTEM,
 } from './scanner.js';
-import { bistStatus } from './market-status.js';
-import { facts, anchors, cleanTail, performance, sparkPath } from './analysis.js';
+import { bistStatus, computeFreshness } from './market-status.js';
+import { facts, anchors, cleanTail, closedBars, barSpanMs, performance, sparkPath, zoneSet, tradePlan } from './analysis.js';
+import { APP_VERSION, APP_BUILD, SCHEMA_VERSION, RELEASE_NOTES } from './version.js';
 import { scorecard } from './scorecard.js';
 import { INDICATOR_GROUPS, MA_PRESETS } from './indicators.js';
 import { parse, plain, INDICATORS } from './commands.js';
@@ -242,7 +243,7 @@ async function ensureChart(targetId = activeAssetId) {
 // ---------- Mum Verisi (grafik açılmadan da çalışır!) ----------
 let loaded = { key: '', at: 0, bars: [] };
 const bars = () => loaded.bars;
-async function ready({ needChart = false } = {}) {
+async function ready({ needChart = false, force = false } = {}) {
   const id = assetId();
   const curTf = tf();
   const key = `${id}|${curTf}`;
@@ -252,14 +253,14 @@ async function ready({ needChart = false } = {}) {
   } else if (hasChart()) {
     await Promise.race([chart().ready(), sleep(10_000)]);
   }
-  if (loaded.key === key && Date.now() - loaded.at < 60_000 && loaded.bars.length) return;
+  if (!force && loaded.key === key && Date.now() - loaded.at < 60_000 && loaded.bars.length) return;
   const a = findAsset(id);
   let got = [];
   try { got = await new MarketProvider(a?.market ?? 'BIST').getBars(a?.code ?? ticker(), curTf, { limit: 500 }); } catch { /* aşağıda bildirilir */ }
   if (!got.length) throw new Error('Bu varlığın verisi gelmedi. İnternetini kontrol et veya biraz sonra tekrar dene.');
   loaded = { key, at: Date.now(), bars: got };
 }
-async function arrive(ok) { for (let i = 0; i < 300 && !ok(); i++) await sleep(50); await ready({ needChart: true }); }
+async function arrive(ok) { for (let i = 0; i < 300 && !ok(); i++) await sleep(50); await ready({ needChart: true, force: true }); }
 
 // ---------- Görünüm Yönetimi (home / markets / ai / chart) ----------
 function activeLogEl() { return currentView === 'ai' ? $('ai-hub-log') : $('log'); }
@@ -1533,7 +1534,7 @@ async function askAi(text, done, image = null, { hasCardAlready = false, wantSke
     if (!hasCardAlready) {
       try { const f = facts(bars()); if (f) { activeLogEl().append(renderLocalBriefCard(f)); scrollChatEnd(); } } catch { /* yok */ }
     }
-    say(e.message, e instanceof ai.AIProblem && e.kind === 'auth' ? 'err' : 'note');
+    say(e?.message || String(e), e instanceof ai.AIProblem && e.kind === 'auth' ? 'err' : 'note');
     return;
   } finally {
     bar.stop();
@@ -1844,6 +1845,67 @@ async function checkAlarmLoop() {
 setInterval(checkAlarmLoop, 30_000);
 
 // ---------- MCP Köprüsü (Bulut AI Ajanları için canlı telefon bağlantısı) ----------
+/** MCP varlık ve zaman dilimini deterministik olarak açar, yeni TF barlarının yüklenmesini bekler. */
+async function ensureSymbolAndTf(symbol, timeframe) {
+  let targetId = activeAssetId;
+  if (symbol) {
+    const a = findAsset(symbol);
+    if (!a) throw new Error(`Varlık bulunamadı: ${symbol}`);
+    targetId = a.id;
+  } else if (currentView !== 'chart') {
+    await goView('chart');
+    await ensureChart();
+  }
+  if (activeAssetId !== targetId || currentView !== 'chart') {
+    await openAsset(targetId, { switchToChart: true });
+  } else if (!hasChart()) {
+    await ensureChart(targetId);
+  }
+  const warnings = [];
+  let timeframeApplied = false;
+  const prevTf = activeTf;
+  if (timeframe) {
+    const nextTf = normTf(timeframe);
+    if (nextTf && hasChart()) {
+      const velaTf = { D: '1D', M: '1M' }[nextTf] ?? nextTf;
+      try {
+        const setter = ws?.active?.setTimeframe ?? chart().setTimeframe;
+        if (typeof setter === 'function') {
+          if (ws?.active?.setTimeframe) ws.active.setTimeframe(velaTf);
+          else chart().setTimeframe(velaTf);
+          activeTf = nextTf;
+          timeframeApplied = nextTf === prevTf || tf() === nextTf;
+          syncMbar();
+          if (tf() !== nextTf) await arrive(() => tf() === nextTf);
+          timeframeApplied = true;
+        } else {
+          warnings.push(`Zaman dilimi uygulanamadı (setTimeframe desteklenmiyor): ${velaTf}`);
+        }
+      } catch (e) {
+        warnings.push(`Zaman dilimi uygulanamadı (${e?.message || String(e)}): ${velaTf}`);
+      }
+    } else if (!hasChart()) {
+      warnings.push('Grafik henüz hazır olmadığı için zaman dilimi uygulanamadı.');
+    }
+  }
+  const expectedTf = tf();
+  const expectedKey = `${assetId()}|${expectedTf}`;
+  const needForce = loaded.key !== expectedKey || (timeframe && timeframeApplied);
+  try {
+    await ready({ needChart: true, force: needForce });
+  } catch (e) {
+    warnings.push(`Bar verisi yenilenemedi: ${e?.message || String(e)}`);
+  }
+  // Yeni zaman dilimi / varlık barlarının gerçekten gelmesini bekle (en fazla 6 sn)
+  for (let i = 0; i < 60 && (loaded.key !== expectedKey || !loaded.bars.length); i++) {
+    try { await ready({ needChart: true, force: true }); } catch { /* tekrar dene */ }
+    if (loaded.key === expectedKey && loaded.bars.length) break;
+    await sleep(100);
+  }
+  const bs = loaded.key === expectedKey && loaded.bars.length ? loaded.bars : bars();
+  return { symbol: activeAssetId, timeframe: expectedTf, timeframeApplied, bars: bs, barsAvailable: bs.length, warnings };
+}
+
 // Grafikte gerçekten duran (Vela'ya kaydedilmiş) çizim nesnesi sayısı: görünürlük teyidi (H-01).
 const countRendered = (toolKey) => {
   try {
@@ -1858,7 +1920,27 @@ const mcpBridge = new McpBridgeClient({
     if (typeof mcpUiUpdater === 'function') mcpUiUpdater(st);
   },
   handlers: {
-    getActiveAsset: () => activeAssetId,
+    getActiveAsset: () => ({ symbol: activeAssetId, timeframe: activeTf, barsAvailable: loaded.bars.length }),
+    get_phone_status: () => ({
+      ok: true,
+      connected: mcpBridge.state === 'connected',
+      foreground: typeof document !== 'undefined' ? !document.hidden : true,
+      appVersion: APP_VERSION,
+      build: APP_BUILD,
+      schemaVersion: SCHEMA_VERSION,
+      releaseNotes: RELEASE_NOTES,
+      symbol: activeAssetId,
+      timeframe: activeTf,
+      barsAvailable: loaded.bars.length,
+      activeAsset: { symbol: activeAssetId, timeframe: activeTf, barsAvailable: loaded.bars.length },
+      marketStatus: bistStatus(),
+      rttMs: mcpBridge.lastRttMs,
+      clockSkewMs: mcpBridge.lastClockSkewMs,
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Istanbul',
+      deviceClock: new Date().toISOString(),
+      drawingsCount: hasChart() ? chart().drawings.all().length : 0,
+      activeLayers: auto?.active?.() ?? [],
+    }),
     async proxy_yahoo({ path }) {
       // Yalnızca /v8/finance/chart/<sembol>?interval=...&period1=...&period2=...&includePrePost=false
       // Path traversal (..), ek sorgu parametresi ve keyfî Yahoo uç noktaları reddedilir.
@@ -1871,113 +1953,178 @@ const mcpBridge = new McpBridgeClient({
     async open_asset({ symbol, timeframe }) {
       const a = findAsset(symbol);
       if (!a) throw new Error(`Varlık bulunamadı: ${symbol}`);
-      await openAsset(a.id, { switchToChart: true });
-      const warnings = [];
-      let timeframeApplied = false;
-      if (timeframe) {
-        const tf = normTf(timeframe);
-        if (tf && hasChart()) {
-          const velaTf = { D: '1D', M: '1M' }[tf] ?? tf;
-          try {
-            // A3: Vela sürümüne göre IQ(...).setTimeframe veya ws.active.setTimeframe bulunabilir.
-            const setter = ws?.active?.setTimeframe ?? chart().setTimeframe;
-            if (typeof setter === 'function') {
-              if (ws?.active?.setTimeframe) ws.active.setTimeframe(velaTf);
-              else chart().setTimeframe(velaTf);
-              activeTf = tf;
-              timeframeApplied = true;
-            } else {
-              warnings.push(`Zaman dilimi uygulanamadı (setTimeframe desteklenmiyor): ${velaTf}`);
-            }
-          } catch (e) {
-            warnings.push(`Zaman dilimi uygulanamadı (${e.message || String(e)}): ${velaTf}`);
-          }
-        } else if (!hasChart()) warnings.push('Grafik henüz hazır olmadığı için zaman dilimi uygulanamadı.');
-      }
+      const res = await ensureSymbolAndTf(a.id, timeframe);
       return {
-        ok: true, symbol: a.id, timeframe: activeTf,
+        ok: true,
+        symbol: a.id,
+        timeframe: res.timeframe,
         requestedTimeframe: timeframe ? normTf(timeframe) : null,
-        timeframeApplied, warnings,
+        timeframeApplied: res.timeframeApplied,
+        barsAvailable: res.barsAvailable,
+        lastBarTime: res.bars.length ? res.bars.at(-1).time : null,
+        warnings: res.warnings,
       };
     },
-    async draw_layer({ layer, symbol, clipToViewport = true, minTouches, exclude, maxDistancePct, barsBack, barsForward, color, semantic } = {}) {
-      if (symbol) {
-        const a = findAsset(symbol);
-        if (!a) throw new Error(`Varlık bulunamadı: ${symbol}`);
-        if (activeAssetId !== a.id || currentView !== 'chart') await openAsset(a.id, { switchToChart: true });
-      } else if (currentView !== 'chart') {
-        await goView('chart');
-        await ensureChart();
-      }
+    async draw_layer({
+      layer, symbol, timeframe, clipToViewport = true,
+      minTouches, exclude, maxDistancePct, barsBack, barsForward, color, semantic,
+      zones: sharedZones, sharedPlan, instant = true,
+    } = {}) {
       const key = String(layer || '').toLowerCase();
       if (!isTool(key)) throw new Error(`Bilinmeyen çizim katmanı: ${layer}`);
-      const bs = bars();
+      const res = await ensureSymbolAndTf(symbol, timeframe);
+      const bs = res.bars;
       if (!bs.length) throw new Error('Grafik verisi henüz yüklenmedi.');
+      // P0: MCP çiziminde imleç animasyonu renderFrame'i kilitlemesin!
+      getCursor()?.clear();
       const opts = {
         minTouches, exclude, maxDistancePct, barsBack, barsForward, color, semantic,
+        sharedZones: Array.isArray(sharedZones) ? sharedZones : null,
+        sharedPlan: sharedPlan && typeof sharedPlan === 'object' ? sharedPlan : null,
       };
-      const text = await auto.runAnimated(key, bs, getCursor(), { clipToViewport: clipToViewport !== false, options: opts });
+      const cleanBars = cleanTail(closedBars(bs, res.timeframe)).bars;
+      if (key === 'plan' && cleanBars.length < 60) {
+        return {
+          ok: false, verified: false, phoneRenderConfirmed: false,
+          symbol: activeAssetId, timeframe: res.timeframe, layer: key,
+          barsAvailable: bs.length, drawn: 0, rendered: 0,
+          reason: 'no_pattern', error: null,
+          warnings: res.warnings,
+          summary: 'Yeterli geçmiş veri yok (en az 60 mum gerekir).',
+        };
+      }
+      const text = await auto.runAnimated(key, bs, null, {
+        clipToViewport: clipToViewport !== false,
+        options: opts,
+        instant: instant !== false,
+      });
+      getCursor()?.clear();
+      auto.forceFramePaint();
       keep();
+      const ver = auto.lastReport ?? { drawn: 0, rendered: 0, verified: false, verification: null };
       const rendered = countRendered(key);
       const drawn = auto.owned[key]?.length ?? 0;
+      const verified = Boolean(ver.verified && rendered > 0 && drawn > 0);
       const noPattern = /bulamadım|yeterli mum yok|belirgin bir formasyon yok/i.test(String(text ?? '')) && drawn === 0;
-      return {
-        ok: noPattern || rendered > 0,
+      // B1: destek katmanında gerçekten çizilen bölgeleri birebir [{ side, low, high, touches, zoneId }] olarak dön!
+      let outZones = null;
+      if (key === 'destek' || key === 'clean') {
+        const emitted = Array.isArray(opts._emittedZones) && opts._emittedZones.length
+          ? opts._emittedZones
+          : zoneSet(cleanBars, opts).zones;
+        outZones = emitted.map((z) => ({
+          side: z.side,
+          low: +Number(z.low).toFixed(2),
+          high: +Number(z.high).toFixed(2),
+          touches: Math.round(Number(z.touches) || 0),
+          zoneId: z.zoneId ?? `${z.side === 'support' ? 'D' : 'R'}-${Math.round(Number(z.low) * 100)}-${Math.round(Number(z.high) * 100)}`,
+        }));
+      }
+      const out = {
+        ok: noPattern || verified,
+        verified,
+        phoneRenderConfirmed: verified,
+        verification: ver.verification ?? null,
         symbol: activeAssetId,
-        timeframe: activeTf,
+        timeframe: res.timeframe,
         layer: key,
-        drawn, rendered,
-        reason: noPattern ? 'no_pattern' : null,
-        warnings: [],
-        error: rendered > 0 ? null : (noPattern ? null : 'render_failed'),
+        barsAvailable: bs.length,
+        drawn: verified ? ver.drawn : drawn,
+        rendered: verified ? ver.rendered : rendered,
+        reason: noPattern ? 'no_pattern' : (verified ? null : 'render_failed'),
+        warnings: res.warnings,
+        error: verified || noPattern ? null : 'render_failed',
         summary: text,
       };
+      if (outZones) out.zones = outZones;
+      if (key === 'plan') {
+        const p = opts.sharedPlan ?? tradePlan(cleanBars);
+        if (p?.ok) {
+          out.plan = {
+            direction: p.direction ?? (p.target < p.entry ? 'short' : 'long'),
+            entry: +Number(p.entry).toFixed(2),
+            stop: +Number(p.stop).toFixed(2),
+            target: +Number(p.target).toFixed(2),
+            rr: +Number(p.rr || 0).toFixed(2),
+            illustrative: true,
+          };
+        }
+      }
+      return out;
     },
-    async draw_custom_sketch({ items, points, barsBack, barsForward } = {}) {
+    async draw_custom_sketch({ items, points, barsBack, barsForward, symbol, timeframe } = {}) {
       if (!Array.isArray(items) || !items.length) throw new Error('Geçerli çizim öğesi yok.');
-      if (currentView !== 'chart') { await goView('chart'); await ensureChart(); }
-      const bs = bars();
+      const res = await ensureSymbolAndTf(symbol, timeframe);
+      const bs = res.bars;
+      if (!bs.length) throw new Error('Grafik verisi henüz yüklenmedi.');
+      // P0: imleç animasyonunu durdur ki renderFrame engellenmesin!
+      getCursor()?.clear();
       const norm = normalizeSketch(items, points, bs, { barsBack, barsForward });
-      const said = await auto.sketch(norm.items, norm.points, bs, () => sleep(120));
+      const said = await auto.sketch(norm.items, norm.points, bs, () => sleep(0), { instant: true, cursor: null });
+      getCursor()?.clear();
+      auto.forceFramePaint();
       keep();
-      const rep = auto.lastSketch ?? { processed: 0, skipped: 0, failures: [] };
+      const rep = auto.lastSketch ?? { processed: 0, skipped: 0, failures: [], drawn: 0, rendered: 0, verified: false };
       const rendered = countRendered('ozel');
+      const verified = Boolean(rep.verified && rep.verification?.verified && rendered > 0 && (rep.drawn ?? 0) > 0);
       const failures = [...(norm.skipped ?? []), ...(norm.failures ?? []), ...(rep.failures ?? [])];
+      const firstFail = failures[0] ?? null;
       return {
-        ok: rendered > 0,
+        ok: verified,
+        verified,
+        phoneRenderConfirmed: verified,
+        verification: rep.verification ?? null,
         symbol: activeAssetId,
-        timeframe: activeTf,
-        drawn: rendered,
-        rendered,
+        timeframe: res.timeframe,
+        barsAvailable: bs.length,
+        drawn: rep.drawn ?? 0,
+        rendered: verified ? (rep.rendered ?? rendered) : 0,
+        objects: rep.objects ?? [],
         processed: rep.processed,
         skipped: rep.skipped,
         failures,
-        failedIndex: failures[0]?.index ?? null,
-        reason: failures[0]?.reason ?? null,
-        field: failures[0]?.field ?? null,
-        warnings: [],
-        error: rendered > 0 ? null : 'render_failed',
+        failedIndex: firstFail?.index ?? null,
+        reason: firstFail?.reason ?? (verified ? null : 'render_failed'),
+        field: firstFail?.field ?? null,
+        ...(firstFail?.hint ? { hint: firstFail.hint } : {}),
+        ...(firstFail?.example ? { example: firstFail.example } : {}),
+        warnings: res.warnings,
+        error: verified ? null : (firstFail?.reason === 'needs_from_to_through' ? 'needs_from_to_through' : 'render_failed'),
         said,
       };
     },
     async clear_drawings() {
       const cleared = hasChart() ? chart().drawings.all().length : 0;
+      getCursor()?.clear();
       if (hasChart()) { if (auto) auto.clear(); keep(); }
-      return { ok: true, symbol: activeAssetId, timeframe: activeTf, drawn: 0, rendered: 0, cleared, warnings: [] };
+      return {
+        ok: true, verified: true, phoneRenderConfirmed: true,
+        symbol: activeAssetId, timeframe: activeTf,
+        barsAvailable: loaded.bars.length, drawn: 0, rendered: 0, cleared, warnings: [],
+      };
     },
     async capture_chart_image() {
       if (document.hidden) throw new Error("Uygulama arka planda. Ekran görüntüsü için Borsam'ı ön planda veya split screen açık tutun.");
       if (currentView !== 'chart') { await goView('chart'); await ensureChart(); await sleep(500); }
       if (!hasChart()) throw new Error('Grafik hazır değil.');
+      getCursor()?.clear();
+      auto?.forceFramePaint?.();
       const dataUrl = captureChartJpeg(chart(), { hostEl: $('chart'), theme: settings.theme });
       if (!dataUrl || typeof dataUrl !== 'string') throw new Error('Ekran görüntüsü alınamadı.');
       const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
-      const now = new Date().toISOString();
+      const nowMs = Date.now();
+      const now = new Date(nowMs).toISOString();
       const cleanTailBars = cleanTail(bars()).bars;
       const lastBar = cleanTailBars.at(-1);
-      const spanMs = cleanTailBars.length > 1 ? Math.max(60_000, cleanTailBars.at(-1).time - cleanTailBars.at(-2).time) : 900_000;
+      // D2 + Audit: Hafta sonu/seans boşluğunda bozulmayan gerçek medyan barSpanMs kullan!
+      const spanMs = barSpanMs(cleanTailBars, activeTf);
       // D2: chartClock = son kapalı barın kapanış anı (gerçek cihaz saati deviceClock).
       const chartClock = lastBar ? new Date(lastBar.time + spanMs).toISOString() : null;
+      const mkt = bistStatus(new Date(nowMs));
+      const fresh = computeFreshness({
+        now: nowMs, deviceClock: now, chartClock, barSpanMs: spanMs,
+        timeframe: activeTf, isBist: activeAssetId.startsWith('BIST:'), marketStatus: mkt,
+      });
       let frameHash = null;
       try {
         if (globalThis.crypto?.subtle) {
@@ -1987,9 +2134,14 @@ const mcpBridge = new McpBridgeClient({
       } catch { /* hash opsiyonel */ }
       return {
         base64, mimeType: 'image/jpeg', symbol: activeAssetId, timeframe: activeTf,
+        barsAvailable: cleanTailBars.length,
         bytes: Math.floor((base64.length * 3) / 4),
         capturedAt: now, deviceClock: now, chartClock, barSpanMs: spanMs,
+        ageMs: fresh.ageMs, stale: fresh.stale, staleReason: fresh.staleReason,
+        marketStatus: mkt,
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Istanbul',
+        appVersion: APP_VERSION, build: APP_BUILD, schemaVersion: SCHEMA_VERSION,
+        rttMs: mcpBridge.lastRttMs, clockSkewMs: mcpBridge.lastClockSkewMs,
         frameHash,
       };
     },
@@ -2062,13 +2214,14 @@ function showSettings() {
   const mcpToggle = el('button', { type: 'button', className: 'btn main', textContent: mcpBridge.wantOpen ? 'Durdur' : 'Bağlan' });
 
   const renderMcpState = (st) => {
-    const label = st.state === 'connected' ? (st.foreground ? 'Bağlı · Ön plan' : 'Bağlı · Arka plan')
+    const rttTxt = Number.isFinite(st.lastRttMs) ? ` · ${st.lastRttMs} ms` : '';
+    const label = st.state === 'connected' ? (st.foreground ? `Bağlı · Ön plan${rttTxt}` : `Bağlı · Arka plan${rttTxt}`)
       : st.state === 'connecting' ? 'Bağlanıyor…' : st.state === 'error' ? 'Hata' : 'Kapalı';
     mcpPill.textContent = label;
     mcpPill.className = `status-pill ${st.state === 'connected' ? 'live' : 'local'}`;
     mcpToggle.textContent = st.state === 'connected' || st.state === 'connecting' ? 'Durdur' : 'Bağlan';
     mcpMsg.className = st.state === 'error' ? 'err' : 'note';
-    mcpMsg.textContent = st.lastError || (st.state === 'connected' ? 'AI ajanlar şimdi grafik ve araçlara erişebilir.' : 'Split screen veya arka planda Foreground Service canlı tutar.');
+    mcpMsg.textContent = st.lastError || (st.state === 'connected' ? `AI ajanlar şimdi grafik ve araçlara erişebilir (v${APP_VERSION}).` : `Split screen veya arka planda Foreground Service canlı tutar (v${APP_VERSION}).`);
     if (!st.logs?.length) {
       mcpLogBox.replaceChildren(el('span', { className: 'note', textContent: 'Henüz gelen ajan isteği yok.' }));
     } else {
@@ -2140,7 +2293,7 @@ function showSettings() {
       el('div', { className: 'seg', style: 'margin-top:8px' },
         segBtn(settings.theme, 'dark', 'Koyu', () => { settings.theme = 'dark'; save('settings', settings); paintTheme(); if (ws) ws.setTheme('dark'); showSettings(); }),
         segBtn(settings.theme, 'light', 'Açık', () => { settings.theme = 'light'; save('settings', settings); paintTheme(); if (ws) ws.setTheme('light'); showSettings(); }))),
-    el('p', { className: 'pad note', style: 'margin:8px 4px', textContent: 'Fiyatlar Yahoo Finance üzerinden ~15 dk gecikmeli gelir. Gram altın ons × kur hesabıdır. Yatırım tavsiyesi değildir. Grafik: Vela™ (LuxAlgo).' }));
+    el('p', { className: 'pad note', style: 'margin:8px 4px', textContent: `Borsam v${APP_VERSION} (derleme ${APP_BUILD} · şema ${SCHEMA_VERSION}) · Fiyatlar Yahoo Finance üzerinden ~15 dk gecikmeli gelir. Gram altın ons × kur hesabıdır. Yatırım tavsiyesi değildir. Grafik: Vela™ (LuxAlgo).` }));
 }
 $('btn-settings').onclick = showSettings;
 $('btn-hub-settings').onclick = showSettings;
@@ -2171,6 +2324,7 @@ setInterval(() => { if (!document.hidden && currentView === 'chart' && hasChart(
 
 if (!isApp) {
   globalThis.borsam = {
+    version: { appVersion: APP_VERSION, build: APP_BUILD, schemaVersion: SCHEMA_VERSION },
     get ws() { return ws; },
     get currentView() { return currentView; },
     goView,

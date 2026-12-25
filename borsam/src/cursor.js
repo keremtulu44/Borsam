@@ -79,6 +79,8 @@ export class DrawCursor {
     this.trailSvg = null;
     this.trail = null;
     this.lastPx = null;
+    this._rafId = 0;
+    this._epoch = 0;
   }
 
   ensure(width, height) {
@@ -156,9 +158,10 @@ export class DrawCursor {
     this.ensure(proj.width, proj.height);
     const start = this.lastPx ?? { x: end.x - 18, y: end.y - 12 };
     const t0 = performance.now();
+    const epoch = this._epoch;
     await new Promise((resolve) => {
       const step = (now) => {
-        if (signal?.aborted) return resolve();
+        if (signal?.aborted || this._epoch !== epoch) { this._rafId = 0; return resolve(); }
         const raw = Math.min(1, (now - t0) / duration);
         const k = easeOutCubic(raw);
         const x = start.x + (end.x - start.x) * k;
@@ -166,12 +169,12 @@ export class DrawCursor {
         this.place(x, y, label, { dragging, tone });
         if (dragging) this.pushTrail(x, y);
         if (onFrame) onFrame(k);
-        if (raw < 1) requestAnimationFrame(step);
-        else resolve();
+        if (raw < 1) this._rafId = requestAnimationFrame(step);
+        else { this._rafId = 0; resolve(); }
       };
-      requestAnimationFrame(step);
+      this._rafId = requestAnimationFrame(step);
     });
-    return !signal?.aborted;
+    return !signal?.aborted && this._epoch === epoch;
   }
 
   /** Tespit aşamasında bulunan noktaların üzerinden hızlıca geçerek "önce tespit" hissi verir. */
@@ -202,6 +205,11 @@ export class DrawCursor {
   }
 
   clear() {
+    this._epoch++;
+    if (this._rafId) {
+      try { cancelAnimationFrame(this._rafId); } catch { /* yoksay */ }
+      this._rafId = 0;
+    }
     this.dot?.remove();
     this.trailSvg?.remove();
     this.dot = this.tag = this.trailSvg = this.trail = this.lastPx = null;

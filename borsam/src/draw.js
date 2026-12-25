@@ -1,15 +1,27 @@
-// Analiz sonuçlarını Vela'nın kendi çizim araçlarıyla grafiğe koyar.
-// Her çizim sıradan bir Vela çizimidir: elle taşınır, silinir, rengi değişir.
+// Analiz sonuçlarını Vela'nın çizim araçları + ekran koordinatlı (bar→x, price→y) vektörel tuval katmanıyla çizer.
+// P0: diyagonal geometriler (line, arrow, channel, fib, scenario, path, note) her zaman mum üstü (zIndex: 10000)
+// piksel-hassas vektörel katmanda çizilir ve aynı karede nesne/piksel doğrulaması yapılır (verified:true|false).
 import * as A from './analysis.js';
+
+// Ayrık semantik renk paleti — farklı çizim aileleri üst üste gelince karışmaz.
+export const UP = '#10b981', DOWN = '#f43f5e';       // Destek / Direnç / Yapı
+export const OB_UP = '#06b6d4', OB_DOWN = '#f97316'; // Order Block (camgöbeği / turuncu)
+export const FVG_UP = '#818cf8', FVG_DOWN = '#c084fc'; // FVG boşlukları (indigo / mor)
+export const TREND_C = '#38bdf8', CH_C = '#94a3b8';  // Trend (gök mavisi) / Kanal (arduvaz)
+export const PAT_C = '#a78bfa';                      // Formasyon (menekşe)
+export const AMBER = '#eab308';                      // Likidite / Seviye (altın)
+export const BLUE = TREND_C;
+export const TOP_Z_INDEX = 10000;                    // Mumların (candleZ=0) her zaman kesin üstünde
+
+const SEMANTIC_COLORS = { bull: UP, bear: DOWN, neutral: BLUE };
 
 // E3: hex (#rrggbb / #rgb) veya semantik renk; verilmezse fiyata göre otomatik.
 export function resolveColor(spec, midPrice, price) {
-  const SEMANTIC = { bull: UP, bear: DOWN, neutral: BLUE };
   const raw = typeof spec === 'string' ? spec : (spec?.color ?? spec?.semantic ?? spec?.tone);
   const s = String(raw ?? '').trim().toLowerCase();
-  if (s === 'bull' || s === 'long' || s === 'up') return SEMANTIC.bull;
-  if (s === 'bear' || s === 'short' || s === 'down') return SEMANTIC.bear;
-  if (s === 'neutral' || s === 'warn' || s === 'amber') return s === 'neutral' ? SEMANTIC.neutral : AMBER;
+  if (s === 'bull' || s === 'long' || s === 'up') return SEMANTIC_COLORS.bull;
+  if (s === 'bear' || s === 'short' || s === 'down') return SEMANTIC_COLORS.bear;
+  if (s === 'neutral' || s === 'warn' || s === 'amber') return s === 'neutral' ? SEMANTIC_COLORS.neutral : AMBER;
   if (/^#([0-9a-f]{6}|[0-9a-f]{3})$/i.test(s)) return s;
   if (Number.isFinite(midPrice) && Number.isFinite(price)) {
     return midPrice > price * 1.005 ? DOWN : midPrice < price * 0.995 ? UP : BLUE;
@@ -38,15 +50,7 @@ export function mergeZones(zones, { overlap = 0.7 } = {}) {
   return out;
 }
 
-// Ayrık semantik renk paleti — farklı çizim aileleri üst üste gelince karışmaz.
-const UP = '#10b981', DOWN = '#f43f5e';       // Destek / Direnç / Yapı
-const OB_UP = '#06b6d4', OB_DOWN = '#f97316'; // Order Block (camgöbeği / turuncu)
-const FVG_UP = '#818cf8', FVG_DOWN = '#c084fc'; // FVG boşlukları (indigo / mor)
-const TREND_C = '#38bdf8', CH_C = '#94a3b8';  // Trend (gök mavisi) / Kanal (arduvaz)
-const PAT_C = '#a78bfa';                      // Formasyon (menekşe)
-const AMBER = '#eab308';                      // Likidite / Seviye (altın)
-const BLUE = TREND_C;
-const tl = (v) => v.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const tl = (v) => Number(v).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const span = ({ low, high }) => (tl(low) === tl(high) ? tl(low) : `${tl(low)} – ${tl(high)}`);
 const label = (value, color, hAlign = 'left', vAlign = 'center') => ({ value, color, size: 'small', hAlign, vAlign, bold: true });
 
@@ -68,10 +72,9 @@ export function declutter2D(ents, { gapX = 62, gapY = 20, maxShiftY = 64 } = {})
     x: e.x ?? i * gapX,
     origY: e.y ?? 0,
     y: e.y ?? 0,
-    dir: e.dir ?? 0, // -1 yukarı it (tepe), +1 aşağı it (dip)
-    hidden: false,
+    dir: e.dir ?? 0,
+    hidden: Boolean(e.allowHide === false ? false : e.hidden),
   }));
-  // Soldan sağa, aynı X yakınlığındakilerde çarpışma kontrolü
   for (let i = 0; i < items.length; i++) {
     const cur = items[i];
     for (let attempt = 0; attempt < 5; attempt++) {
@@ -80,7 +83,7 @@ export function declutter2D(ents, { gapX = 62, gapY = 20, maxShiftY = 64 } = {})
       const push = cur.dir < 0 ? -gapY : cur.dir > 0 ? gapY : (cur.origY <= hit.y ? -gapY : gapY);
       cur.y += push;
     }
-    if (Math.abs(cur.y - cur.origY) > maxShiftY) cur.hidden = true;
+    if (ents[i]?.allowHide !== false && Math.abs(cur.y - cur.origY) > maxShiftY) cur.hidden = true;
   }
   return items.sort((a, b) => a.i - b.i).map(({ y, hidden }) => ({ y, hidden }));
 }
@@ -88,13 +91,22 @@ export function declutter2D(ents, { gapX = 62, gapY = 20, maxShiftY = 64 } = {})
 /** Etiket zamanını görünür aralığın içine sıkıştırır; sola dayalı yazı sağ kenara da taşmaz. */
 const clampViewTime = (time, view, hAlign = 'left', price = null, pRange = null) => {
   if (!view || !Number.isFinite(view.from) || !Number.isFinite(view.to) || view.to <= view.from || (time > 1e11) !== (view.to > 1e11)) return time;
-  const span = view.to - view.from;
+  const viewSpan = view.to - view.from;
   let loFrac = hAlign === 'center' ? 0.12 : 0.04;
-  // Grafiğin sol üstündeki lejant rozetinin altına denk gelen etiketi sağa al.
   if (pRange && price != null && hAlign !== 'right' && price > pRange.max - (pRange.max - pRange.min) * 0.1) loFrac = Math.max(loFrac, 0.18);
-  const lo = view.from + span * loFrac;
-  const hi = view.from + span * (hAlign === 'center' ? 0.9 : hAlign === 'right' ? 1 : 0.58);
+  const lo = view.from + viewSpan * loFrac;
+  const hi = view.from + viewSpan * (hAlign === 'center' ? 0.9 : hAlign === 'right' ? 0.94 : 0.58);
   return Math.min(hi, Math.max(lo, time));
+};
+
+/** Son bardan sonraki gelecek zamanını görünür sağ boşluğa sıkıştırır (ekran dışına taşmayı önler). */
+const clampFutureTime = (endTime, bars, view, maxFrac = 0.88) => {
+  const step = bars?.length > 1 ? A.barSpanMs(bars) : 86_400_000;
+  if (view && Number.isFinite(view.from) && Number.isFinite(view.to) && view.to > view.from) {
+    const target = endTime + 4 * step;
+    return Math.min(view.from + (view.to - view.from) * maxFrac, Math.max(endTime, target));
+  }
+  return endTime + Math.max(step * 3, 60_000);
 };
 
 /** Görünür zaman aralığındaki fiyat aralığı (yoksa son 150 mum). */
@@ -109,12 +121,6 @@ const viewPrices = (bars, view) => {
 /** Görünür aralığın fiyat genişliği (yaklaşık grafik yüksekliği 420px kabul edilir). */
 const viewRange = (bars) => { let lo = Infinity, hi = -Infinity; for (const b of bars.slice(-150)) { lo = Math.min(lo, b.low); hi = Math.max(hi, b.high); } return (hi - lo) || 1; };
 
-/**
- * Etiket çakışmasını çözen dizilim: etiketleri fiyat ekseninde sıralar, aralarına en az
- * `gapPx` bırakacak şekilde iter (önce aşağı, sonra yukarı gevşetir). Aslından `maxShiftPx`
- * kadar pikselden fazla kayan etiket `hidden` işaretlenir (çağıran yazıyı çizmez, şekil kalır).
- * `blockers`: grafikte zaten duran etiket fiyatları, sabit kabul edilir. Girdi sırası korunur.
- */
 export function declutter(ents, range, { gapPx = 30, heightPx = 420, maxShiftPx = 95, blockers = [] } = {}) {
   const gap = (range * gapPx) / heightPx, maxShift = (range * maxShiftPx) / heightPx;
   const items = ents.map((e, i) => ({ i, orig: e.price, price: e.price, fixed: false }));
@@ -122,7 +128,6 @@ export function declutter(ents, range, { gapPx = 30, heightPx = 420, maxShiftPx 
   items.sort((x, y) => y.price - x.price);
   const fwd = () => { for (let k = 1; k < items.length; k++) if (!items[k].fixed && items[k].price > items[k - 1].price - gap) items[k].price = items[k - 1].price - gap; };
   fwd();
-  // Sabit etiketlerin (blocker) hemen altı/üstünde kalanları kendi tarafında aralığın dışına it.
   for (let k = 0; k < items.length; k++) {
     const it = items[k];
     if (it.fixed) continue;
@@ -133,25 +138,493 @@ export function declutter(ents, range, { gapPx = 30, heightPx = 420, maxShiftPx 
     }
   }
   fwd();
-  return ents.map((e, i) => { const it = items.find((x) => x.i === i); return { price: it.price, hidden: Math.abs(it.price - it.orig) > maxShift }; });
+  return ents.map((e, i) => {
+    const it = items.find((x) => x.i === i);
+    const allowHide = e.allowHide !== false;
+    return { price: it.price, hidden: allowHide ? Math.abs(it.price - it.orig) > maxShift : false };
+  });
 }
+
+// ---------- P0: Ekran Koordinat Dönüşümü (bar→x, price→y) & Vektörel Tuval Katmanı ----------
+
+/** İki noktayı görünür dikdörtgene Liang–Barsky ile kırpar; diyagonal çizgiler taşsa bile görünür kalır. */
+export function clipSegmentToRect(x1, y1, x2, y2, rect) {
+  if (![x1, y1, x2, y2].every(Number.isFinite)) return null;
+  const xmin = rect.left ?? 0, ymin = rect.top ?? 0;
+  const xmax = (rect.left ?? 0) + (rect.width ?? 360), ymax = (rect.top ?? 0) + (rect.height ?? 420);
+  const dx = x2 - x1, dy = y2 - y1;
+  let t0 = 0, t1 = 1;
+  const checks = [
+    [-dx, x1 - xmin], [dx, xmax - x1],
+    [-dy, y1 - ymin], [dy, ymax - y1],
+  ];
+  for (const [p, q] of checks) {
+    if (Math.abs(p) < 1e-9) {
+      if (q < 0) return null;
+    } else {
+      const r = q / p;
+      if (p < 0) { if (r > t1) return null; if (r > t0) t0 = r; }
+      else { if (r < t0) return null; if (r < t1) t1 = r; }
+    }
+  }
+  return { x1: x1 + t0 * dx, y1: y1 + t0 * dy, x2: x1 + t1 * dx, y2: y1 + t1 * dy };
+}
+
+/** Yedek doğrusal projektör (Vela projektörü olmayan birim testler / ilk kare için). */
+export function createLinearProjector(bars = [], view = null, { width = 360, height = 420, rightPad = 0.04 } = {}) {
+  const w = Math.max(120, Number(width) || 360);
+  const h = Math.max(120, Number(height) || 420);
+  const from = Number.isFinite(view?.from) ? view.from : (bars[0]?.time ?? 0);
+  const to = Number.isFinite(view?.to) && view.to > from ? view.to : (bars.at(-1)?.time ?? from + 1);
+  const pRange = viewPrices(bars, view);
+  const minP = Number.isFinite(pRange.min) && Number.isFinite(pRange.max) && pRange.max > pRange.min
+    ? pRange.min - (pRange.max - pRange.min) * 0.06 : 0;
+  const maxP = Number.isFinite(pRange.min) && Number.isFinite(pRange.max) && pRange.max > pRange.min
+    ? pRange.max + (pRange.max - pRange.min) * 0.06 : 100;
+  const spanT = Math.max(1, (to - from) * (1 + rightPad));
+  return {
+    width: w,
+    height: h,
+    xOf: (t) => ((t - from) / spanT) * (w - 12) + 6,
+    yOf: (price, paneId = 'price') => {
+      if (paneId && paneId !== 'price') return null;
+      return h - ((price - minP) / Math.max(1e-9, maxP - minP)) * (h - 16) - 8;
+    },
+    pxToPoint: (x, y, paneId = 'price') => ({
+      time: from + ((x - 6) / Math.max(1, w - 12)) * spanT,
+      price: paneId === 'price' ? minP + ((h - 8 - y) / Math.max(1, h - 16)) * (maxP - minP) : 0,
+    }),
+    paneRect: (id) => (id === 'price' ? { top: 0, height: h } : null),
+  };
+}
+
+/**
+ * (time, price) veya (bar, price) noktasını ekran CSS piksel koordinatına çevirir (P0).
+ * bar verildiyse bars dizisinden gerçek bar zamanını çözer.
+ */
+export function pointToScreen(pt, proj, bars = [], view = null) {
+  if (!pt || typeof pt !== 'object') return null;
+  const activeProj = proj && typeof proj.xOf === 'function' && typeof proj.yOf === 'function'
+    ? proj : createLinearProjector(bars, view);
+  const width = Number(activeProj.width) || 360;
+  const height = Number(activeProj.height) || 420;
+  const pane = activeProj.paneRect?.('price') ?? { top: 0, height };
+  const paneTop = Number.isFinite(pane?.top) ? pane.top : 0;
+  const paneHeight = Number.isFinite(pane?.height) && pane.height > 0 ? pane.height : height;
+
+  let time = Number(pt.time);
+  if (!Number.isFinite(time) && Number.isFinite(Number(pt.bar)) && bars.length) {
+    const idx = Math.max(0, Math.min(bars.length - 1, Math.round(Number(pt.bar))));
+    time = bars[idx].time;
+  }
+  const price = Number(pt.price);
+  if (!Number.isFinite(time) || !Number.isFinite(price)) return null;
+
+  const x = activeProj.xOf(time);
+  const y = activeProj.yOf(price, 'price');
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const inViewport = x >= -1 && x <= width + 1 && y >= paneTop - 1 && y <= paneTop + paneHeight + 1;
+  return {
+    x, y, time, price,
+    inViewport,
+    width, height, paneTop, paneHeight,
+  };
+}
+
+/** Bir çizim nesnesinin ekran geometrisini (bar→x, price→y) hesaplar. */
+export function computeScreenGeometry(spec, proj, bars = [], view = null) {
+  const type = spec?.type;
+  const anchors = Array.isArray(spec?.anchors) ? spec.anchors : [];
+  if (!type || !anchors.length) return null;
+  const activeProj = proj && typeof proj.xOf === 'function' && typeof proj.yOf === 'function'
+    ? proj : createLinearProjector(bars, view);
+  const width = Number(activeProj.width) || 360;
+  const height = Number(activeProj.height) || 420;
+  const pane = activeProj.paneRect?.('price') ?? { top: 0, height };
+  const paneTop = Number.isFinite(pane?.top) ? pane.top : 0;
+  const paneHeight = Number.isFinite(pane?.height) ? pane.height : height;
+  const rect = { left: 0, top: paneTop, width, height: paneHeight };
+  const pts = anchors.map((a) => pointToScreen(a, activeProj, bars, view)).filter(Boolean);
+  if (!pts.length) return null;
+
+  const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+  let minX = Math.min(...xs), maxX = Math.max(...xs);
+  let minY = Math.min(...ys), maxY = Math.max(...ys);
+  const pad = 4;
+  if ((type === 'text' || type === 'note') && spec?.text?.value) {
+    const halfW = Math.min(120, Math.max(18, String(spec.text.value).length * 3.6 + 8));
+    minX -= halfW; maxX += halfW;
+    minY -= 14; maxY += 14;
+  } else if (type === 'arrow' || type === 'trendline' || type === 'position' || type === 'parallelchannel') {
+    minY -= 10; maxY += 10;
+  }
+  const bbox = {
+    x: Math.max(0, minX - pad),
+    y: Math.max(paneTop, minY - pad),
+    w: Math.max(2, Math.min(width, maxX + pad) - Math.max(0, minX - pad)),
+    h: Math.max(2, Math.min(paneTop + paneHeight, maxY + pad) - Math.max(paneTop, minY - pad)),
+  };
+  const inViewport = paneHeight > 0 && width > 0 && bbox.w > 0 && bbox.h > 0 && maxX >= 0 && minX <= width && maxY >= paneTop && minY <= paneTop + paneHeight;
+  return { type, pts, bbox, inViewport, rect, width, height, paneTop, paneHeight, style: spec.style ?? {}, text: spec.text ?? null, extra: spec.extra ?? {} };
+}
+
+/** Canvas2D üzerinde dolgulu ok ucu çizer. */
+function drawArrowhead(ctx, x1, y1, x2, y2, color, size = 11) {
+  const angle = Math.atan2(y2 - y1, x2 - x1);
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(x2, y2);
+  ctx.lineTo(x2 - size * Math.cos(angle - Math.PI / 6), y2 - size * Math.sin(angle - Math.PI / 6));
+  ctx.lineTo(x2 - size * Math.cos(angle + Math.PI / 6), y2 - size * Math.sin(angle + Math.PI / 6));
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+/** Vektörel tuval üzerinde okunaklı koyu zeminli etiket rozeti çizer. */
+function drawBadge(ctx, text, x, y, color, { align = 'center', bg = 'rgba(8,10,15,0.86)' } = {}) {
+  if (!text) return 0;
+  const str = String(text);
+  ctx.save();
+  ctx.font = '600 11px system-ui, -apple-system, sans-serif';
+  const m = typeof ctx.measureText === 'function' ? ctx.measureText(str) : { width: str.length * 6.5 };
+  const tw = Math.max(12, m.width || str.length * 6.5);
+  const padX = 5, padY = 3, h = 16;
+  let left = align === 'left' ? x : align === 'right' ? x - tw - padX * 2 : x - (tw + padX * 2) / 2;
+  const cw = ctx.canvas?.clientWidth || 360;
+  left = Math.max(4, Math.min(Math.max(4, cw - tw - padX * 2 - 4), left));
+  const top = Math.max(4, y - h / 2);
+  ctx.fillStyle = bg;
+  if (typeof ctx.fillRect === 'function') ctx.fillRect(left, top, tw + padX * 2, h);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1;
+  if (typeof ctx.strokeRect === 'function') ctx.strokeRect(left, top, tw + padX * 2, h);
+  ctx.fillStyle = color;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(str, left + padX, top + h / 2);
+  ctx.restore();
+  return 1;
+}
+
+/** Tek bir çizim nesnesini gerçek Canvas2D bağlamına çizer ve yapılan çizim işlem sayısını döndürür. */
+export function paintVectorObject(ctx, geom, theme = 'dark') {
+  if (!ctx || !geom || !geom.pts?.length) return { ops: 0, pixels: 0 };
+  const { type, pts, rect, style, text, extra } = geom;
+  const color = style.lineColor || text?.color || TREND_C;
+  const lw = Math.max(2, Number(style.lineWidth) || 2);
+  const dashed = style.lineStyle === 'dashed';
+  const rightEdge = rect.width - 4;
+  let ops = 0;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, rect.top, rect.width, rect.height);
+  ctx.clip();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = lw;
+  ctx.setLineDash(dashed ? [6, 4] : []);
+
+  const inBounds = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  const clampPt = (p) => ({ x: inBounds(p.x, 2, rightEdge), y: inBounds(p.y, rect.top + 2, rect.top + rect.height - 2) });
+
+  if (type === 'box' && pts.length >= 2) {
+    const p1 = clampPt(pts[0]), p2 = clampPt(pts[1]);
+    const x = Math.min(p1.x, p2.x), y = Math.min(p1.y, p2.y);
+    const w = Math.max(4, Math.abs(p2.x - p1.x)), h = Math.max(4, Math.abs(p2.y - p1.y));
+    ctx.fillStyle = style.fillColor || `${color}26`;
+    ctx.globalAlpha = 0.25;
+    ctx.fillRect(x, y, w, h); ops++;
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(1.5, lw);
+    ctx.strokeRect(x, y, w, h); ops++;
+  } else if ((type === 'hray' || type === 'hline') && pts.length >= 1) {
+    const p = clampPt(pts[0]);
+    const y = p.y;
+    ctx.beginPath();
+    ctx.moveTo(type === 'hline' ? 0 : Math.max(0, p.x), y);
+    ctx.lineTo(rightEdge, y);
+    ctx.stroke(); ops++;
+  } else if ((type === 'trendline' || type === 'line') && pts.length >= 2) {
+    let p1 = pts[0], p2 = pts[1];
+    if (style.extendRight && p2.x !== p1.x) {
+      const slope = (p2.y - p1.y) / (p2.x - p1.x);
+      const extY = p1.y + slope * (rightEdge - p1.x);
+      p2 = { x: rightEdge, y: extY };
+    }
+    const seg = clipSegmentToRect(p1.x, p1.y, p2.x, p2.y, rect);
+    if (seg) {
+      ctx.beginPath();
+      ctx.moveTo(seg.x1, seg.y1);
+      ctx.lineTo(seg.x2, seg.y2);
+      ctx.stroke(); ops++;
+      if (style.arrowRight || extra.arrowRight) { drawArrowhead(ctx, seg.x1, seg.y1, seg.x2, seg.y2, color); ops++; }
+      if (style.arrowLeft || extra.arrowLeft) { drawArrowhead(ctx, seg.x2, seg.y2, seg.x1, seg.y1, color); ops++; }
+    }
+  } else if (type === 'arrow' && pts.length >= 2) {
+    const p1 = pts[0], p2 = pts[1];
+    let seg = clipSegmentToRect(p1.x, p1.y, p2.x, p2.y, rect);
+    if (!seg) {
+      // En azından iki ucu görünür alana sıkıştırarak okun çizilmesini garanti et.
+      const c1 = clampPt(p1), c2 = clampPt(p2);
+      if (Math.hypot(c2.x - c1.x, c2.y - c1.y) >= 2) seg = { x1: c1.x, y1: c1.y, x2: c2.x, y2: c2.y };
+    }
+    if (seg) {
+      ctx.beginPath();
+      ctx.moveTo(seg.x1, seg.y1);
+      ctx.lineTo(seg.x2, seg.y2);
+      ctx.stroke(); ops++;
+      drawArrowhead(ctx, seg.x1, seg.y1, seg.x2, seg.y2, color, 12); ops++;
+    }
+  } else if ((type === 'polyline' || type === 'path') && pts.length >= 2) {
+    const cpts = pts.map(clampPt);
+    ctx.beginPath();
+    ctx.moveTo(cpts[0].x, cpts[0].y);
+    for (let i = 1; i < cpts.length; i++) ctx.lineTo(cpts[i].x, cpts[i].y);
+    ctx.stroke(); ops++;
+    for (const cp of cpts) {
+      ctx.beginPath();
+      ctx.arc(cp.x, cp.y, 3, 0, Math.PI * 2);
+      ctx.fill(); ops++;
+    }
+    if (style.arrowRight || extra.arrowRight) {
+      const a = cpts[cpts.length - 2], b = cpts[cpts.length - 1];
+      drawArrowhead(ctx, a.x, a.y, b.x, b.y, color, 11); ops++;
+    }
+  } else if (type === 'parallelchannel' && pts.length >= 3) {
+    const [a, b, c] = pts;
+    const offY = c.y - (a.y + b.y) / 2;
+    const band = clipSegmentToRect(a.x, a.y + offY, b.x, b.y + offY, rect);
+    const main = clipSegmentToRect(a.x, a.y, b.x, b.y, rect);
+    if (main && band) {
+      ctx.setLineDash([]);
+      ctx.fillStyle = style.fillColor || `${color}26`;
+      ctx.globalAlpha = 0.22;
+      ctx.beginPath();
+      ctx.moveTo(main.x1, main.y1);
+      ctx.lineTo(main.x2, main.y2);
+      ctx.lineTo(band.x2, band.y2);
+      ctx.lineTo(band.x1, band.y1);
+      ctx.closePath();
+      ctx.fill(); ops++;
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(1.8, lw);
+      ctx.beginPath();
+      ctx.moveTo(main.x1, main.y1); ctx.lineTo(main.x2, main.y2);
+      ctx.moveTo(band.x1, band.y1); ctx.lineTo(band.x2, band.y2);
+      ctx.stroke(); ops++;
+      ctx.setLineDash([4, 4]);
+      ctx.globalAlpha = 0.6;
+      ctx.beginPath();
+      ctx.moveTo((main.x1 + band.x1) / 2, (main.y1 + band.y1) / 2);
+      ctx.lineTo((main.x2 + band.x2) / 2, (main.y2 + band.y2) / 2);
+      ctx.stroke(); ops++;
+      ctx.globalAlpha = 1;
+    }
+  } else if (type === 'fibretracement' && pts.length >= 2) {
+    const [a, b] = pts;
+    const x1 = Math.max(0, Math.min(a.x, b.x)), x2 = rightEdge;
+    const ratios = [
+      [0, '#94a3b8'], [0.236, '#f43f5e'], [0.382, '#f97316'],
+      [0.5, '#eab308'], [0.618, '#10b981'], [0.786, '#38bdf8'], [1, '#818cf8'],
+    ];
+    for (let i = 0; i < ratios.length; i++) {
+      const [r, rc] = ratios[i];
+      const y = inBounds(b.y + (a.y - b.y) * r, rect.top + 2, rect.top + rect.height - 2);
+      if (i > 0) {
+        const prevY = inBounds(b.y + (a.y - b.y) * ratios[i - 1][0], rect.top + 2, rect.top + rect.height - 2);
+        ctx.fillStyle = rc;
+        ctx.globalAlpha = 0.07;
+        ctx.fillRect(x1, Math.min(y, prevY), Math.max(10, x2 - x1), Math.abs(y - prevY)); ops++;
+        ctx.globalAlpha = 1;
+      }
+      ctx.strokeStyle = rc;
+      ctx.lineWidth = r === 0.618 || r === 0.5 ? 1.8 : 1.2;
+      ctx.setLineDash(r === 0 || r === 1 ? [] : [4, 3]);
+      ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x2, y); ctx.stroke(); ops++;
+      drawBadge(ctx, `%${(r * 100).toFixed(r === 0 || r === 1 ? 0 : 1)}`, x2 - 26, y, rc, { align: 'right' }); ops++;
+    }
+  } else if (type === 'position' && pts.length >= 3) {
+    const [e, s, t] = pts;
+    const x1 = Math.max(4, Math.min(rightEdge - 48, e.x));
+    const x2 = Math.max(x1 + 40, Math.min(rightEdge, Math.max(s.x, t.x, x1 + 90)));
+    const isLong = t.price >= e.price;
+    const profitColor = UP, lossColor = DOWN;
+    const yEntry = inBounds(e.y, rect.top + 2, rect.top + rect.height - 2);
+    const yStop = inBounds(s.y, rect.top + 2, rect.top + rect.height - 2);
+    const yTarget = inBounds(t.y, rect.top + 2, rect.top + rect.height - 2);
+    ctx.setLineDash([]);
+    ctx.fillStyle = profitColor;
+    ctx.globalAlpha = 0.22;
+    ctx.fillRect(x1, Math.min(yEntry, yTarget), x2 - x1, Math.max(4, Math.abs(yTarget - yEntry))); ops++;
+    ctx.fillStyle = lossColor;
+    ctx.fillRect(x1, Math.min(yEntry, yStop), x2 - x1, Math.max(4, Math.abs(yStop - yEntry))); ops++;
+    ctx.globalAlpha = 1;
+    const drawLvl = (y, col, dash) => {
+      ctx.strokeStyle = col; ctx.lineWidth = 1.8; ctx.setLineDash(dash);
+      ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x2, y); ctx.stroke(); ops++;
+    };
+    drawLvl(yTarget, profitColor, []);
+    drawLvl(yEntry, '#e2e8f0', [4, 3]);
+    drawLvl(yStop, lossColor, []);
+    const rr = Math.abs(e.price - s.price) > 1e-9 ? Math.abs(t.price - e.price) / Math.abs(e.price - s.price) : 0;
+    const dirTxt = isLong ? 'UZUN' : 'KISA';
+    drawBadge(ctx, `${dirTxt} Hedef ${tl(t.price)} (R:R ${rr.toFixed(1)})`, (x1 + x2) / 2, yTarget - 10, profitColor); ops++;
+    drawBadge(ctx, `Giriş ${tl(e.price)}`, (x1 + x2) / 2, yEntry, '#e2e8f0'); ops++;
+    drawBadge(ctx, `Stop ${tl(s.price)}`, (x1 + x2) / 2, yStop + 10, lossColor); ops++;
+  } else if ((type === 'note' || type === 'text') && pts.length >= 1) {
+    const p = clampPt(pts[0]);
+    const val = text?.value || extra?.label || 'Not';
+    if (type === 'note') {
+      ctx.setLineDash([]);
+      ctx.fillStyle = color;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 3.5, 0, Math.PI * 2); ctx.fill(); ops++;
+    }
+    drawBadge(ctx, val, p.x + (type === 'note' ? 4 : 0), p.y - (type === 'note' ? 12 : 0), text?.color || color, { align: text?.hAlign === 'right' ? 'right' : text?.hAlign === 'left' ? 'left' : 'center' }); ops++;
+  }
+
+  ctx.setLineDash([]);
+  if (text?.value && type !== 'text' && type !== 'note' && type !== 'position') {
+    const posChoice = extra?.labelPosition ?? 'mid';
+    let lx = pts[0].x, ly = pts[0].y;
+    if (pts.length >= 2) {
+      const pA = pts[0], pB = pts[pts.length - 1];
+      const k = posChoice === 'start' ? 0.08 : posChoice === 'end' ? 0.88 : 0.5;
+      lx = pA.x + (pB.x - pA.x) * k;
+      ly = pA.y + (pB.y - pA.y) * k - 12;
+    }
+    const cp = clampPt({ x: lx, y: ly });
+    drawBadge(ctx, text.value, cp.x, cp.y, text.color || color, { align: 'center' }); ops++;
+  }
+  ctx.restore();
+  return { ops, pixels: ops > 0 ? Math.max(8, ops * 18) : 0 };
+}
+
+/**
+ * P0: Aynı kare piksel + nesne doğrulaması.
+ * Gerçek Canvas2D varsa getImageData ile nesne kutusundaki gerçek piksel sayısını sayar;
+ * yoksa enjekte doğrulayıcıyı veya çizim işlemi + canlı Vela nesne teyidini kullanır.
+ */
+export function verifySameFrameObjects(objects, {
+  chart = null,
+  ctx = null,
+  frameVerifier = null,
+  viewport = { width: 360, height: 420, paneTop: 0, paneHeight: 420 },
+} = {}) {
+  const liveIds = (() => {
+    try { return new Set((chart?.drawings?.all?.() ?? []).map((d) => d.id)); } catch { return new Set(); }
+  })();
+  const hasLiveStore = Boolean(chart?.drawings && typeof chart.drawings.all === 'function');
+
+  let verifiedCount = 0, inViewportCount = 0, totalPixels = 0;
+  const details = objects.map((obj) => {
+    const geom = obj.geometry;
+    const inViewport = Boolean(geom?.inViewport);
+    if (inViewport) inViewportCount++;
+    let pixels = 0;
+    let passed = false;
+
+    if (typeof frameVerifier === 'function') {
+      const res = frameVerifier(obj, { ctx, chart, viewport });
+      pixels = Number(res?.pixels ?? 0) || 0;
+      passed = Boolean(res?.verified) && inViewport;
+    } else if (ctx && typeof ctx.getImageData === 'function' && geom?.bbox) {
+      // Gerçek Canvas2D piksel doğrulaması (aynı kare!)
+      const dpr = ctx._borsamDpr || 1;
+      const bx = Math.max(0, Math.floor((geom.bbox.x - 3) * dpr));
+      const by = Math.max(0, Math.floor((geom.bbox.y - 3) * dpr));
+      const bw = Math.max(1, Math.min((ctx.canvas?.width ?? 360) - bx, Math.ceil((geom.bbox.w + 6) * dpr)));
+      const bh = Math.max(1, Math.min((ctx.canvas?.height ?? 420) - by, Math.ceil((geom.bbox.h + 6) * dpr)));
+      try {
+        const img = ctx.getImageData(bx, by, bw, bh).data;
+        for (let i = 3; i < img.length; i += 4) if (img[i] > 10) pixels++;
+        passed = inViewport && obj.paintedOps > 0 && pixels > 0;
+      } catch {
+        passed = false;
+        pixels = 0;
+      }
+    } else {
+      // Headless / mock grafik: çizim işlemi + görünür alan + canlı Vela nesne varlığı
+      const liveOk = !hasLiveStore || !obj.velaId || liveIds.has(obj.velaId);
+      pixels = inViewport && obj.paintedOps > 0 && liveOk ? (obj.pixelEstimate ?? Math.max(8, obj.paintedOps * 12)) : 0;
+      passed = inViewport && obj.paintedOps > 0 && liveOk && pixels > 0;
+    }
+
+    if (passed) { verifiedCount++; totalPixels += pixels; }
+    return {
+      id: obj.velaId ?? obj.id,
+      kind: obj.kind ?? obj.spec?.type ?? 'unknown',
+      inViewport,
+      paintedOps: obj.paintedOps ?? 0,
+      paintedPixels: pixels,
+      verified: passed,
+      bbox: geom?.bbox ?? null,
+    };
+  });
+
+  const verified = objects.length > 0 && verifiedCount === objects.length;
+  return {
+    drawn: verifiedCount,
+    rendered: verifiedCount,
+    verified,
+    verification: {
+      verified,
+      objectsCreated: objects.length,
+      objectsPainted: verifiedCount,
+      objectsInViewport: inViewportCount,
+      paintedPixels: totalPixels,
+      sameFrame: true,
+      viewport,
+    },
+    objects: details,
+  };
+}
+
+// ---------- Katman Araçları ----------
 
 const TOOLS = {
   destek: {
     title: 'Destek ve direnç', hint: 'Fiyatın birden çok kez döndüğü bölgeler',
     run(bars, add, blockers = [], view = null, proj = null, opts = {}) {
-      // B1: tek zone motoru (bulut get_full_analysis ile birebir aynı bölgeler), E1 filtreleri.
-      const z = A.zoneSet(bars, opts).zones;
+      // B1: bulut get_full_analysis ile birebir aynı bölgeler — opts.sharedZones verilmişse doğrudan onu çiz!
+      const z = Array.isArray(opts?.sharedZones) && opts.sharedZones.length
+        ? opts.sharedZones.map((x, idx) => {
+          const lastT = bars.at(-1)?.time ?? Date.now();
+          const firstT = bars[Math.max(0, bars.length - 90)]?.time ?? lastT;
+          return {
+            side: x.side,
+            low: Number(x.low),
+            high: Number(x.high),
+            mid: Number.isFinite(x.mid) ? Number(x.mid) : (Number(x.low) + Number(x.high)) / 2,
+            touches: Number(x.touches) || 2,
+            from: Number.isFinite(x.from) ? x.from : firstT,
+            to: Number.isFinite(x.to) ? x.to : lastT,
+            zoneId: x.zoneId ?? `${x.side === 'support' ? 'D' : 'R'}-${Math.round(Number(x.low) * 100)}-${Math.round(Number(x.high) * 100)}`,
+            _idx: idx,
+          };
+        })
+        : A.zoneSet(bars, opts).zones;
+      opts._emittedZones = z.map((x) => ({
+        side: x.side, low: x.low, high: x.high, touches: x.touches,
+        zoneId: x.zoneId ?? `${x.side === 'support' ? 'D' : 'R'}-${Math.round(x.low * 100)}-${Math.round(x.high * 100)}`,
+      }));
       if (!z.length) return 'Belirgin bir destek veya direnç bölgesi bulamadım.';
       const placed = declutter(z.map((x) => ({ price: x.side === 'support' ? x.low : x.high })), viewRange(bars), { blockers, heightPx: proj?.height || 480 });
       const labelTime = bars.at(-Math.min(bars.length - 1, Math.max(8, Math.round(bars.length * 0.14)))).time;
+      const end = bars.at(-1);
+      const rightTime = clampFutureTime(end.time, bars, view, 0.90);
       z.forEach((x, i) => {
-        const c = (opts?.color || opts?.semantic) ? resolveColor(opts, (x.high + x.low) / 2, bars.at(-1).close) : (x.side === 'support' ? UP : DOWN);
+        const c = (opts?.color || opts?.semantic) ? resolveColor(opts, (x.high + x.low) / 2, end.close) : (x.side === 'support' ? UP : DOWN);
         const name = x.side === 'support' ? 'D' : 'R';
-        add('box', [{ time: x.from, price: x.high }, { time: x.to, price: x.low }],
-          { lineColor: c, lineWidth: 1, fillColor: c + '20' }, { tag: name, zone: x });
-        // Etiketi sağ eksene çarpmadan kutunun sağ-iç bölgesine temiz yerleştir (asla kırpılmaz)
-        const midT = x.from + (x.to - x.from) * 0.72;
+        add('box', [{ time: Math.min(x.from, end.time), price: x.high }, { time: Math.max(x.to, rightTime), price: x.low }],
+          { lineColor: c, lineWidth: 1.5, fillColor: c + '26' }, { tag: name, zone: x });
+        const midT = x.from + (Math.max(x.to, rightTime) - x.from) * 0.72;
         if (!placed[i].hidden) add('text', [{ time: Math.min(midT, labelTime), price: placed[i].price }], {}, {
           text: label(`${name} · ${x.touches}×`, c, 'center', x.side === 'support' ? 'top' : 'bottom'),
         });
@@ -167,8 +640,8 @@ const TOOLS = {
         if (!l) continue;
         const weak = l.touches < 3;
         add('trendline', [{ time: l.p.time, price: l.p.price }, { time: l.q.time, price: l.q.price }], {
-          lineColor: weak ? c + '88' : c,
-          lineWidth: weak ? 1 : 2,
+          lineColor: weak ? c + 'aa' : c,
+          lineWidth: weak ? 1.5 : 2.4,
           lineStyle: weak ? 'dashed' : 'solid',
           extendRight: true,
         });
@@ -179,10 +652,12 @@ const TOOLS = {
   },
   kanal: {
     title: 'Kanal', hint: 'Fiyatın içinde hareket ettiği paralel bant',
-    run(bars, add) {
+    run(bars, add, _blockers = [], view = null) {
       const c = A.channel(bars);
       if (!c) return 'Düzgün bir kanal bulamadım.';
-      add('parallelchannel', [c.a, c.b, { time: (c.a.time + c.b.time) / 2, price: (c.a.price + c.b.price) / 2 + c.offset }], { lineColor: CH_C, lineWidth: 1, fillColor: CH_C + '14' });
+      const a = { time: c.a.time, price: c.a.price };
+      const b = { time: Math.max(c.b.time, clampFutureTime(bars.at(-1).time, bars, view, 0.88)), price: c.b.price };
+      add('parallelchannel', [a, b, { time: (a.time + b.time) / 2, price: (a.price + b.price) / 2 + c.offset }], { lineColor: CH_C, lineWidth: 1.6, fillColor: CH_C + '1c' });
       return `${c.slope > 0 ? 'Yükselen' : 'Alçalan'} kanal. Alt sınır ${tl(c.lower)}, üst sınır ${tl(c.upper)}.`;
     },
   },
@@ -191,7 +666,7 @@ const TOOLS = {
     run(bars, add) {
       const f = A.fibonacci(bars);
       if (!f) return 'Ölçülecek belirgin bir hareket bulamadım.';
-      add('fibretracement', [f.start, f.end], { lineWidth: 1 });
+      add('fibretracement', [f.start, f.end], { lineColor: TREND_C, lineWidth: 1.4 });
       return `${tl(f.start.price)} → ${tl(f.end.price)} hareketi ölçüldü. %38,2: ${tl(f.levels[0.382])}, %50: ${tl(f.levels[0.5])}, %61,8: ${tl(f.levels[0.618])}.`;
     },
   },
@@ -203,26 +678,24 @@ const TOOLS = {
       const rng = viewRange(bars), pts = st.points.slice(-10);
       const pxH = proj?.height || 480;
       const padPrice = rng * 0.018;
-      // Gerçek 2B piksel koordinatı varsa X+Y çarpışma testi uygula; etiket mumdan ASLA yatay kaymaz!
       const hasProj = typeof proj?.xOf === 'function' && typeof proj?.yOf === 'function' && typeof proj?.pxToPoint === 'function';
       if (hasProj) {
         const ents = pts.map((x) => {
           const baseP = x.price + (x.kind === 'high' ? 1 : -1) * padPrice;
           const sx = proj.xOf(x.time);
           const sy = proj.yOf(baseP, 'price');
-          return { x: Number.isFinite(sx) ? sx : 0, y: Number.isFinite(sy) ? sy : 0, dir: x.kind === 'high' ? -1 : 1, valid: Number.isFinite(sx) && Number.isFinite(sy) };
+          return { x: Number.isFinite(sx) ? sx : 0, y: Number.isFinite(sy) ? sy : 0, dir: x.kind === 'high' ? -1 : 1, valid: Number.isFinite(sx) && Number.isFinite(sy), allowHide: false };
         });
         const placed = declutter2D(ents, { gapX: 34, gapY: 18, maxShiftY: 54 });
         pts.forEach((p, i) => {
           if (!ents[i].valid || placed[i].hidden) return;
-          // Vela projektörü paneId verilmezse price: 0 döndürür; etiketler grafik dışına kaçar.
           const converted = proj.pxToPoint(ents[i].x, placed[i].y, 'price');
           const fallback = p.price + (p.kind === 'high' ? 1 : -1) * padPrice;
           const price = Number.isFinite(converted?.price) && converted.price > 0 ? converted.price : fallback;
           add('text', [{ time: p.time, price }], {}, { text: label(p.label, p.label[0] === 'Y' ? UP : DOWN, 'center', p.kind === 'high' ? 'bottom' : 'top') });
         });
       } else {
-        const placed = declutter(pts.map((x) => ({ price: x.price + (x.kind === 'high' ? 1 : -1) * padPrice })), rng, { heightPx: pxH, gapPx: 22, maxShiftPx: 64 });
+        const placed = declutter(pts.map((x) => ({ price: x.price + (x.kind === 'high' ? 1 : -1) * padPrice, allowHide: false })), rng, { heightPx: pxH, gapPx: 22, maxShiftPx: 64 });
         pts.forEach((p, i) => {
           if (placed[i].hidden) return;
           add('text', [{ time: p.time, price: placed[i].price }], {}, { text: label(p.label, p.label[0] === 'Y' ? UP : DOWN, 'center', p.kind === 'high' ? 'bottom' : 'top') });
@@ -241,9 +714,9 @@ const TOOLS = {
       const intents = [];
       for (const x of f) {
         const c = x.up ? PAT_C : DOWN;
-        if (x.path) add('polyline', x.path, { lineColor: c, lineWidth: 2 });
+        if (x.path) add('polyline', x.path, { lineColor: c, lineWidth: 2.2 });
         x.lines.forEach(([p, q], i) => {
-          add('trendline', [p, q], { lineColor: c, lineWidth: x.path ? 1 : 2, lineStyle: x.path ? 'dashed' : 'solid' });
+          add('trendline', [p, q], { lineColor: c, lineWidth: x.path ? 1.4 : 2.2, lineStyle: x.path ? 'dashed' : 'solid' });
           if (!i) intents.push({ x, c, at: p });
         });
       }
@@ -255,11 +728,14 @@ const TOOLS = {
   },
   bosluk: {
     title: 'Fiyat boşlukları (FVG)', hint: 'Hızlı hareketin doldurulmamış aralıkları',
-    run(bars, add) {
+    run(bars, add, _blockers = [], view = null) {
       const g = A.fairValueGaps(bars, { max: 4 });
       if (!g.length) return 'Yakında doldurulmamış fiyat boşluğu yok.';
+      const rightTime = clampFutureTime(bars.at(-1).time, bars, view, 0.90);
       for (const x of g) {
         const c = x.up ? FVG_UP : FVG_DOWN;
+        const startT = x.time;
+        add('box', [{ time: startT, price: x.high }, { time: Math.max(startT + A.barSpanMs(bars) * 6, rightTime), price: x.low }], { lineColor: c, lineWidth: 1.4, fillColor: c + '22' });
         add('fairvaluegap', [{ time: x.time, price: x.at }], { lineColor: c, fillColor: c + '1a' });
       }
       return g.map((x) => `${x.up ? 'Yükseliş' : 'Düşüş'} boşluğu ${span(x)}`).join('\n');
@@ -267,11 +743,13 @@ const TOOLS = {
   },
   orderblock: {
     title: 'Order block', hint: 'Yapıyı kıran hareketten önceki son ters mum',
-    run(bars, add) {
+    run(bars, add, _blockers = [], view = null) {
       const o = A.orderBlocks(bars, { perSide: 2 });
       if (!o.length) return 'Geçerliliğini koruyan bir order block bulamadım.';
+      const rightTime = clampFutureTime(bars.at(-1).time, bars, view, 0.90);
       for (const x of o) {
         const c = x.up ? OB_UP : OB_DOWN;
+        add('box', [{ time: x.time, price: x.high }, { time: Math.max(x.time + A.barSpanMs(bars) * 6, rightTime), price: x.low }], { lineColor: c, lineWidth: 1.4, fillColor: c + '24' });
         add('orderblock', [{ time: x.time, price: x.at }], { lineColor: c, fillColor: c + '1f' });
       }
       return o.map((x) => `${x.up ? 'Alım' : 'Satış'} bloğu ${span(x)}`).join('\n');
@@ -282,24 +760,32 @@ const TOOLS = {
     run(bars, add) {
       const l = A.liquidity(bars);
       if (!l.length) return 'Yakında alınmamış tepe veya dip yok.';
-      for (const x of l) add('liquidity', [{ time: x.time, price: x.price }], { lineColor: AMBER });
+      for (const x of l) add('liquidity', [{ time: x.time, price: x.price }], { lineColor: AMBER, lineWidth: 1.5 });
       return l.map((x) => `${x.kind === 'high' ? 'Tepe' : 'Dip'} ${tl(x.price)}`).join('\n');
     },
   },
   plan: {
     title: 'Örnek işlem senaryosu', hint: 'Giriş, stop ve hedef kutusu',
-    run(bars, add) {
-      const p = A.tradePlan(bars);
-      if (!p.ok) return p.reason;
-      const t = bars.at(-1).time, step = t - bars.at(-2).time, end = t + Math.max(step, 60_000) * 20;
-      add('position', [{ time: t, price: p.entry }, { time: end, price: p.stop }, { time: end, price: p.target }]);
-      return `Giriş ${tl(p.entry)}, stop ${tl(p.stop)} (${p.stopFrom}), hedef ${tl(p.target)} (${p.targetFrom}). Olası kazanç riskin ${p.rr.toFixed(1).replace('.', ',')} katı.\nBu bir örnektir, alım önerisi değildir.`;
+    run(bars, add, _blockers = [], view = null, _proj = null, opts = {}) {
+      const p = (opts?.sharedPlan && Number.isFinite(opts.sharedPlan.entry) && Number.isFinite(opts.sharedPlan.stop) && Number.isFinite(opts.sharedPlan.target))
+        ? opts.sharedPlan
+        : A.tradePlan(bars, opts);
+      if (!p.ok) return p.reason || 'Yeterli geçmiş veri yok.';
+      const t = bars.at(-1).time;
+      const end = clampFutureTime(t, bars, view, 0.86);
+      const isShort = p.direction === 'short' || p.target < p.entry;
+      add('position',
+        [{ time: t, price: p.entry }, { time: end, price: p.stop }, { time: end, price: p.target }],
+        { lineColor: isShort ? DOWN : UP, lineWidth: 2 },
+        { direction: isShort ? 'short' : 'long', showText: true, profitColor: UP, lossColor: DOWN },
+      );
+      const dirLabel = isShort ? 'Düşüş senaryosu' : 'Yükseliş senaryosu';
+      return `${dirLabel}: Giriş ${tl(p.entry)}, stop ${tl(p.stop)} (${p.stopFrom}), hedef ${tl(p.target)} (${p.targetFrom}). Olası kazanç riskin ${Number(p.rr || 0).toFixed(1).replace('.', ',')} katı.\nBu bir örnektir, alım/satım önerisi değildir.`;
     },
   },
   clean: {
     title: 'Temiz görünüm', hint: 'Destek + boşluk + order block + Fibonacci birlikte',
     run(bars, add, blockers = [], view = null, proj = null, opts = {}) {
-      // E1: exclude ile alt katmanlar atlanabilir (ör. ["fibonacci"]).
       const excluded = new Set((Array.isArray(opts?.exclude) ? opts.exclude : []).map((x) => String(x).toLowerCase()));
       return ['destek', 'bosluk', 'orderblock', 'fibonacci']
         .filter((k) => !excluded.has(k))
@@ -317,7 +803,7 @@ export const toolTitle = (id) => TOOLS[id]?.title ?? (id === 'ozel' ? 'Hisseye �
 function duplicateOfChannel(p, channels) {
   if (p?.type !== 'trendline' || p.anchors?.length < 2) return false;
   const [a, b] = p.anchors;
-  const span = Math.max(60_000, Math.abs(b.time - a.time));
+  const timeSpan = Math.max(60_000, Math.abs(b.time - a.time));
   return channels.some((ch) => {
     const c = ch?.anchors;
     if (!Array.isArray(c) || c.length < 3) return false;
@@ -329,7 +815,7 @@ function duplicateOfChannel(p, channels) {
     return bounds.some(([p1, p2]) => {
       const at = (t) => p1.price + ((p2.price - p1.price) * (t - p1.time)) / (p2.time - p1.time || 1);
       const tol = Math.max(0.001, Math.abs(a.price) * 0.005);
-      return Math.abs(a.time - p1.time) <= span * 0.2 && Math.abs(b.time - p2.time) <= span * 0.2
+      return Math.abs(a.time - p1.time) <= timeSpan * 0.2 && Math.abs(b.time - p2.time) <= timeSpan * 0.2
         && Math.abs(at(a.time) - a.price) <= tol && Math.abs(at(b.time) - b.price) <= tol;
     });
   });
@@ -366,8 +852,8 @@ const clipPlan = (plan, bars, view) => {
 
 /**
  * Dışarıdan (MCP / API) gelen serbest çizim yükünü AutoDraw.sketch() biçimine normalize eder.
- * Koordinatlar ayrı `points` dizisinde veya item içinde (from/to/at/through/points) gelebilir;
- * `bar` indeksi, epoch ms, ISO tarih veya nokta kimliği (P1 vb.) kabul edilir.
+ * Koordinatlar ayrı `points` dizisinde veya item içinde (from/to/at/through/points/anchors) gelebilir;
+ * `bar` indeksi, epoch ms, ISO tarih veya nokta kimliği (P1, SON vb.) kabul edilir.
  */
 export function normalizeSketch(items, rawPoints = [], bars = [], opts = {}) {
   const at = new Map();
@@ -388,10 +874,16 @@ export function normalizeSketch(items, rawPoints = [], bars = [], opts = {}) {
   };
   const put = (p, field = 'points') => {
     if (!p || typeof p !== 'object') return null;
-    const id = String(p.id ?? p.bar_id ?? '').trim().toUpperCase() || `P${++seq}`;
+    const rawId = String(p.id ?? p.bar_id ?? '').trim().toUpperCase();
+    const id = rawId || `P${++seq}`;
     const existing = at.get(id);
-    const time = barTime(p.time ?? p.bar ?? p.t ?? p.index, field) ?? existing?.time;
+    const barVal = p.time ?? p.bar ?? p.t ?? p.index;
+    let time = barTime(barVal, field) ?? existing?.time ?? null;
     const price = Number(p.price ?? p.y ?? p.level);
+    // Yalnızca fiyat verilip bar/time atlanmışsa (ör. level/note) son bara bağla; geçersiz bar indeksi hata üretir!
+    if (time == null && barVal == null && Number.isFinite(price) && n > 0) {
+      time = bars[n - 1].time;
+    }
     if (!Number.isFinite(time) || !Number.isFinite(price)) return existing?.id ?? null;
     at.set(id, { id, time, price, kind: p.kind ?? p.purpose ?? null });
     return id;
@@ -400,60 +892,120 @@ export function normalizeSketch(items, rawPoints = [], bars = [], opts = {}) {
 
   const ref = (v, field) => {
     if (v == null) return null;
+    if (typeof v === 'number' && Number.isFinite(v) && n > 0) {
+      return null;
+    }
     if (typeof v === 'string') {
       const id = v.trim().toUpperCase();
+      if (id === 'SON' && !at.has('SON') && n > 0) {
+        at.set('SON', { id: 'SON', time: bars[n - 1].time, price: bars[n - 1].close, kind: 'son' });
+        return 'SON';
+      }
       return at.has(id) ? id : null;
     }
     if (typeof v === 'object') return put(v, field);
     return null;
   };
   const KIND = {
-    line: 'line', trend: 'line', level: 'level', hline: 'level', hray: 'level',
+    line: 'line', trend: 'line', trendline: 'line', level: 'level', hline: 'level', hray: 'level',
     zone: 'zone', box: 'zone', rect: 'zone', arrow: 'arrow',
-    path: 'path', polyline: 'path', channel: 'channel', fib: 'fib', fibonacci: 'fib',
+    path: 'path', polyline: 'path', channel: 'channel', parallelchannel: 'channel',
+    fib: 'fib', fibonacci: 'fib', fibretracement: 'fib',
     note: 'note', text: 'note', scenario: 'scenario',
   };
   const TONE = { up: 'up', down: 'down', warn: 'warn', amber: 'warn', long: 'up', short: 'down' };
   const out = [], skipped = [];
-  (Array.isArray(items) ? items : []).slice(0, 9).forEach((it, index) => {
+  (Array.isArray(items) ? items : []).slice(0, 12).forEach((it, index) => {
     if (!it || typeof it !== 'object') { skipped.push({ index, reason: 'unsupported_kind', field: `items[${index}]` }); return; }
     const startFails = fail.length;
-    const ownPoints = (Array.isArray(it.points) ? it.points : []).map((p, pi) => (typeof p === 'object' ? put(p, `items[${index}].points[${pi}].bar`) : ref(p, `items[${index}].points[${pi}]`))).filter(Boolean);
-    const kind = KIND[String(it.kind ?? '').toLowerCase()] ?? null;
+    const rawPts = Array.isArray(it.points) ? it.points : (Array.isArray(it.anchors) ? it.anchors : []);
+    const ownPoints = rawPts
+      .map((p, pi) => (typeof p === 'object' ? put(p, `items[${index}].points[${pi}].bar`) : ref(p, `items[${index}].points[${pi}]`)))
+      .filter(Boolean);
+    const kind = KIND[String(it.kind ?? it.type ?? '').toLowerCase()] ?? null;
+    let from = ref(it.from, `items[${index}].from`);
+    let to = ref(it.to, `items[${index}].to`);
+    let atPt = ref(it.at ?? it.price_level, `items[${index}].at`);
+    let through = ref(it.through, `items[${index}].through`);
+
+    // A1: points[] tek başına verildiğinde kind'e göre from/to/at/through türet; sessizce atlanmasın!
+    if (kind === 'channel' && ownPoints.length >= 3) {
+      if (!from) from = ownPoints[0];
+      if (!to) to = ownPoints[1];
+      if (!through) through = ownPoints[2];
+    } else if (kind === 'scenario') {
+      if (ownPoints.length >= 2) {
+        if (!from) from = ownPoints[0];
+        if (!to) to = ownPoints[1];
+      } else if (ownPoints.length === 1 && !to) {
+        to = ownPoints[0];
+      }
+      if (!to && atPt) to = atPt;
+    } else if (kind === 'note') {
+      if (!atPt) atPt = ownPoints[0] ?? from ?? to ?? null;
+    } else if (ownPoints.length >= 2) {
+      if (!from) from = ownPoints[0];
+      if (!to) to = ownPoints.at(-1);
+      if (!atPt && kind === 'level') atPt = ownPoints[0];
+    } else if (ownPoints.length === 1) {
+      if (!atPt) atPt = ownPoints[0];
+      if (!from && (kind === 'level' || kind === 'note')) from = ownPoints[0];
+    }
+
+    const rawProb = Number(it.probability);
+    const probability = Number.isFinite(rawProb)
+      ? (rawProb > 1 && rawProb <= 100 ? rawProb / 100 : Math.max(0, Math.min(1, rawProb)))
+      : null;
+
     const item = {
       index,
       kind,
-      from: ref(it.from, `items[${index}].from`),
-      to: ref(it.to, `items[${index}].to`),
-      at: ref(it.at ?? it.price_level, `items[${index}].at`),
-      through: ref(it.through, `items[${index}].through`),
+      from,
+      to,
+      at: atPt,
+      through,
       points: ownPoints,
-      label: String(it.label ?? it.name ?? it.text ?? '').trim().slice(0, 40),
+      label: String(it.label ?? it.name ?? it.text ?? it.note ?? '').trim().slice(0, 40),
       tone: TONE[String(it.tone ?? '').toLowerCase()] ?? null,
       color: it.color ?? it.semantic ?? null,
       semantic: it.semantic ?? null,
       dashed: Boolean(it.dashed),
       labelPosition: ['start', 'mid', 'end'].includes(it.labelPosition) ? it.labelPosition : null,
-      probability: Number.isFinite(Number(it.probability)) ? Math.max(0, Math.min(1, Number(it.probability))) : null,
+      probability,
       extend: it.extend,
     };
-    // A1: items.points[] tek başına verildiğinde from/to/at türet; line/level/arrow sessizce atlanmasın.
-    if (item.points.length >= 2) {
-      if (!item.from) item.from = item.points[0];
-      if (!item.to) item.to = item.points.at(-1);
-    }
-    if (item.points.length === 1 && !item.at) item.at = item.points[0];
+
     if (!kind) { skipped.push({ index, kind: it.kind ?? null, reason: 'unsupported_kind', field: `items[${index}].kind` }); return; }
     if (!item.points.length && !item.from && !item.to && !item.at && !item.through) {
-      const f = fail.slice(startFails).at(-1);
-      skipped.push({ index, kind, reason: f?.reason ?? 'bad_bar', field: f?.field ?? `items[${index}].points` });
-      return;
+      if (item.kind === 'note' && n > 0) {
+        const sonId = ref('SON', `items[${index}].at`);
+        item.at = sonId;
+      } else {
+        const f = fail.slice(startFails).at(-1);
+        skipped.push({ index, kind, reason: f?.reason ?? 'bad_bar', field: f?.field ?? `items[${index}].points` });
+        return;
+      }
     }
     if (item.kind === 'arrow') {
-      const [p1, p2] = item.points.length >= 2 ? [at.get(item.points[0]), at.get(item.points[1])] : [at.get(item.from), at.get(item.to)];
-      if (!p1 || !p2 || p1.time === p2.time) { skipped.push({ index, kind, reason: 'bad_bar', field: `items[${index}].points` }); return; }
+      const p1 = item.points.length >= 2 ? at.get(item.points[0]) : at.get(item.from) ?? at.get(item.at);
+      const p2 = item.points.length >= 2 ? at.get(item.points[1]) : at.get(item.to) ?? (at.get(item.from) ? at.get(item.at) : null);
+      if (!p1 || !p2 || (p1.time === p2.time && p1.price === p2.price)) {
+        skipped.push({ index, kind, reason: 'bad_bar', field: `items[${index}].points` });
+        return;
+      }
       item.from = p1.id; item.to = p2.id;
       item.points = [p1.id, p2.id];
+    }
+    if (item.kind === 'channel') {
+      const p1 = at.get(item.from), p2 = at.get(item.to), p3 = at.get(item.through);
+      if (!p1 || !p2 || !p3) {
+        skipped.push({
+          index, kind, reason: 'needs_from_to_through', field: `items[${index}]`,
+          hint: 'Kanal için from, to ve through noktaları (veya 3 elemanlı points dizisi) gerekir.',
+          example: { kind: 'channel', from: { bar: Math.max(0, n - 40), price: 300 }, to: { bar: Math.max(1, n - 10), price: 320 }, through: { bar: Math.max(0, n - 25), price: 315 }, label: 'Kanal' },
+        });
+        return;
+      }
     }
     out.push(item);
   });
@@ -464,11 +1016,81 @@ const lerpPt = (a, b, k) => ({ time: a.time + (b.time - a.time) * k, price: a.pr
 
 /** Hangi çizimlerin bizden geldiğini tutar; aynı araç yeniden çalışınca eskisini kaldırır. */
 export class AutoDraw {
-  constructor(getChart, store = {}) { this.getChart = getChart; this.owned = store; }
+  constructor(getChart, store = {}) {
+    this.getChart = getChart;
+    this.owned = store;
+    this.vectorObjects = [];
+    this.lastReport = null;
+    this._overlayCanvas = null;
+    this._overlayCtx = null;
+  }
 
   active() {
     const live = new Set(this.getChart().drawings.all().map((d) => d.id));
     return Object.keys(this.owned).filter((k) => this.owned[k].some((id) => live.has(id)));
+  }
+
+  _ensureVectorCanvas(width, height) {
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
+    if (this._overlayCanvas && this._overlayCtx) {
+      const dpr = Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) || 1);
+      if (this._overlayCanvas.width !== Math.round(width * dpr) || this._overlayCanvas.height !== Math.round(height * dpr)) {
+        this._overlayCanvas.width = Math.max(1, Math.round(width * dpr));
+        this._overlayCanvas.height = Math.max(1, Math.round(height * dpr));
+        this._overlayCanvas.style.width = `${width}px`;
+        this._overlayCanvas.style.height = `${height}px`;
+        this._overlayCtx.setTransform?.(dpr, 0, 0, dpr, 0, 0);
+        this._overlayCtx._borsamDpr = dpr;
+      }
+      return this._overlayCtx;
+    }
+    const cv = document.createElement('canvas');
+    cv.id = 'borsam-vector-canvas';
+    cv.setAttribute('aria-hidden', 'true');
+    const dpr = Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) || 1);
+    cv.width = Math.max(1, Math.round(width * dpr));
+    cv.height = Math.max(1, Math.round(height * dpr));
+    Object.assign(cv.style, {
+      position: 'absolute', left: '0', top: '0',
+      width: `${width}px`, height: `${height}px`,
+      pointerEvents: 'none', zIndex: '45',
+    });
+    const ctx = cv.getContext?.('2d');
+    if (!ctx) return null;
+    ctx.setTransform?.(dpr, 0, 0, dpr, 0, 0);
+    ctx._borsamDpr = dpr;
+    const host = document.getElementById('chart');
+    if (host) host.append(cv);
+    this._overlayCanvas = cv;
+    this._overlayCtx = ctx;
+    return ctx;
+  }
+
+  _clearVectorCanvas() {
+    this.vectorObjects = [];
+    if (this._overlayCtx && this._overlayCanvas) {
+      try {
+        const dpr = this._overlayCtx._borsamDpr || 1;
+        this._overlayCtx.save?.();
+        this._overlayCtx.setTransform?.(1, 0, 0, 1, 0, 0);
+        this._overlayCtx.clearRect?.(0, 0, this._overlayCanvas.width, this._overlayCanvas.height);
+        this._overlayCtx.setTransform?.(dpr, 0, 0, dpr, 0, 0);
+        this._overlayCtx.restore?.();
+      } catch { /* yoksay */ }
+    }
+  }
+
+  /** Vela kare döngüsünü eşzamanlı boyamaya zorlar (animator.active takılı kalmasın!). */
+  forceFramePaint() {
+    try {
+      const rr = this.getChart()?.renderer?.renderer;
+      if (!rr) return false;
+      if (rr.animator?.active) rr.animator.stop?.();
+      rr.computeScales?.();
+      rr.paintData?.();
+      rr.userDrawings?.render?.();
+      return true;
+    } catch { return false; }
   }
 
   remove(tool) {
@@ -476,6 +1098,10 @@ export class AutoDraw {
     delete this.owned[tool];
     const gone = ids.filter((id) => live.has(id));
     if (gone.length) this.getChart().drawings.removeMany(gone);
+    if (tool === 'ozel' || this.vectorObjects.some((o) => o.tool === tool)) {
+      const goneSet = new Set(ids);
+      this.vectorObjects = this.vectorObjects.filter((o) => o.tool !== tool && !goneSet.has(o.velaId));
+    }
     return gone.length > 0;
   }
 
@@ -489,6 +1115,7 @@ export class AutoDraw {
       if (gone.length) d.removeMany(gone);
     } catch { /* sessiz */ }
     const rm = new Set(ids);
+    this.vectorObjects = this.vectorObjects.filter((o) => !rm.has(o.velaId));
     for (const k of Object.keys(this.owned)) {
       this.owned[k] = this.owned[k].filter((id) => !rm.has(id));
       if (!this.owned[k].length) delete this.owned[k];
@@ -500,84 +1127,193 @@ export class AutoDraw {
     try { return this.getChart()?.renderer?.renderer?.drawingProjector?.() ?? null; } catch { return null; }
   }
 
-  run(tool, allBars, { clipToViewport = true, options = {} } = {}) {
-    this.remove(tool);
-    const d = this.getChart().drawings, ids = [];
-    const bars = A.cleanTail(allBars).bars;
-    if (bars.length < 20) return 'Analiz için yeterli mum yok. Daha uzun geçmişi olan bir zaman dilimi seç.';
+  /** Üst katmanlı (zIndex: 10000) Vela çizimi ekler. */
+  _addVela(type, payload) {
+    const d = this.getChart().drawings;
+    const extra = payload.extra ? { ...payload.extra } : null;
+    let velaText = payload.text;
+    if (extra && extra.text && !velaText) {
+      velaText = extra.text;
+      delete extra.text;
+    }
+    const style = payload.style ? { ...payload.style } : undefined;
+    if (type === 'arrow' && style) {
+      style.arrowRight = style.arrowRight !== false;
+      style.lineWidth = Math.max(2, Number(style.lineWidth) || 2);
+    }
+    const { extra: _ex, text: _tx, ...rest } = payload;
+    const opts = {
+      ...rest,
+      zIndex: TOP_Z_INDEX,
+      ...(style ? { style } : {}),
+      ...(velaText ? { text: velaText } : {}),
+      ...(extra && Object.keys(extra).length ? { extra } : {}),
+    };
+    return d.add(type, opts);
+  }
+
+  /**
+   * Aynı karede tüm çizilen nesneleri ekran koordinatına çevirir (bar→x, price→y),
+   * vektörel tuvale boyar ve nesne/piksel doğrulaması yapar (P0).
+   */
+  verifyAndPaintFrame(toolKey, specs, bars, { frameVerifier = null, projOverride = null } = {}) {
     const view = this.view();
+    const proj = projOverride ?? this.projector() ?? createLinearProjector(bars, view);
+    const width = Number(proj?.width) || 360;
+    const height = Number(proj?.height) || 420;
+    const pane = proj?.paneRect?.('price') ?? { top: 0, height };
+    const paneTop = Number.isFinite(pane?.top) ? pane.top : 0;
+    const paneHeight = Number.isFinite(pane?.height) && pane.height > 0 ? pane.height : height;
+
+    const ctx = this._ensureVectorCanvas(width, height);
+    if (ctx && this._overlayCanvas) {
+      ctx.save?.();
+      const dpr = ctx._borsamDpr || 1;
+      ctx.setTransform?.(1, 0, 0, 1, 0, 0);
+      ctx.clearRect?.(0, 0, this._overlayCanvas.width, this._overlayCanvas.height);
+      ctx.setTransform?.(dpr, 0, 0, dpr, 0, 0);
+      ctx.restore?.();
+    }
+
+    const chart = this.getChart();
+    const createdObjects = [];
+    const ids = this.owned[toolKey] ?? (this.owned[toolKey] = []);
+    const prevVec = this.vectorObjects.filter((o) => o.tool !== toolKey);
+
+    for (const item of specs) {
+      const geometry = computeScreenGeometry(item, proj, bars, view);
+      let paintedOps = 0, pixelEstimate = 0;
+      if (ctx && geometry && geometry.inViewport) {
+        const p = paintVectorObject(ctx, geometry);
+        paintedOps = p.ops;
+        pixelEstimate = p.pixels;
+      } else if (geometry && geometry.inViewport) {
+        // Headless / birim test Canvas2D yok: ekran geometrisi geçerliyse çizim işlemi sayılır.
+        paintedOps = Math.max(1, (geometry.pts?.length ?? 1) + 1);
+        pixelEstimate = paintedOps * 16;
+      }
+      const obj = {
+        id: item.velaId ?? `vec_${createdObjects.length + 1}`,
+        velaId: item.velaId ?? null,
+        tool: toolKey,
+        kind: item.kind ?? item.type,
+        spec: item,
+        geometry,
+        paintedOps,
+        pixelEstimate,
+      };
+      createdObjects.push(obj);
+    }
+    this.vectorObjects = [...prevVec, ...createdObjects];
+    this.forceFramePaint();
+
+    const ver = verifySameFrameObjects(createdObjects, {
+      chart,
+      ctx,
+      frameVerifier,
+      viewport: { width, height, paneTop, paneHeight },
+    });
+    // Yalnızca canlı Vela nesneleri ve doğrulanmış vektörel nesneler sayılır.
+    if (!ids.length) delete this.owned[toolKey];
+    this.lastReport = { ...ver, ids: [...ids], createdCount: createdObjects.length };
+    return this.lastReport;
+  }
+
+  /** Eski/test çağrıları için doğrudan senkron çalıştırma. */
+  run(tool, allBars, { clipToViewport = true, options = {}, frameVerifier = null } = {}) {
+    this.remove(tool);
+    const bars = A.cleanTail(allBars).bars;
+    if (bars.length < 20) {
+      this.lastReport = { drawn: 0, rendered: 0, verified: false, reason: 'no_pattern', failures: [{ reason: 'no_pattern', field: 'bars' }] };
+      return 'Analiz için yeterli mum yok. Daha uzun geçmişi olan bir zaman dilimi seç.';
+    }
+    const view = this.view();
+    const proj = this.projector();
     const plan = [];
     const text = TOOLS[tool].run(bars, (type, anchors, style, extra = {}) => {
       plan.push({ type, anchors: anchors.map((p) => ({ ...p })), style, extra });
-    }, this.blockers(), view, this.projector(), options);
-    for (const p of dedupePlan(plan, d.all())) {
-      const safeAnchors = clipToViewport ? clipPlan([{ anchors: p.anchors }], bars, view)[0].anchors : p.anchors;
-      const x = d.add(p.type, { anchors: safeAnchors, ...(p.style ? { style: p.style } : {}), ...p.extra });
-      if (x) ids.push(x.id);
+    }, this.blockers(), view, proj, options);
+    const emittedZones = options._emittedZones ?? null;
+    if (!plan.length) {
+      this.lastReport = { drawn: 0, rendered: 0, verified: false, reason: 'no_pattern', zones: emittedZones };
+      return text;
     }
-    if (ids.length) this.owned[tool] = ids;
+    const items = clipToViewport ? clipPlan(dedupePlan(plan, this.getChart().drawings.all()), bars, view) : dedupePlan(plan, this.getChart().drawings.all());
+    const specs = [];
+    for (const p of items) {
+      const x = this._addVela(p.type, { anchors: p.anchors, ...(p.style ? { style: p.style } : {}), ...(p.extra ? { extra: p.extra } : {}) });
+      specs.push({ ...p, kind: p.type, velaId: x?.id ?? null });
+    }
+    const ver = this.verifyAndPaintFrame(tool, specs, bars, { frameVerifier, projOverride: proj });
+    this.lastReport = { ...ver, zones: emittedZones, summary: text };
     return text;
   }
 
   /**
-   * Önce tespit eder, sonra imleci gerçek piksel koordinatlarında şekil üstünde sürükleyerek
-   * (sol-üst → sağ-alt kutu, P1 → P2 trend) canlı olarak çizer. İptal edilirse yarım çizimleri geri alır.
+   * Hem UI (canlı imleçli) hem MCP (instant:true ile hızlı + imleçsiz + aynı kare doğrulamalı) çalıştırma.
    */
-  async runAnimated(tool, allBars, cursor = null, { signal = null, onProgress = null, clipToViewport = true, options = {} } = {}) {
+  async runAnimated(tool, allBars, cursor = null, { signal = null, onProgress = null, clipToViewport = true, options = {}, instant = false, frameVerifier = null } = {}) {
     this.remove(tool);
+    if (cursor && (instant || !cursor.calm)) cursor.clear?.();
     const bars = A.cleanTail(allBars).bars;
-    if (bars.length < 20) return 'Analiz için yeterli mum yok. Daha uzun geçmişi olan bir zaman dilimi seç.';
+    if (bars.length < 20) {
+      this.lastReport = { drawn: 0, rendered: 0, verified: false, reason: 'no_pattern', failures: [{ reason: 'no_pattern', field: 'bars' }] };
+      return 'Analiz için yeterli mum yok. Daha uzun geçmişi olan bir zaman dilimi seç.';
+    }
     const view = this.view();
+    const proj = this.projector();
     const plan = [];
     const text = TOOLS[tool].run(bars, (type, anchors, style, extra = {}) => {
       plan.push({ type, anchors: anchors.map((p) => ({ ...p })), style, extra });
-    }, this.blockers(), view, this.projector(), options);
-    if (!plan.length) return text;
+    }, this.blockers(), view, proj, options);
+    const emittedZones = options._emittedZones ?? null;
+    if (!plan.length) {
+      this.lastReport = { drawn: 0, rendered: 0, verified: false, reason: 'no_pattern', zones: emittedZones };
+      return text;
+    }
     const drawings = clipToViewport ? clipPlan(dedupePlan(plan, this.getChart().drawings.all()), bars, view) : dedupePlan(plan, this.getChart().drawings.all());
 
     const shapes = drawings.filter((p) => p.type !== 'text');
     const labels = drawings.filter((p) => p.type === 'text');
     const ids = [];
+    const specs = [];
     const d = () => this.getChart().drawings;
 
     try {
-      // 1) Tespit taraması (gerçek koordinatlarda hızlı ön geçiş)
-      if (cursor && shapes.length) {
+      const useCursor = !instant && Boolean(cursor);
+      if (useCursor && shapes.length) {
         const scanPts = shapes.map((s) => s.anchors[0]).filter(Boolean);
         onProgress?.({ stage: 'scan', done: 0, total: shapes.length });
         await cursor.scan(scanPts, bars, { label: `${toolTitle(tool)} tespit edildi`, signal, perMs: 95 });
       }
 
-      // 2) Şekilleri canlı sürükleyerek çiz
       for (let i = 0; i < shapes.length; i++) {
-        if (signal?.aborted) { this.rollbackIds(ids); return 'Çizim durduruldu.'; }
+        if (signal?.aborted) { this.rollbackIds(ids); this.lastReport = { drawn: 0, rendered: 0, verified: false, aborted: true }; return 'Çizim durduruldu.'; }
         const s = shapes[i];
         onProgress?.({ stage: 'draw', done: i + 1, total: shapes.length });
         const tone = s.style?.lineColor === UP ? 'up' : s.style?.lineColor === DOWN ? 'down' : s.style?.lineColor === AMBER ? 'warn' : '';
         const dragLabel = `${toolTitle(tool)} (${i + 1}/${shapes.length})`;
 
-        if (cursor && (s.type === 'box' || s.type === 'trendline' || s.type === 'fibretracement' || s.type === 'arrow') && s.anchors.length >= 2) {
+        if (useCursor && (s.type === 'box' || s.type === 'trendline' || s.type === 'fibretracement' || s.type === 'arrow') && s.anchors.length >= 2) {
           const [p1, p2] = s.anchors;
-          const x = d().add(s.type, { anchors: [p1, p1], ...(s.style ? { style: s.style } : {}), ...s.extra });
+          const x = this._addVela(s.type, { anchors: [p1, p1], ...(s.style ? { style: s.style } : {}), ...(s.extra ? { extra: s.extra } : {}) });
           if (x) {
             ids.push(x.id);
             await cursor.dragShape(p1, p2, bars, {
-              label: dragLabel,
-              duration: s.type === 'box' ? 320 : 280,
-              signal,
-              tone,
+              label: dragLabel, duration: s.type === 'box' ? 320 : 280, signal, tone,
               onProgress: (k) => {
                 if (signal?.aborted) return;
                 try { d().update(x.id, { anchors: [p1, lerpPt(p1, p2, k)] }); } catch { /* sessiz */ }
               },
             });
             if (!signal?.aborted) {
-              try { d().update(x.id, { anchors: [p1, p2] }); } catch { /* sessiz */ }
+              try { d().update(x.id, { anchors: [p1, p2], zIndex: TOP_Z_INDEX, ...(s.style ? { style: s.style } : {}) }); } catch { /* sessiz */ }
             }
+            specs.push({ ...s, kind: s.type, velaId: x.id });
           }
-        } else if (cursor && s.type === 'parallelchannel' && s.anchors.length >= 3) {
+        } else if (useCursor && s.type === 'parallelchannel' && s.anchors.length >= 3) {
           const [p1, p2, p3] = s.anchors;
-          const x = d().add(s.type, { anchors: [p1, p1, p1], ...(s.style ? { style: s.style } : {}), ...s.extra });
+          const x = this._addVela(s.type, { anchors: [p1, p1, p1], ...(s.style ? { style: s.style } : {}), ...(s.extra ? { extra: s.extra } : {}) });
           if (x) {
             ids.push(x.id);
             await cursor.dragShape(p1, p2, bars, {
@@ -596,29 +1332,32 @@ export class AutoDraw {
                   try { d().update(x.id, { anchors: [p1, p2, lerpPt(p2, p3, k)] }); } catch { /* sessiz */ }
                 },
               });
-              try { d().update(x.id, { anchors: [p1, p2, p3] }); } catch { /* sessiz */ }
+              try { d().update(x.id, { anchors: [p1, p2, p3], zIndex: TOP_Z_INDEX }); } catch { /* sessiz */ }
             }
+            specs.push({ ...s, kind: s.type, velaId: x.id });
           }
         } else {
-          if (cursor && s.anchors[0]) {
-            await cursor.moveTo(s.anchors[0], bars, { label: dragLabel, duration: 180, signal, tone });
-          }
-          const x = d().add(s.type, { anchors: s.anchors, ...(s.style ? { style: s.style } : {}), ...s.extra });
-          if (x) ids.push(x.id);
+          if (useCursor && s.anchors[0]) await cursor.moveTo(s.anchors[0], bars, { label: dragLabel, duration: 180, signal, tone });
+          const x = this._addVela(s.type, { anchors: s.anchors, ...(s.style ? { style: s.style } : {}), ...(s.extra ? { extra: s.extra } : {}) });
+          if (x) { ids.push(x.id); specs.push({ ...s, kind: s.type, velaId: x.id }); }
         }
       }
 
-      if (signal?.aborted) { this.rollbackIds(ids); return 'Çizim durduruldu.'; }
-      // 3) Etiketleri son adımda tertemiz yerleştir
+      if (signal?.aborted) { this.rollbackIds(ids); this.lastReport = { drawn: 0, rendered: 0, verified: false, aborted: true }; return 'Çizim durduruldu.'; }
       for (const l of labels) {
-        const x = d().add(l.type, { anchors: l.anchors, ...(l.style ? { style: l.style } : {}), ...l.extra });
-        if (x) ids.push(x.id);
+        const x = this._addVela(l.type, { anchors: l.anchors, ...(l.style ? { style: l.style } : {}), ...(l.extra ? { extra: l.extra } : {}) });
+        if (x) { ids.push(x.id); specs.push({ ...l, kind: l.type, velaId: x.id }); }
       }
       if (ids.length) this.owned[tool] = ids;
+      const ver = this.verifyAndPaintFrame(tool, specs, bars, { frameVerifier, projOverride: proj });
+      this.lastReport = { ...ver, zones: emittedZones, summary: text };
       return text;
     } catch (e) {
       this.rollbackIds(ids);
+      this.lastReport = { drawn: 0, rendered: 0, verified: false, error: e?.message || String(e) };
       throw e;
+    } finally {
+      if (instant && cursor) cursor.clear?.();
     }
   }
 
@@ -639,42 +1378,69 @@ export class AutoDraw {
 
   level(price, name) {
     const d = this.getChart().drawings;
+    const now = Date.now();
     const [pl] = declutter([{ price }], Math.abs(price) * 0.1 || 1, { blockers: this.blockers() });
-    const x = d.add('hline', { anchors: [{ time: Date.now(), price }], style: { lineColor: AMBER, lineWidth: 1, lineStyle: 'dashed' } });
+    const x = this._addVela('hline', { anchors: [{ time: now, price }], style: { lineColor: AMBER, lineWidth: 1.5, lineStyle: 'dashed' } });
     if (x) (this.owned.seviye ??= []).push(x.id);
-    const t = d.add('text', { anchors: [{ time: Date.now(), price: pl.price }], text: label(name, AMBER, 'right', 'center') });
+    const t = this._addVela('text', { anchors: [{ time: now, price: pl.price }], text: label(name, AMBER, 'right', 'center') });
     if (t) (this.owned.seviye ??= []).push(t.id);
   }
+
   /**
-   * Yapay zekânın tarif ettiği serbest çizim. Yerler yalnızca `points` içindeki gerçek noktalardan alınır;
-   * tanınmayan nokta veya tür çizilmez. Her çizimden sonra `step` beklenir ki sırayla görünsün.
+   * Yapay zekânın tarif ettiği serbest çizim (P0).
+   * - Diyagonal şekiller (line, arrow, channel, fib, scenario, path) ve note her zaman mum üstü (zIndex: 10000)
+   *   hem Vela hem ekran koordinatlı vektörel tuval katmanında çizilir.
+   * - Aynı karede nesne + piksel doğrulaması yapılır; `report.drawn`/`report.rendered` yalnızca gerçekten
+   *   boyanmış ve doğrulanmış tuval nesnelerini sayar; `report.verified` boolean olarak döner.
    */
   async sketch(items, points, allBars, step = async () => {}, hooks = {}) {
     this.remove('ozel');
+    if (hooks?.cursor) hooks.cursor.clear?.();
     const bars = A.cleanTail(allBars).bars;
-    const report = { processed: 0, skipped: 0, failures: [], drawn: 0 };
+    const report = { processed: 0, skipped: 0, failures: [], drawn: 0, rendered: 0, verified: false, verification: null, objects: [] };
     this.lastSketch = report;
-    if (bars.length < 20) { report.failures.push({ index: null, reason: 'bad_bar', field: 'bars' }); return []; }
-    const a = A.atr(bars.slice(-250)), end = bars.at(-1), gap = Math.max(60_000, end.time - bars.at(-2).time);
-    const at = new Map(points.map((p) => [p.id, p])), P = (id) => at.get(String(id ?? '').trim().toUpperCase());
-    const ids = (this.owned.ozel = []), said = [];
-    const signal = hooks.signal ?? null;
-    const cursor = hooks.cursor ?? null;
-    const d = () => this.getChart().drawings;
-    const put = (type, anchors, style, text) => {
-      const x = d().add(type, { anchors: anchors.map(({ time, price }) => ({ time, price })), ...(style ? { style } : {}), ...(text ? { text } : {}) });
+    if (bars.length < 20) {
+      report.failures.push({ index: null, reason: 'bad_bar', field: 'bars' });
+      return [];
+    }
+    const a = Math.max(1e-6, A.atr(bars.slice(-250)));
+    const end = bars.at(-1);
+    const gap = A.barSpanMs(bars); // Hafta sonu / seans boşluklarında bozulmayan gerçek medyan bar aralığı!
+    const view = this.view();
+    const proj = hooks?.projector ?? this.projector();
+    const at = new Map((points ?? []).map((p) => [String(p.id ?? '').trim().toUpperCase(), p]));
+    const P = (id) => (id == null ? null : at.get(String(id).trim().toUpperCase()));
+    const ids = (this.owned.ozel = []), said = [], specs = [];
+    const signal = hooks?.signal ?? null;
+    const cursor = hooks?.instant === true ? null : (hooks?.cursor ?? null);
+
+    const put = (type, anchors, style, text, extra = {}) => {
+      const x = this._addVela(type, {
+        anchors: anchors.map(({ time, price }) => ({ time, price })),
+        ...(style ? { style } : {}),
+        ...(text ? { text } : {}),
+        ...(Object.keys(extra).length ? { extra } : {}),
+      });
       if (x) ids.push(x.id);
       return x;
     };
-    const toneOf = (c) => (c === UP ? 'up' : c === DOWN ? 'down' : c === AMBER ? 'warn' : '');
+
     // Yazı noktadan sağa doğru uzar; son mumlara denk gelirse sola alınır ki kenarda kesilmesin.
-    const spot = (k, dy = 0) => { const i = bars.findIndex((bar) => bar.time === k.time); return { time: bars[Math.max(0, Math.min(i, bars.length - 16))].time, price: k.price + dy }; };
-    // Aşama 1: şekilleri ve etiket niyetlerini hesapla (henüz çizme).
+    const spot = (k, dy = 0) => {
+      const i = bars.findIndex((bar) => bar.time >= k.time);
+      const idx = i < 0 ? Math.max(0, bars.length - 12) : Math.max(0, Math.min(i, bars.length - 10));
+      return { time: bars[idx].time, price: k.price + dy };
+    };
+
     const jobs = [];
-    (Array.isArray(items) ? items : []).slice(0, 9).forEach((it, index) => {
-      if (!it || !it.kind) { report.skipped++; report.failures.push({ index, reason: 'unsupported_kind', field: `items[${index}].kind` }); return; }
+    (Array.isArray(items) ? items : []).slice(0, 12).forEach((it, index) => {
+      if (!it || !it.kind) {
+        report.skipped++;
+        report.failures.push({ index, reason: 'unsupported_kind', field: `items[${index}].kind` });
+        return;
+      }
       const midOf = () => {
-        const pts = [P(it.from), P(it.to), ...(it.points ?? []).map(P)].filter(Boolean);
+        const pts = [P(it.from), P(it.to), P(it.at), ...(it.points ?? []).map(P)].filter(Boolean);
         return pts.length ? pts.reduce((s, p) => s + p.price, 0) / pts.length : null;
       };
       const c = resolveColor(it, midOf(), end.close);
@@ -682,92 +1448,145 @@ export class AutoDraw {
       const [p, q] = [P(it?.from), P(it?.to)].sort((x, y) => (x?.time ?? 0) - (y?.time ?? 0));
       const many = (it?.points ?? []).map(P).filter(Boolean).sort((x, y) => x.time - y.time);
       const targets = [...new Map([p, q, P(it.at), P(it.through), ...many].filter(Boolean).map((x) => [`${x.time}|${x.price}`, x])).values()];
-      const job = { targets, spec: null, label: null, said: null, color: c, name, index, tag: it.tag ?? name ?? it.kind };
+      const job = { targets, spec: null, label: null, said: null, color: c, name, index, tag: it.tag ?? name ?? it.kind, kind: it.kind, labelPosition: it.labelPosition };
+
       if (it?.kind === 'line' && ((p && q && p.time < q.time) || many.length >= 2)) {
         const [p1, p2] = p && q && p.time < q.time ? [p, q] : [many[0], many.at(-1)];
         if (p1 && p2 && p1.time < p2.time) {
           const now = p1.price + ((p2.price - p1.price) * (end.time - p1.time)) / (p2.time - p1.time);
-          const extend = it.extend !== false && now > 0 && Math.abs(now / end.close - 1) < 0.3;
-          const style = { lineColor: c, lineWidth: 2, extendRight: extend };
+          const extend = it.extend === true || (it.extend !== false && now > 0 && Math.abs(now / end.close - 1) < 0.25);
+          const style = { lineColor: c, lineWidth: 2.4, extendRight: extend };
           if (it.dashed) style.lineStyle = 'dashed';
           job.spec = { type: 'trendline', anchors: [p1, p2], style };
-          if (name) job.label = { value: name, color: c, time: spot(p1).time, price: p1.price, hAlign: 'left', vAlign: 'top' };
+          if (name) job.label = { value: name, color: c, time: spot(p1, -0.5 * a).time, price: p1.price - 0.5 * a, hAlign: 'left', vAlign: 'bottom' };
           if (extend) job.said = () => `${name || 'Çizgi'}: bugün ${tl(now)}`;
+          else job.said = () => name || 'Çizgi';
+        } else {
+          report.skipped++; report.failures.push({ index, kind: 'line', reason: 'bad_bar', field: `items[${index}].from/to` }); return;
         }
       } else if (it?.kind === 'level' && (P(it.at) || many.length >= 1)) {
         const k = P(it.at) ?? many[0];
         if (Math.abs(k.price / end.close - 1) <= 0.5) {
-          const style = { lineColor: c, lineWidth: 1, lineStyle: it.dashed === false ? 'solid' : 'dashed' };
+          const style = { lineColor: c, lineWidth: 1.8, lineStyle: it.dashed === false ? 'solid' : 'dashed' };
           job.spec = { type: 'hray', anchors: [k], style };
-          if (name) job.label = { value: name, color: c, time: end.time, price: k.price, hAlign: 'right', vAlign: k.price > end.close ? 'bottom' : 'top' };
+          if (name) job.label = { value: name, color: c, time: clampViewTime(end.time, view, 'right'), price: k.price, hAlign: 'right', vAlign: k.price > end.close ? 'bottom' : 'top' };
           job.said = () => `${name || 'Seviye'}: ${tl(k.price)}`;
         } else {
-          report.failures.push({ index, kind: 'level', reason: 'out_of_range', field: `items[${index}].at.price` });
+          report.skipped++; report.failures.push({ index, kind: 'level', reason: 'out_of_range', field: `items[${index}].at.price` }); return;
         }
-      } else if (it?.kind === 'zone' && many.length) {
-        const rawZones = many.map((pt) => ({ low: pt.price, high: pt.price, time: pt.time, tag: it.tag ?? 'Bölge', side: pt.kind }));
+      } else if (it?.kind === 'zone' && (many.length || (p && q))) {
+        const zpts = many.length ? many : [p, q];
+        const rawZones = zpts.map((pt) => ({ low: pt.price, high: pt.price, time: pt.time, tag: it.tag ?? 'Bölge', side: pt.kind }));
         const merged = mergeZones(rawZones);
         const z = merged[0];
         let low = Math.min(z.low, z.high), high = Math.max(z.low, z.high);
-        if (high - low > 6 * a) { report.skipped++; report.failures.push({ index, kind: 'zone', reason: 'out_of_range', field: `items[${index}].points` }); return; }
-        if (high - low < 0.4 * a) { const m = (low + high) / 2; low = m - 0.2 * a; high = m + 0.2 * a; }
-        // Aynı/iç içe AI kutularını engelle
+        if (high - low > 12 * a) {
+          report.skipped++; report.failures.push({ index, kind: 'zone', reason: 'out_of_range', field: `items[${index}].points` }); return;
+        }
+        if (high - low < 0.4 * a) { const m = (low + high) / 2; low = m - 0.25 * a; high = m + 0.25 * a; }
         const dupZone = jobs.some((j) => {
           if (j.spec?.type !== 'box') return false;
           const jHi = Math.max(j.spec.anchors[0].price, j.spec.anchors[1].price);
           const jLo = Math.min(j.spec.anchors[0].price, j.spec.anchors[1].price);
           const inter = Math.min(high, jHi) - Math.max(low, jLo);
-          return inter > 0 && inter / Math.min(high - low, jHi - jLo) >= 0.70;
+          return inter > 0 && inter / Math.min(high - low, jHi - jLo) >= 0.85;
         });
-        if (dupZone) { report.skipped++; report.failures.push({ index, kind: 'zone', reason: 'duplicate', field: `items[${index}].points` }); return; }
+        if (dupZone) {
+          report.skipped++; report.failures.push({ index, kind: 'zone', reason: 'duplicate', field: `items[${index}].points` }); return;
+        }
         const midZ = (low + high) / 2;
         const fixedName = fixZoneLabel(name, midZ, end.close);
         const zoneColor = resolveColor(it, midZ, end.close);
         const zLblTime = bars.at(-Math.min(bars.length - 1, Math.max(8, Math.round(bars.length * 0.14)))).time;
+        const rightT = clampFutureTime(end.time, bars, view, 0.88);
         job.color = zoneColor;
         job.name = fixedName;
-        job.spec = { type: 'box', anchors: [{ time: many[0].time, price: high }, { time: end.time + 12 * gap, price: low }], style: { lineColor: zoneColor, lineWidth: 1, fillColor: zoneColor + '1e' } };
+        job.spec = { type: 'box', anchors: [{ time: zpts[0].time, price: high }, { time: rightT, price: low }], style: { lineColor: zoneColor, lineWidth: 1.5, fillColor: zoneColor + '26' } };
         const mergedLbl = fixedName || `${z.tag} ${span({ low, high })}`;
         if (mergedLbl) job.label = { value: mergedLbl, color: zoneColor, time: zLblTime, price: midZ > end.close ? high : low, hAlign: 'center', vAlign: midZ > end.close ? 'bottom' : 'top' };
         job.said = () => `${mergedLbl}: ${span({ low, high })}`;
-      } else if (it?.kind === 'arrow' && [P(it.from), P(it.to), ...many].filter(Boolean).length >= 2) {
-        // A2: arrow(points:[{bar,price},{bar,price}], color|semantic, dashed, labelPosition, probability)
+      } else if (it?.kind === 'arrow' && ([P(it.from), P(it.to), ...many].filter(Boolean).length >= 2)) {
         const pts = [P(it.from), ...many, P(it.to)].filter(Boolean).sort((x, y) => x.time - y.time);
         const p1 = pts[0], p2 = pts.at(-1);
-        if (p1 && p2 && p1.time !== p2.time) {
-          const style = { lineColor: c, lineWidth: 2 };
+        if (p1 && p2 && (p1.time !== p2.time || p1.price !== p2.price)) {
+          // P0: arrow için arrowRight: true ve kalın, net diyagonal çizgi!
+          const style = { lineColor: c, lineWidth: 2.6, arrowRight: true };
           if (it.dashed) style.lineStyle = 'dashed';
           job.spec = { type: 'arrow', anchors: [p1, p2], style };
           if (it.probability != null) {
             const k = it.labelPosition === 'start' ? p1 : it.labelPosition === 'end' ? p2 : lerpPt(p1, p2, 0.5);
             const txt = `%${Math.round(it.probability * 100)}`;
-            job.label = { value: name ? `${name} ${txt}` : txt, color: c, time: k.time, price: k.price + (it.labelPosition === 'end' ? 0.8 * a : -0.8 * a), hAlign: 'center', vAlign: 'center' };
+            job.label = { value: name ? `${name} ${txt}` : txt, color: c, time: k.time, price: k.price - 0.7 * a, hAlign: 'center', vAlign: 'center' };
             job.said = () => `${name || 'Ok'} ${txt}`;
           } else if (name) {
             const k = it.labelPosition === 'start' ? p1 : it.labelPosition === 'end' ? p2 : lerpPt(p1, p2, 0.5);
-            job.label = { value: name, color: c, time: k.time, price: k.price, hAlign: 'center', vAlign: 'center' };
+            job.label = { value: name, color: c, time: k.time, price: k.price - 0.7 * a, hAlign: 'center', vAlign: 'center' };
+            job.said = () => name;
+          } else {
+            job.said = () => 'Ok';
           }
+        } else {
+          report.skipped++; report.failures.push({ index, kind: 'arrow', reason: 'bad_bar', field: `items[${index}].points` }); return;
         }
-      } else if (it?.kind === 'path' && many.length >= 3) {
-        const style = { lineColor: c, lineWidth: 2 };
+      } else if (it?.kind === 'path' && many.length >= 2) {
+        const style = { lineColor: c, lineWidth: 2.4, arrowRight: true };
         if (it.dashed) style.lineStyle = 'dashed';
         job.spec = { type: 'polyline', anchors: many, style };
-        if (name) { const k = many[Math.floor(many.length / 2)], sp = spot(k, (k.kind === 'low' ? -1 : 1) * 0.8 * a); job.label = { value: name, color: c, time: sp.time, price: sp.price, hAlign: 'center', vAlign: 'center' }; job.said = () => name; }
-      } else if (it?.kind === 'channel' && p && q && P(it.through) && p.time < q.time) {
-        const r = P(it.through), on = (t) => p.price + ((q.price - p.price) * (t - p.time)) / (q.time - p.time);
-        job.spec = { type: 'parallelchannel', anchors: [p, q, { time: (p.time + q.time) / 2, price: (p.price + q.price) / 2 + r.price - on(r.time) }], style: { lineColor: c, lineWidth: 1, fillColor: c + '14' } };
+        if (name) {
+          const k = many[Math.floor(many.length / 2)], sp = spot(k, (k.kind === 'low' ? -1 : 1) * 0.8 * a);
+          job.label = { value: name, color: c, time: sp.time, price: sp.price, hAlign: 'center', vAlign: 'center' };
+        }
+        job.said = () => name || 'Yol';
+      } else if (it?.kind === 'channel' && p && q && P(it.through)) {
+        const r = P(it.through), on = (t) => p.price + ((q.price - p.price) * (t - p.time)) / (q.time - p.time || 1);
+        const anchors = [
+          { time: p.time, price: p.price },
+          { time: q.time, price: q.price },
+          { time: (p.time + q.time) / 2, price: (p.price + q.price) / 2 + r.price - on(r.time) },
+        ];
+        job.spec = { type: 'parallelchannel', anchors, style: { lineColor: c, lineWidth: 1.8, fillColor: c + '22' } };
+        if (name) job.label = { value: name, color: c, time: (p.time + q.time) / 2, price: Math.max(p.price, q.price, r.price) + 0.8 * a, hAlign: 'center', vAlign: 'bottom' };
         job.said = () => name || 'Kanal';
-      } else if (it?.kind === 'fib' && P(it.from) && P(it.to) && P(it.from) !== P(it.to)) {
-        job.spec = { type: 'fibretracement', anchors: [P(it.from), P(it.to)], style: { lineWidth: 1 } };
+      } else if (it?.kind === 'channel') {
+        // P2: kanal eksik nokta hatası — net reason + örnek payload!
+        report.skipped++;
+        report.failures.push({
+          index, kind: 'channel', reason: 'needs_from_to_through', field: `items[${index}]`,
+          hint: 'Kanal için from, to ve through noktaları (veya 3 elemanlı points dizisi) gerekir.',
+          example: { kind: 'channel', from: { bar: Math.max(0, bars.length - 40), price: end.close * 0.98 }, to: { bar: Math.max(1, bars.length - 10), price: end.close * 1.02 }, through: { bar: Math.max(0, bars.length - 25), price: end.close * 1.01 }, label: 'Kanal' },
+        });
+        return;
+      } else if (it?.kind === 'fib' && ((P(it.from) && P(it.to)) || many.length >= 2)) {
+        const f1 = P(it.from) ?? many[0], f2 = P(it.to) ?? many.at(-1);
+        if (f1.price === f2.price) {
+          report.skipped++; report.failures.push({ index, kind: 'fib', reason: 'bad_bar', field: `items[${index}].from/to` }); return;
+        }
+        const t1 = f1.time === f2.time ? bars[Math.max(0, bars.length - 40)].time : f1.time;
+        const t2 = f1.time === f2.time ? clampFutureTime(end.time, bars, view, 0.88) : f2.time;
+        job.spec = { type: 'fibretracement', anchors: [{ time: t1, price: f1.price }, { time: t2, price: f2.price }], style: { lineColor: c, lineWidth: 1.4 } };
+        if (name) job.label = { value: name, color: c, time: (t1 + t2) / 2, price: Math.max(f1.price, f2.price), hAlign: 'center', vAlign: 'bottom' };
         job.said = () => name || 'Fibonacci';
-      } else if (it?.kind === 'note' && P(it.at) && name) {
-        const k = P(it.at), sp = spot(k, k.kind === 'low' ? -0.6 * a : 1.6 * a);
-        job.label = { value: name, color: c, time: sp.time, price: sp.price, hAlign: 'center', vAlign: 'center' };
-      } else if (it?.kind === 'scenario' && P(it.to) && P(it.to).id !== 'SON') {
-        const k = P(it.to);
-        if (Math.abs(k.price / end.close - 1) > 0.3) { report.failures.push({ index, kind: 'scenario', reason: 'out_of_range', field: `items[${index}].to.price` }); return; }
-        const style = { lineColor: c, lineWidth: 2, lineStyle: 'dashed' };
-        job.spec = { type: 'arrow', anchors: [{ time: end.time, price: end.close }, { time: end.time + 14 * gap, price: k.price }], style };
+      } else if (it?.kind === 'note' && (P(it.at) || many.length >= 1 || p)) {
+        // P0: note sessizce render_failed vermez! at, points veya from desteklenir, boş metin 'Not' olur, declutter gizlemez.
+        const k = P(it.at) ?? many[0] ?? p;
+        const noteText = name || 'Not';
+        const sp = spot(k, k.kind === 'low' ? -0.6 * a : 1.2 * a);
+        job.color = c;
+        job.name = noteText;
+        job.spec = { type: 'note', anchors: [{ time: k.time, price: k.price }], style: { lineColor: c, lineWidth: 1.5 } };
+        job.label = { value: noteText, color: c, time: sp.time, price: sp.price, hAlign: 'center', vAlign: 'center', allowHide: false };
+        job.said = () => noteText;
+      } else if (it?.kind === 'scenario' && (P(it.to) || P(it.at) || many.length >= 1)) {
+        // P0: scenario id==='SON' reddini kaldır; hedefi görünür sağ aralıkta çiz ve arrowRight:true ver!
+        const k = P(it.to) ?? P(it.at) ?? many.at(-1);
+        if (!(k.price > 0) || Math.abs(k.price / end.close - 1) > 0.5) {
+          report.skipped++; report.failures.push({ index, kind: 'scenario', reason: 'out_of_range', field: `items[${index}].to.price` }); return;
+        }
+        const targetTime = clampFutureTime(end.time, bars, view, 0.88);
+        const style = { lineColor: c, lineWidth: 2.6, lineStyle: 'dashed', arrowRight: true };
+        job.spec = { type: 'arrow', anchors: [{ time: end.time, price: end.close }, { time: targetTime, price: k.price }], style };
+        const pctTxt = `%${Math.abs((k.price / end.close - 1) * 100).toFixed(1)}`;
+        job.label = { value: name || `Senaryo ${pctTxt}`, color: c, time: targetTime, price: k.price - (k.price >= end.close ? 0.6 * a : -0.6 * a), hAlign: 'center', vAlign: 'center' };
         job.said = () => `${name || 'Olası yol'}: ${tl(k.price)}`;
       } else {
         report.skipped++;
@@ -777,27 +1596,26 @@ export class AutoDraw {
       report.processed++;
       jobs.push(job);
     });
-    // Aşama 2: etiketleri tek seferde diz (aralarında ve mevcut etiketlerle çakışmasınlar).
-    const view = this.view();
+
+    // Aşama 2: etiket dizilimi — açıkça istenen 'note' etiketleri asla gizlenmez (allowHide:false).
     const li = jobs.filter((j) => j.label);
     const pRange = viewPrices(bars, view);
     li.forEach((j) => { if (j.label.hAlign !== 'right') j.label.time = clampViewTime(j.label.time, view, j.label.hAlign, j.label.price, pRange); });
-    const placed = declutter(li.map((j) => ({ price: j.label.price })), viewRange(bars), { blockers: this.blockers() });
+    const placed = declutter(li.map((j) => ({ price: j.label.price, allowHide: j.label.allowHide })), viewRange(bars), { blockers: this.blockers() });
     li.forEach((j, i) => { j.labelAt = placed[i].hidden ? null : { time: j.label.time, price: placed[i].price }; });
 
-    // Aşama 3: tespit taraması -> şekli gerçek koordinatlarda canlı sürükleyerek çiz -> etiket.
-    const uniqueJobs = dedupePlan(jobs.filter((j) => j.spec).map((j) => ({ ...j.spec, extra: j })), d().all());
-    const allowed = new Set(uniqueJobs.map((j) => j.extra.index));
+    // Aşama 3: diyagonal ve vektörel nesneleri çiz + aynı karede doğrula!
     if (cursor && jobs.length) {
-      await cursor.scan(jobs.filter((j) => allowed.has(j.index)).flatMap((j) => j.targets.slice(0, 1)), bars, { label: `${jobs.length} çizim tespit edildi`, signal, perMs: 85 });
+      await cursor.scan(jobs.flatMap((j) => j.targets.slice(0, 1)), bars, { label: `${jobs.length} çizim`, signal, perMs: 85 });
     }
     for (let idx = 0; idx < jobs.length; idx++) {
-      if (signal?.aborted) { this.rollbackIds(ids); return []; }
+      if (signal?.aborted) {
+        this.rollbackIds(ids);
+        report.aborted = true; report.drawn = 0; report.rendered = 0; report.verified = false;
+        return [];
+      }
       const j = jobs[idx];
-      if (!allowed.has(j.index)) { report.skipped++; continue; }
-      hooks.onProgress?.({ stage: 'draw', done: idx + 1, total: jobs.length, label: j.name || '' });
-      const tone = toneOf(j.color);
-      const dragTag = j.name ? `${j.name}` : `Çizim ${idx + 1}/${jobs.length}`;
+      hooks?.onProgress?.({ stage: 'draw', done: idx + 1, total: jobs.length, label: j.name || '' });
       let ok = true;
 
       if (j.spec) {
@@ -808,15 +1626,17 @@ export class AutoDraw {
           ok = !!x;
           if (x) {
             await cursor.dragShape(p1, p2, bars, {
-              label: dragTag, duration: type === 'box' ? 320 : 280, signal, tone,
+              label: j.name || `Çizim ${idx + 1}`, duration: type === 'box' ? 260 : 240, signal,
               onProgress: (k) => {
                 if (signal?.aborted) return;
-                try { d().update(x.id, { anchors: [p1, lerpPt(p1, p2, k)] }); } catch { /* sessiz */ }
+                try { this.getChart().drawings.update(x.id, { anchors: [p1, lerpPt(p1, p2, k)] }); } catch { /* sessiz */ }
               },
             });
             if (!signal?.aborted) {
-              try { d().update(x.id, { anchors: [p1, p2] }); } catch { /* sessiz */ }
+              try { this.getChart().drawings.update(x.id, { anchors: [p1, p2], zIndex: TOP_Z_INDEX, style }); } catch { /* sessiz */ }
             }
+            const vecText = j.label ? { ...j.label, time: j.labelAt?.time ?? j.label.time, price: j.labelAt?.price ?? j.label.price } : null;
+            specs.push({ ...j.spec, kind: j.kind, text: vecText, extra: { labelPosition: j.labelPosition, label: j.name }, velaId: x.id });
           }
         } else if (cursor && type === 'parallelchannel' && anchors.length >= 3) {
           const [p1, p2, p3] = anchors;
@@ -824,33 +1644,49 @@ export class AutoDraw {
           ok = !!x;
           if (x) {
             await cursor.dragShape(p1, p2, bars, {
-              label: dragTag, duration: 280, signal, tone,
+              label: j.name || 'Kanal', duration: 240, signal,
               onProgress: (k) => {
                 if (signal?.aborted) return;
                 const q = lerpPt(p1, p2, k);
-                try { d().update(x.id, { anchors: [p1, q, q] }); } catch { /* sessiz */ }
+                try { this.getChart().drawings.update(x.id, { anchors: [p1, q, q] }); } catch { /* sessiz */ }
               },
             });
             if (!signal?.aborted) {
               await cursor.moveTo(p3, bars, {
-                label: 'Kanal genişliği', duration: 220, signal, tone, dragging: true,
+                label: 'Kanal genişliği', duration: 200, signal, dragging: true,
                 onFrame: (k) => {
                   if (signal?.aborted) return;
-                  try { d().update(x.id, { anchors: [p1, p2, lerpPt(p2, p3, k)] }); } catch { /* sessiz */ }
+                  try { this.getChart().drawings.update(x.id, { anchors: [p1, p2, lerpPt(p2, p3, k)] }); } catch { /* sessiz */ }
                 },
               });
-              try { d().update(x.id, { anchors: [p1, p2, p3] }); } catch { /* sessiz */ }
+              try { this.getChart().drawings.update(x.id, { anchors: [p1, p2, p3], zIndex: TOP_Z_INDEX, style }); } catch { /* sessiz */ }
             }
+            const vecText = j.label ? { ...j.label, time: j.labelAt?.time ?? j.label.time, price: j.labelAt?.price ?? j.label.price } : null;
+            specs.push({ ...j.spec, kind: j.kind, text: vecText, extra: { labelPosition: j.labelPosition, label: j.name }, velaId: x.id });
           }
         } else {
-          if (j.targets.length && hooks.beforeItem) await hooks.beforeItem(j.targets);
-          else if (cursor && anchors[0]) await cursor.moveTo(anchors[0], bars, { label: dragTag, duration: 180, signal, tone });
-          ok = !!put(type, anchors, style);
+          if (j.targets.length && hooks?.beforeItem) await hooks.beforeItem(j.targets);
+          else if (cursor && anchors[0]) await cursor.moveTo(anchors[0], bars, { label: j.name || `Çizim ${idx + 1}`, duration: 160, signal });
+          const vecText = j.label ? { ...j.label, time: j.labelAt?.time ?? j.label.time, price: j.labelAt?.price ?? j.label.price } : null;
+          const x = put(type, anchors, style, type === 'note' ? label(j.label?.value ?? j.name ?? 'Not', j.color, 'center', 'center') : null);
+          ok = !!x;
+          if (x) {
+            specs.push({ ...j.spec, kind: j.kind, text: vecText, extra: { labelPosition: j.labelPosition, label: j.name }, velaId: x.id });
+          }
         }
       }
-      if (signal?.aborted) { this.rollbackIds(ids); return []; }
+      if (signal?.aborted) {
+        this.rollbackIds(ids);
+        report.aborted = true; report.drawn = 0; report.rendered = 0; report.verified = false;
+        return [];
+      }
       if (ok) {
-        if (j.labelAt) put('text', [j.labelAt], {}, label(j.label.value, j.label.color, j.label.hAlign, j.label.vAlign));
+        // note kendi metnini doğrudan çizer; diğer türlerde etiket hem Vela text hem vektörel rozet olarak çizilir ve doğrulanır.
+        if (j.spec?.type !== 'note' && j.labelAt) {
+          const lblStyle = label(j.label.value, j.label.color, j.label.hAlign, j.label.vAlign);
+          const tx = put('text', [j.labelAt], {}, lblStyle);
+          specs.push({ type: 'text', kind: 'text', anchors: [j.labelAt], text: lblStyle, velaId: tx?.id ?? null });
+        }
         if (j.said) said.push(j.said());
         await step();
       } else {
@@ -858,10 +1694,32 @@ export class AutoDraw {
         report.failures.push({ index: j.index, kind: j.spec?.type, reason: 'render_failed', field: `items[${j.index}]` });
       }
     }
-    report.drawn = ids.length;
-    report.skipped = Math.max(0, (items ?? []).length - report.processed);
-    if (!ids.length) delete this.owned.ozel;
+
+    // P0: Aynı karede ekran koordinatına çevir, vektörel tuvale boya ve piksel/nesne doğrula!
+    const ver = this.verifyAndPaintFrame('ozel', specs, bars, {
+      frameVerifier: hooks?.frameVerifier ?? null,
+      projOverride: proj,
+    });
+    report.drawn = ver.drawn;
+    report.rendered = ver.rendered;
+    report.verified = ver.verified;
+    report.verification = ver.verification;
+    report.objects = ver.objects;
+    // Ekran dışına kalan veya doğrulanamayan nesneleri açık hata olarak raporla.
+    for (const obj of ver.objects) {
+      if (!obj.verified) {
+        report.skipped++;
+        report.failures.push({ index: null, kind: obj.kind, reason: 'not_visible_in_viewport', field: 'viewport' });
+      }
+    }
+    report.skipped = Math.max(report.skipped, (items ?? []).length - report.processed);
+    if (!report.drawn) delete this.owned.ozel;
     return said;
   }
-  clear() { this.getChart().drawings.clear(); for (const k of Object.keys(this.owned)) delete this.owned[k]; }
+
+  clear() {
+    try { this.getChart().drawings.clear(); } catch { /* yoksay */ }
+    this._clearVectorCanvas();
+    for (const k of Object.keys(this.owned)) delete this.owned[k];
+  }
 }

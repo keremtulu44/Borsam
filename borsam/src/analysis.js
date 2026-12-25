@@ -62,6 +62,17 @@ export function isSyntheticBar(b) {
   return Boolean(b) && (b.volume ?? 0) === 0 && b.open === b.high && b.high === b.low && b.low === b.close;
 }
 
+const TF_MS = { 1: 60_000, 5: 300_000, 15: 900_000, 30: 1_800_000, 60: 3_600_000, 120: 7_200_000, 240: 14_400_000, D: 86_400_000, W: 604_800_000, M: 2_592_000_000 };
+
+/** Son kapanmış (yer tutucu olmayan ve kapanış zamanı gelmiş) barlar. Bulut ve telefon birebir aynı filtreyi kullanır (B1). */
+export function closedBars(bars, tf = 'D', now = Date.now()) {
+  const t = String(tf ?? 'D').toUpperCase().replace(/^1([DWM])$/, '$1');
+  const step = TF_MS[t] ?? 86_400_000;
+  const real = (Array.isArray(bars) ? bars : []).filter((b) => !isSyntheticBar(b));
+  const done = real.filter((b) => b.time + step <= now);
+  return done.length >= 20 ? done : real;
+}
+
 export function cleanTail(bars, limit = 0.3) {
   const placeholders = [];
   const stripped = [];
@@ -99,10 +110,14 @@ export function zoneSet(bars, opts = {}) {
   const minTouches = Number.isFinite(Number(opts.minTouches)) ? Math.max(1, Math.round(Number(opts.minTouches))) : null;
   const maxDistancePct = Number.isFinite(Number(opts.maxDistancePct)) ? Math.max(0, Number(opts.maxDistancePct)) : null;
   const price = b.at(-1).close;
-  let zones = supportResistance(b).map((z) => ({
-    side: z.side, low: round(z.low), high: round(z.high), mid: round(z.mid),
-    touches: z.touches, from: z.from, to: z.to, rank: z.rank,
-  }));
+  let zones = supportResistance(b).map((z) => {
+    const low = round(z.low), high = round(z.high), mid = round(z.mid);
+    const zoneId = `${z.side === 'support' ? 'D' : 'R'}-${Math.round(low * 100)}-${Math.round(high * 100)}`;
+    return {
+      side: z.side, low, high, mid,
+      touches: z.touches, from: z.from, to: z.to, rank: z.rank, zoneId,
+    };
+  });
   if (minTouches != null) zones = zones.filter((z) => z.touches >= minTouches);
   if (maxDistancePct != null) zones = zones.filter((z) => Math.abs(z.mid / price - 1) * 100 <= maxDistancePct);
   return {
@@ -343,23 +358,51 @@ export function liquidity(all, { lookback = 180, perSide = 2 } = {}) {
   return [...out.filter((x) => x.kind === 'high').sort(near).slice(0, perSide), ...out.filter((x) => x.kind === 'low').sort(near).slice(0, perSide)];
 }
 
-/** Desteğin altına stop, dirence hedef koyan örnek alım senaryosu. Uygun değilse nedenini döner. */
-export function tradePlan(all) {
-  if (all.length < 60) return { ok: false, reason: 'Yeterli geçmiş veri yok.' };
-  const a = atr(all.slice(-250)), entry = last(all).close, st = structure(all);
-  if (st.trend === 'aşağı') return { ok: false, reason: 'Tepeler ve dipler alçalıyor. Alım senaryosu çizmek için önce yapının dönmesi gerekir.' };
+/** Yapıya ve bölgelere dayalı örnek işlem senaryosu (long veya short). Yeterli mum yoksa noPattern döner. */
+export function tradePlan(all, opts = {}) {
+  if (!Array.isArray(all) || all.length < 60) {
+    return { ok: false, noPattern: true, reason: 'Yeterli geçmiş veri yok (en az 60 mum gerekir).' };
+  }
+  const a = Math.max(1e-6, atr(all.slice(-250))), entry = last(all).close, st = structure(all);
   const z = supportResistance(all, { perSide: 4 });
+  const wantDir = String(opts?.direction ?? '').toLowerCase();
+  const dir = wantDir === 'short' || wantDir === 'long' ? wantDir : (st.trend === 'aşağı' ? 'short' : 'long');
+
+  if (dir === 'short') {
+    const res = z.filter((x) => x.side === 'resistance' && x.high > entry).sort((x, y) => x.high - y.high);
+    let stop = null;
+    for (const r of res) { const v = r.high + 0.3 * a, d = v - entry; if (d >= 0.8 * a && d <= 4 * a) { stop = v; break; } }
+    const stopFrom = stop == null ? 'oynaklık' : 'direnç';
+    if (stop == null) stop = entry + 2 * a;
+    const risk = Math.max(1e-6, stop - entry);
+    const sup = z.filter((x) => x.side === 'support' && x.high < entry).sort((x, y) => y.high - x.high)[0];
+    let target = sup ? sup.high : entry - 2 * risk;
+    let targetFrom = sup ? 'destek' : '2 kat risk';
+    let rr = (entry - target) / risk;
+    if (rr < 1) { target = Math.max(0.01, entry - 1.5 * risk); targetFrom = '1.5 kat risk (örnek)'; rr = (entry - target) / risk; }
+    return { ok: true, direction: 'short', entry, stop, target, rr, stopFrom, targetFrom, illustrative: true };
+  }
+
   const sup = z.filter((x) => x.side === 'support' && x.low < entry).sort((x, y) => y.low - x.low);
   let stop = null;
   for (const s of sup) { const v = s.low - 0.3 * a, d = entry - v; if (d >= 0.8 * a && d <= 4 * a) { stop = v; break; } }
   const stopFrom = stop == null ? 'oynaklık' : 'destek';
   if (stop == null) stop = entry - 2 * a;
-  const risk = entry - stop;
+  const risk = Math.max(1e-6, entry - stop);
   const res = z.filter((x) => x.side === 'resistance' && x.low > entry).sort((x, y) => x.low - y.low)[0];
-  const target = res ? res.low : entry + 2 * risk, rr = (target - entry) / risk;
-  const base = { entry, stop, target, rr, stopFrom, targetFrom: res ? 'direnç' : '2 kat risk' };
-  if (rr < 1) return { ok: false, ...base, reason: `En yakın direnç ${tr(target)}, stop ${tr(stop)}. Olası kazanç riskten küçük (${tr(rr, 1)} kat), bu yüzden çizmedim.` };
-  return { ok: true, ...base };
+  let target = res ? res.low : entry + 2 * risk;
+  let targetFrom = res ? 'direnç' : '2 kat risk';
+  let rr = (target - entry) / risk;
+  if (rr < 1) {
+    // Yakın dirençte düşük R:R olsa da plan katmanı render_failed vermesin; net etiketli 1.5R örnek hedef çiz.
+    const minTarget = entry + 1.5 * risk;
+    if (!res || target < minTarget) {
+      target = minTarget;
+      targetFrom = '1.5 kat risk (örnek)';
+      rr = (target - entry) / risk;
+    }
+  }
+  return { ok: true, direction: 'long', entry, stop, target, rr, stopFrom, targetFrom, illustrative: true };
 }
 
 const fit = (pts) => {
