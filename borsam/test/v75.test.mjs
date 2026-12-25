@@ -1,0 +1,165 @@
+// Borsam uygulama tarafı v7.5.0 — Ajan Konsolu + görsel erişilebilirlik kapısı.
+// Testler DOM gerektirmez: köprü mantığı sahte WebSocket ile, görsel kurallar CSS metni
+// üzerinden ve kontrast oranı hesaplanarak doğrulanır.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs, { readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { McpBridgeClient, codeOf, isMethodAllowed, PERMISSIONS } from '../src/mcp-bridge.js';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const read = (rel) => fs.readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
+
+function fakeWs() {
+  const sent = [];
+  return { readyState: 1, send: (s) => sent.push(JSON.parse(s)), sent };
+}
+
+function clientWith(handlers, permission = 'chart_alert') {
+  const states = [];
+  const client = new McpBridgeClient({
+    getConfig: () => ({ permission, url: 'https://ornek.workers.dev', token: 'tok' }),
+    handlers,
+    onState: (st) => states.push(st),
+  });
+  return { client, states };
+}
+
+test('AJAN-UI-1: sürüm kimliği uygulama/worker/package dosyalarında aynı (7.5.0 / 13 / v5)', () => {
+  const app = read('../src/version.js');
+  const worker = read('../../src/lib/version.js');
+  for (const src of [app, worker]) {
+    assert.match(src, /APP_VERSION = '7\.5\.0'/);
+    assert.match(src, /APP_BUILD = 13/);
+    assert.match(src, /SCHEMA_VERSION = '2026-12-25\.v5'/);
+  }
+  assert.match(worker, /WORKER_VERSION = '7\.5\.0'/);
+  assert.equal(JSON.parse(read('../package.json')).version, '7.5.0');
+  assert.equal(JSON.parse(read('../../package.json')).version, '7.5.0');
+  assert.match(app, /v75p0/);
+});
+
+test('AJAN-UI-2: köprü günlüğü araç, süre, hata kodu ve çizim doğrulamasını kaydeder', async () => {
+  const ws = fakeWs();
+  const { client } = clientWith({
+    draw_layer: async () => ({ ok: true, drawn: 3, rendered: 3, verified: true, symbol: 'BIST:THYAO', timeframe: 'D' }),
+    capture_chart_image: async () => { throw new Error('Komut zaman aşımı (17 sn).'); },
+    toggle_watchlist: async () => ({ ok: true }),
+  });
+
+  await client.handleMessage(ws, JSON.stringify({ type: 'cmd', id: '1', method: 'draw_layer', params: { layer: 'destek' } }));
+  await client.handleMessage(ws, JSON.stringify({ type: 'cmd', id: '2', method: 'capture_chart_image', params: {} }));
+  await client.handleMessage(ws, JSON.stringify({ type: 'cmd', id: '3', method: 'toggle_watchlist', params: { symbol: 'THYAO' } }));
+
+  assert.equal(ws.sent[0].ok, true);
+  assert.equal(ws.sent[1].ok, false);
+  assert.equal(ws.sent[2].ok, false, 'chart_alert profili takip listesi yazamaz');
+
+  const [rejected, timeout, drawn] = client.logs; // en yeni önce
+  assert.equal(rejected.code, 'permission_denied');
+  assert.equal(rejected.tool, 'toggle_watchlist');
+  assert.equal(timeout.code, 'timeout');
+  assert.equal(timeout.ok, false);
+  assert.equal(drawn.tool, 'draw_layer');
+  assert.equal(drawn.verified, true);
+  assert.equal(drawn.rendered, 3);
+  assert.ok(Number.isFinite(drawn.ms));
+  assert.ok(drawn.iso);
+
+  const st = client.statsSnapshot();
+  assert.equal(st.calls, 3);
+  assert.equal(st.ok, 1);
+  assert.equal(st.fail, 2);
+  assert.equal(st.denied, 1);
+  assert.equal(st.verified, 1);
+  assert.equal(st.rendered, 3);
+  assert.ok(st.avgMs >= 0);
+  assert.match(st.sessionStartedAt ?? '', /^\d{4}-/);
+});
+
+test('AJAN-UI-3: günlük temizleme sayaçları sıfırlar, hata kodları sözleşmeyle eşleşir', async () => {
+  const ws = fakeWs();
+  const { client } = clientWith({ get_watchlist: async () => ({ ok: true, watchlist: [] }) });
+  await client.handleMessage(ws, JSON.stringify({ type: 'cmd', id: 'a', method: 'get_watchlist', params: {} }));
+  assert.equal(client.statsSnapshot().calls, 1);
+  client.resetLogs();
+  const st = client.statsSnapshot();
+  assert.equal(st.calls, 0);
+  assert.equal(st.ok, 0);
+  assert.equal(st.successRate, null);
+  assert.equal(client.logs.length, 0);
+  assert.match(st.sessionStartedAt ?? '', /^\d{4}-/);
+
+  assert.equal(codeOf('render_failed: items[0] görünür alan dışında'), 'render_failed');
+  assert.equal(codeOf('Ajan döngüsü tespit edildi: agent_loop_detected'), 'agent_loop_detected');
+  assert.equal(codeOf('Dakikalık telefon bütçesi aşıldı (budget_exceeded)'), 'budget_exceeded');
+  assert.equal(codeOf('bilinmeyen bir şey'), null);
+  assert.equal(codeOf(''), null);
+  assert.equal(isMethodAllowed('draw_layer', {}, 'readonly'), false);
+  assert.deepEqual(PERMISSIONS.map(([v]) => v), ['readonly', 'chart_alert', 'full']);
+});
+
+test('AJAN-UI-4: Ajan Konsolu bağlı, temizleniyor ve ayarlardan erişilebilir', () => {
+  const main = read('../src/main.js');
+  assert.ok(main.includes('function showAgentConsole()'), 'showAgentConsole tanımlı değil');
+  assert.ok(main.includes("id: 'btn-agent-console'"), 'Ajan Konsolu düğmesi yok');
+  assert.ok(main.includes('mcpBridge.statsSnapshot()'), 'sayaçlar bağlanmamış');
+  assert.ok(main.includes('mcpBridge.resetLogs()'), 'günlük temizleme bağlanmamış');
+  assert.ok(main.includes("sheet.addEventListener('close', stopAgentConsole)"), 'panel kapanınca zamanlayıcı durmuyor');
+  assert.ok(main.includes('showAgentConsole,'), 'hata ayıklama nesnesine eklenmemiş');
+  assert.ok(main.includes("matchMedia?.('(prefers-color-scheme: light)')"), 'sistem teması dikkate alınmıyor');
+  assert.ok(!main.includes('curAsset('), 'eski curAsset hatası geri gelmiş');
+});
+
+test('AJAN-UI-5: koyu tema ikincil metin kontrastı WCAG AA (≥4.5) ve erişilebilirlik kuralları', () => {
+  const css = read('../src/styles.css');
+  const src = css.match(/--mute:\s*(#[0-9a-f]{6})/i)?.[1];
+  const surface2 = css.match(/--surface-2:\s*(#[0-9a-f]{6})/i)?.[1];
+  assert.ok(src && surface2, 'renk değişkenleri bulunamadı');
+
+  const lum = (hex) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const ratio = (a, b) => {
+    const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+    return (x + 0.05) / (y + 0.05);
+  };
+  const r = ratio(src, surface2);
+  assert.ok(r >= 4.5, `--mute kontrastı ${r.toFixed(2)} < 4.5`);
+
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)/, 'hareket azaltma desteği yok');
+  assert.match(css, /safe-area-inset-left/, 'yatay safe-area payı yok');
+  assert.match(css, /#view-chart\) :focus-visible/, 'grafik ekranında odak halkası yok');
+  assert.match(css, /\.ac-grid/, 'Ajan Konsolu stilleri yok');
+  assert.match(css, /\.mcp-log-row code[^}]*text-overflow:\s*ellipsis/, 'günlük satırı taşma koruması yok');
+  assert.match(css, /#toast[^}]*pointer-events:\s*none/, 'toast dokunuşu engelliyor');
+  assert.ok(/\.ac-logs[^}]*max-height/.test(css), 'günlük yüksekliği sınırlı değil');
+});
+
+test('AJAN-PKG-1: APK imzalayıcı parametreli (sürüm gömülü değil) ve imza sonrası doğruluyor', () => {
+  const src = read('../tools/apk_imzala.py');
+  assert.match(src, /argparse/, 'APK betiği argüman almıyor (sürüm/paths gömülü)');
+  assert.match(src, /add_argument\('--surum'/, '--surum yok');
+  assert.match(src, /def verify\(path\)/, 'imza sonrası doğrulama adımı yok');
+  assert.match(src, /APK Sig Block 42/, 'v2 imza bloğu imzası yok');
+  assert.doesNotMatch(src, /'\/tmp\/imza\/imza\/borsam\.jks'/, 'keystore yolu sabit kodlanmış');
+  assert.doesNotMatch(src, /REFERENCE = '\/home\/user\/Borsam\/borsam-v1[12]\.apk'/, 'taban APK sabit kodlanmış');
+  assert.match(src, /find_base_apk/, 'taban APK otomatik bulunmuyor');
+  // Parola hiçbir zaman yazdırılmamalı (log sızıntısı kapısı).
+  assert.doesNotMatch(src, /print\([^)]*password/, 'parola yazdırılıyor');
+});
+
+test('AJAN-PKG-2: sürüm kimliği ile imzalı APK adı/versionCode eşleşiyor', () => {
+  const app = read('../src/version.js');
+  const build = Number(app.match(/APP_BUILD\s*=\s*(\d+)/)?.[1]);
+  assert.ok(Number.isFinite(build) && build > 0, 'APP_BUILD okunamadı');
+  const names = readdirSync(join(ROOT, '..')).filter((f) => /^borsam-v\d+\.apk$/.test(f));
+  if (!names.length) {
+    console.log('     (uyarı) imzalı APK yok — paketleme testi yalnız betiği denetledi.');
+    return;
+  }
+  assert.ok(names.includes(`borsam-v${build}.apk`), `beklenen borsam-v${build}.apk yok: ${names.join(', ')}`);
+});

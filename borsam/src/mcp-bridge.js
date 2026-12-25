@@ -27,6 +27,17 @@ export function isMethodAllowed(method, params, permission = 'chart_alert') {
   return READONLY_METHODS.has(method);
 }
 
+/** Sunucunun hata kodlarını (agent_loop_detected, budget_exceeded…) ham mesajdan ayıklar. */
+export function codeOf(message) {
+  const m = String(message ?? '');
+  const known = [
+    'agent_loop_detected', 'budget_exceeded', 'duplicate_call_suppressed', 'render_failed',
+    'needs_from_to_through', 'bar_out_of_range', 'invalid_enum', 'invalid_value', 'phone_offline',
+    'unauthorized', 'permission_denied', 'timeout', 'unsupported_method',
+  ];
+  return known.find((c) => m.includes(c)) ?? null;
+}
+
 export function cleanBaseUrl(raw) {
   return String(raw ?? '').trim().replace(/\/+$/, '').replace(/^ws(s?):\/\//i, 'http$1://');
 }
@@ -58,14 +69,19 @@ export function mcpConfigJson(baseUrl, token = '<MCP_TOKEN>') {
 }
 
 export class McpBridgeClient {
-  constructor({ handlers, onState = () => {}, getConfig = () => ({}) } = {}) {
+  constructor({ handlers, onState = () => {}, onCommand = null, getConfig = () => ({}) } = {}) {
     this.handlers = handlers;
     this.onState = onState;
+    // Ajanın grafikte yaptığı değişiklikleri kullanıcıya anında bildirmek için (v7.5.0).
+    this.onCommand = typeof onCommand === 'function' ? onCommand : null;
     this.getConfig = getConfig;
     this.ws = null;
     this.state = 'off'; // 'off' | 'connecting' | 'connected' | 'error'
     this.lastError = '';
-    this.logs = []; // son 20 istek
+    this.logs = []; // son 20 istek (zenginleştirilmiş: süre, hata kodu, çizim doğrulaması)
+    this.logLimit = 20;
+    this.stats = { calls: 0, ok: 0, fail: 0, verified: 0, rendered: 0, totalMs: 0, lastAt: null, denied: 0 };
+    this.sessionStartedAt = null;
     this.pingTimer = null;
     this.retryTimer = null;
     this.wantOpen = false;
@@ -91,6 +107,7 @@ export class McpBridgeClient {
       foreground: typeof document !== 'undefined' ? !document.hidden : true,
       lastError: this.lastError,
       logs: this.logs,
+      stats: this.statsSnapshot(),
       lastRttMs: this.lastRttMs,
       lastClockSkewMs: this.lastClockSkewMs,
       appVersion: APP_VERSION,
@@ -99,8 +116,50 @@ export class McpBridgeClient {
     });
   }
 
+  /** Ajan Konsolu için özet: toplam çağrı, hata, doğrulanmış çizim, ortalama süre. */
+  statsSnapshot() {
+    const { calls, ok, fail, verified, rendered, totalMs, lastAt, denied } = this.stats;
+    return {
+      calls, ok, fail, verified, rendered, denied,
+      successRate: calls ? Math.round(((ok / calls) * 100)) : null,
+      avgMs: calls ? Math.round(totalMs / calls) : null,
+      lastAt: lastAt ? new Date(lastAt).toISOString() : null,
+      sessionStartedAt: this.sessionStartedAt ? new Date(this.sessionStartedAt).toISOString() : null,
+    };
+  }
+
+  /**
+   * Günlük kaydı: araç adı, süre, hata kodu ve çizim doğrulaması tek satırda.
+   * `note` ham hata metnidir; `code` sunucunun hata taksonomisinden çıkarılır (ajan sözleşmesi).
+   */
   pushLog(entry) {
-    this.logs = [{ at: new Date().toLocaleTimeString('tr-TR'), ...entry }, ...this.logs].slice(0, 20);
+    const code = entry.code ?? codeOf(entry.note);
+    const row = {
+      at: new Date().toLocaleTimeString('tr-TR'),
+      iso: new Date().toISOString(),
+      ...entry,
+      ...(code ? { code } : {}),
+    };
+    this.logs = [row, ...this.logs].slice(0, this.logLimit);
+    // İlk çağrıda oturum başlangıcı da damgalanır (köprü önceden açılmamış olsa bile).
+    if (!this.sessionStartedAt) this.sessionStartedAt = Date.now();
+    this.stats.calls += 1;
+    if (row.ok) this.stats.ok += 1; else this.stats.fail += 1;
+    if (row.verified === true) this.stats.verified += 1;
+    if (Number.isFinite(Number(row.rendered))) this.stats.rendered += Number(row.rendered);
+    if (Number.isFinite(Number(row.ms))) this.stats.totalMs += Number(row.ms);
+    this.stats.lastAt = Date.now();
+    if (this.onCommand && row.tool) {
+      try { this.onCommand(row); } catch { /* geri bildirim hatası köprüyü durdurmaz */ }
+    }
+    this.emit();
+  }
+
+  /** Günlüğü ve oturum sayaçlarını sıfırlar (Ajan Konsolu → "Günlüğü temizle"). */
+  resetLogs() {
+    this.logs = [];
+    this.stats = { calls: 0, ok: 0, fail: 0, verified: 0, rendered: 0, totalMs: 0, lastAt: null, denied: 0 };
+    this.sessionStartedAt = Date.now();
     this.emit();
   }
 
@@ -166,6 +225,7 @@ export class McpBridgeClient {
         this.retryCount = 0;
         this.state = 'connected';
         this.lastError = '';
+        this.sessionStartedAt = Date.now();
         this.pushState();
         this.emit();
         clearInterval(this.pingTimer);
@@ -267,7 +327,8 @@ export class McpBridgeClient {
 
     if (!isMethodAllowed(msg.method, msg.params, perm)) {
       const err = `İzin reddedildi: ${msg.method} (profil: ${perm})`;
-      this.pushLog({ method: msg.method, ok: false, ms: 0, note: 'izin' });
+      this.stats.denied += 1;
+      this.pushLog({ method: msg.method, tool: msg.method, ok: false, ms: 0, note: 'izin', code: 'permission_denied' });
       return reply(false, err);
     }
 
@@ -281,12 +342,26 @@ export class McpBridgeClient {
         new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Komut zaman aşımı (17 sn).')), 17_000); }),
       ]);
       clearTimeout(timer);
-      this.pushLog({ method: msg.method, ok: true, ms: Date.now() - t0 });
+      const verified = typeof res?.verified === 'boolean' ? res.verified : null;
+      const rendered = Number.isFinite(Number(res?.rendered)) ? Number(res.rendered) : null;
+      const drawn = Number.isFinite(Number(res?.drawn)) ? Number(res.drawn) : null;
+      this.pushLog({
+        method: msg.method, tool: msg.method, ok: res?.ok !== false, ms: Date.now() - t0,
+        ...(verified != null ? { verified } : {}),
+        ...(rendered != null ? { rendered } : {}),
+        ...(drawn != null ? { drawn } : {}),
+        ...(res?.timeframe ? { timeframe: res.timeframe } : {}),
+        ...(res?.symbol ? { symbol: res.symbol } : {}),
+      });
       reply(true, res);
     } catch (e) {
       clearTimeout(timer);
-      this.pushLog({ method: msg.method, ok: false, ms: Date.now() - t0, note: e.message });
-      reply(false, e.message || String(e));
+      const note = e?.message || String(e);
+      this.pushLog({
+        method: msg.method, tool: msg.method, ok: false, ms: Date.now() - t0, note,
+        code: /zaman aşımı/i.test(note) ? 'timeout' : codeOf(note),
+      });
+      reply(false, note);
     }
   }
 }

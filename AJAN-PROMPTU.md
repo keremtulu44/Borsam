@@ -15,10 +15,13 @@ Borsam MCP sunucusuna bağlanacaksın.
 BASE_URL: https://borsam-mcp.SENINADIN.workers.dev
 Kimlik: her istekte header → Authorization: Bearer <MCP_TOKEN>
 
-1) Önce kullanım kılavuzunu HTTP ile kendin al:
+1) Önce kullanım kılavuzunu ve sözleşmeyi HTTP ile kendin al (kimlik gerekmez):
    GET {BASE_URL}/llms.txt       → kılavuz + araç listesi + parametreler
    GET {BASE_URL}/llms-full.txt  → detaylı örnekler (gerektiğinde)
-   GET {BASE_URL}/health         → sürüm, BIST seansı, telefon bağlantı durumu
+   GET {BASE_URL}/contract.json  → makine-okunur sözleşme: 29 araç, bütçe limitleri,
+                                   hata kodları, yanıt zarfı (kural uydurma, buradan oku)
+   GET {BASE_URL}/health         → sürüm, BIST seansı, telefon bağlantısı, ajan limitleri
+   GET {BASE_URL}/changelog      → sürüm geçmişi (yalnız gerektiğinde)
 
 2) İsteklerini şu iki yoldan at:
    a) MCP: POST {BASE_URL}/mcp   (JSON-RPC 2.0, aynı Authorization header'ı ile)
@@ -29,6 +32,14 @@ Kimlik: her istekte header → Authorization: Bearer <MCP_TOKEN>
 
 Araç adı, parametre veya kural bilmiyorsan uydurma; /llms.txt veya tools/list içinden oku.
 Token'ı yazdırma.
+
+3) Zorunlu davranış kuralları (sunucu bunları teknik olarak uygular):
+   - meta.transparency.adviceGiven daima false; yatırım yönlendirmesi/garanti verme, "yatırım tavsiyesi değildir" notu ekle.
+   - meta.budget kalan bütçeyi gösterir. budget_exceeded → errorInfo.retryAfterMs kadar bekle, ısrar etme.
+   - meta.deduplicated:true → sonuç önbellekten geldi, aynı çağrıyı yeniden denemeye gerek yok.
+   - agent_loop_detected / stopRepeat:true → aynı hatalı çağrıyı bırak, argümanı değiştir ya da kullanıcıya sor.
+   - Veri güvenilirliğinden emin değilsen get_data_health çağır; oturumda ne yaptığını özetlemek için get_session_digest kullan.
+   - Telefonu değiştiren komutlar 8 s cooldown'a tabidir; çizim komutunu bilinçsiz tekrarlama.
 
 Kurulumu tamamlayınca sadece "Hazırım, ne analiz edelim?" yaz ve kullanıcının isteğini bekle.
 ```

@@ -7,7 +7,7 @@
   --line-strong: rgba(255, 255, 255, 0.14);
   --text: #eef1f6;
   --text-2: #a0aab8;
-  --mute: #6b7688;
+  --mute: #8a93a6;
   --up: #10b981;
   --up-soft: rgba(16, 185, 129, 0.12);
   --down: #f43f5e;
@@ -66,6 +66,8 @@ body {
   flex-direction: column;
   height: 100dvh;
   padding-top: var(--top);
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
   font: 14px/1.45 "Inter", "SF Pro Text", system-ui, -apple-system, "Roboto", sans-serif;
   -webkit-tap-highlight-color: transparent;
 }
@@ -73,7 +75,7 @@ body > #hub-top, body > #dock, body > #bnav, body > #imgchip { flex: none; }
 body > .view, body > #view-chart { flex: 1 1 auto; min-height: 0; }
 button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; background: none; border: 0; padding: 0; }
-:is(header, #chat, #dock, #sheet, #tape, #bnav, .view) :focus-visible {
+:is(header, #chat, #dock, #sheet, #tape, #bnav, .view, #view-chart) :focus-visible {
   outline: 2px solid var(--ai); outline-offset: -2px;
 }
 svg {
@@ -100,10 +102,10 @@ svg {
 #alarm-badge[hidden] { display: none !important; }
 #alarm-badge {
   position: absolute; top: 4px; right: 4px;
-  min-width: 15px; height: 15px; padding: 0 3.5px;
+  min-width: 16px; height: 16px; padding: 0 4px;
   border-radius: 999px;
   background: var(--accent); color: var(--on-accent);
-  font-size: 9.5px; font-weight: 700;
+  font-size: 10.5px; font-weight: 700;
   display: grid; place-items: center;
   box-shadow: 0 0 0 2px var(--surface);
 }
@@ -529,6 +531,7 @@ main { position: relative; min-height: 0; min-width: 0; display: flex; }
   box-shadow: var(--shadow);
   font-size: 12.5px; font-weight: 600; text-align: center;
   animation: msgIn 0.2s var(--ease);
+  pointer-events: none;
 }
 #toast[hidden] { display: none; }
 #toast small { display: block; color: var(--text-2); font-weight: 400; font-size: 11.5px; margin-top: 1px; }
@@ -800,6 +803,19 @@ table.scr tbody tr:hover td { background: var(--surface-2); }
 @media (pointer: coarse) {
   .vela-dpop-btn { min-width: 40px !important; height: 40px !important; }
   .vela-dpop { animation: arm 0.32s steps(1, end); }
+  /* Dokunmatikte en küçük hedef 38px (parmakla ıskalamayı azaltır). */
+  .icon, .mini-ic { min-width: 38px; height: 38px; }
+  .mini-ic svg { width: 18px; height: 18px; }
+}
+
+/* Hareket azaltma tercihi: tüm geçiş/animasyonları kapat (erişilebilirlik). */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 @keyframes arm { from { pointer-events: none; } }
 
@@ -1369,6 +1385,67 @@ body:not([data-view="chart"]) #toast { bottom: calc(96px + var(--bottom)); }
   background: var(--bg); border: 1px solid var(--line);
   max-height: 150px; overflow-y: auto;
 }
-.mcp-log-row { display: flex; align-items: center; gap: 6px; font-size: 11px; }
-.mcp-log-row code { font-family: ui-monospace, monospace; color: var(--text); font-weight: 600; }
-.mcp-log-row small { margin-left: auto; color: var(--mute); font-variant-numeric: tabular-nums; }
+.mcp-log-row { display: flex; align-items: center; gap: 6px; font-size: 11.5px; min-width: 0; }
+.mcp-log-row code {
+  font-family: ui-monospace, monospace; color: var(--text); font-weight: 600;
+  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mcp-log-row small { flex: none; margin-left: auto; color: var(--mute); font-variant-numeric: tabular-nums; }
+.mcp-verified { flex: none; color: var(--up); font-weight: 700; }
+
+/* ---------- Ajan Konsolu (v7.5.0) ---------- */
+.ac-state {
+  margin: 12px 16px 0; padding: 12px 14px;
+  border-radius: 13px; border: 1px solid var(--line); background: var(--surface-2);
+}
+.ac-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ac-host {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: ui-monospace, monospace; font-size: 11.5px; color: var(--text-2);
+}
+.ac-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; font-size: 11.5px; color: var(--text-2); }
+.ac-meta span { font-variant-numeric: tabular-nums; }
+.ac-err { margin: 8px 0 0; font-size: 12px; }
+.ac-grid {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px;
+  margin: 10px 16px 0;
+}
+.ac-tile {
+  padding: 10px 11px; border-radius: 11px;
+  border: 1px solid var(--line); background: var(--surface-2);
+  display: flex; flex-direction: column; gap: 2px; min-width: 0;
+}
+.ac-tile strong { font-size: 17px; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.ac-tile span { font-size: 10.5px; color: var(--mute); text-transform: uppercase; letter-spacing: 0.03em; }
+.ac-tile.up strong { color: var(--up); }
+.ac-tile.down strong { color: var(--down); }
+.ac-logs {
+  margin: 10px 16px 0; padding: 8px 10px; border-radius: 11px;
+  border: 1px solid var(--line); background: var(--bg);
+  max-height: 46dvh; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.ac-row {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+  padding: 5px 2px; border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.ac-row:last-child { border-bottom: 0; }
+.ac-dot { flex: none; color: var(--up); font-size: 10px; }
+.ac-row.bad .ac-dot { color: var(--down); }
+.ac-tool {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: ui-monospace, monospace; font-weight: 600; color: var(--text);
+}
+.ac-tag {
+  flex: none; padding: 1px 6px; border-radius: 999px;
+  background: var(--surface-3); color: var(--text-2);
+  font-size: 10.5px; font-weight: 600; font-family: ui-monospace, monospace;
+}
+.ac-tag.up { background: var(--up-soft); color: var(--up); }
+.ac-row small { flex: none; margin-left: auto; color: var(--mute); font-variant-numeric: tabular-nums; }
+.ac-hint { margin: 10px 16px 0; }
+@media (max-width: 420px) {
+  .ac-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ac-meta { font-size: 11px; }
+}

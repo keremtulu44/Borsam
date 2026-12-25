@@ -80,7 +80,8 @@ const settings = {
   key: '',
   model: 'auto',
   depth: 'deep',
-  theme: 'dark',
+  // İlk açılışta sistem temasına uy (kayıtlı tercih varsa o kazanır).
+  theme: globalThis.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark',
   mcp: { url: '', token: '', permission: 'chart_alert', autoStart: false },
   ...loadedSettings,
   apiMode: loadedSettings?.apiMode === 'ask' ? 'ask' : 'chat',
@@ -1932,6 +1933,15 @@ const mcpBridge = new McpBridgeClient({
   onState: (st) => {
     if (typeof mcpUiUpdater === 'function') mcpUiUpdater(st);
   },
+  // Ajan grafikte bir şey değiştirdiğinde kullanıcıya anlık ve kısa bildirim (manipülasyonsuz şeffaflık).
+  onCommand: (e) => {
+    if (document.hidden) return;
+    const mutating = ['draw_layer', 'draw_custom_sketch', 'clear_drawings', 'delete_drawings', 'undo_drawing', 'open_asset', 'manage_alerts', 'toggle_watchlist'];
+    if (!mutating.includes(e.tool)) return;
+    const okPart = e.ok ? (e.verified === true ? `doğrulandı · ${Number(e.rendered ?? 0)} nesne` : 'çizildi') : (e.code || 'hata');
+    const label = e.tool === 'draw_layer' ? 'Ajan katman çizdi' : e.tool === 'draw_custom_sketch' ? 'Ajan serbest çizim yaptı' : `Ajan: ${e.tool}`;
+    showToast(label, `${okPart} · ${e.ms} ms`);
+  },
   handlers: {
     getActiveAsset: () => ({ symbol: activeAssetId, timeframe: tf(), requestedTimeframe: pendingTf, barsAvailable: loaded.bars.length }),
     get_phone_status: () => ({
@@ -2368,8 +2378,9 @@ function showSettings() {
       mcpLogBox.replaceChildren(...st.logs.slice(0, 8).map((l) =>
         el('div', { className: 'mcp-log-row' },
           el('span', { className: l.ok ? 'up' : 'down', textContent: l.ok ? '●' : '×' }),
-          el('code', { textContent: l.method }),
-          el('small', { textContent: `${l.ms} ms · ${l.at}` }))));
+          el('code', { textContent: l.tool ?? l.method, title: l.code ?? l.note ?? '' }),
+          l.verified === true ? el('span', { className: 'mcp-verified', textContent: '✓' }) : '',
+          el('small', { textContent: `${Number.isFinite(Number(l.ms)) ? l.ms : 0} ms · ${l.at}` }))));
     }
   };
   mcpUiUpdater = renderMcpState;
@@ -2412,7 +2423,10 @@ function showSettings() {
         el('button', { type: 'button', className: 'btn sm', textContent: '/guide', onclick: () => copyText(`${baseForCopy()}/guide`, '/guide URL') }),
         el('button', { type: 'button', className: 'btn sm', textContent: 'MCP JSON', onclick: () => copyText(mcpConfigJson(baseForCopy(), mcpTok.value.trim() || settings.mcp.token), 'MCP yapılandırması') })),
       mcpMsg,
-      mcpLogBox),
+      mcpLogBox,
+      el('div', { className: 'acts' },
+        el('button', { type: 'button', className: 'btn sm gold', id: 'btn-agent-console', textContent: 'Ajan Konsolu', onclick: () => showAgentConsole() }),
+        el('span', { className: 'note', textContent: 'Ajanın ne yaptığını, süresini ve çizim doğrulamasını gösterir.' }))),
     el('div', { className: 'set-card' },
       el('div', { className: 'sc-title' }, el('span', { textContent: 'Yapay Zekâ Bağlantısı' }), pill),
       el('label', { htmlFor: 's-url', textContent: 'Servis adresi' }), url,
@@ -2437,6 +2451,88 @@ function showSettings() {
 }
 $('btn-settings').onclick = showSettings;
 $('btn-hub-settings').onclick = showSettings;
+
+// ---------- Ajan Konsolu (v7.5.0) ----------
+// MCP'yi kullanan ajanın ne yaptığını şeffaf gösterir: bağlantı, RTT/saat sapması, izin profili,
+// araç çağrıları (süre + hata kodu + çizim doğrulaması), guardrail olayları ve oturum özeti.
+let agentConsoleTimer = null;
+const stopAgentConsole = () => { clearInterval(agentConsoleTimer); agentConsoleTimer = null; };
+
+function showAgentConsole() {
+  stopAgentConsole();
+  const stateHost = el('div', { className: 'ac-state' });
+  const grid = el('div', { className: 'ac-grid' });
+  const logHost = el('div', { className: 'ac-logs' });
+  const footNote = el('p', { className: 'note ac-hint' });
+
+  const tile = (label, value, tone = '') => el('div', { className: `ac-tile ${tone}`.trim() },
+    el('strong', { textContent: String(value) }),
+    el('span', { textContent: label }));
+
+  const stateBadge = (st) => {
+    const connected = st.state === 'connected';
+    const label = connected ? (st.foreground ? 'Bağlı · Ön plan' : 'Bağlı · Arka plan')
+      : st.state === 'connecting' ? 'Bağlanıyor…' : st.state === 'error' ? 'Hata' : 'Kapalı';
+    return el('span', { className: `status-pill ${connected ? 'live' : 'local'}`, textContent: label });
+  };
+
+  const paint = () => {
+    const st = mcpBridge.statsSnapshot();
+    const permLabel = PERMISSIONS.find(([v]) => v === settings.mcp.permission)?.[1] ?? settings.mcp.permission;
+    const host = cleanBaseUrl(settings.mcp.url).replace(/^https?:\/\//i, '') || 'sunucu tanımlı değil';
+    const rtt = Number.isFinite(mcpBridge.lastRttMs) ? `${mcpBridge.lastRttMs} ms` : '—';
+    const skew = Number.isFinite(mcpBridge.lastClockSkewMs) ? `${mcpBridge.lastClockSkewMs} ms` : '—';
+
+    stateHost.replaceChildren(
+      el('div', { className: 'ac-head' },
+        stateBadge({ state: mcpBridge.state, foreground: !document.hidden }),
+        el('code', { className: 'ac-host', textContent: host, title: settings.mcp.url || '' })),
+      el('div', { className: 'ac-meta' },
+        el('span', { textContent: `İzin: ${permLabel}` }),
+        el('span', { textContent: `RTT: ${rtt}` }),
+        el('span', { textContent: `Saat sapması: ${skew}` }),
+        el('span', { textContent: `Sürüm: v${APP_VERSION} (${APP_BUILD})` })),
+      mcpBridge.lastError ? el('p', { className: 'err ac-err', textContent: mcpBridge.lastError }) : '');
+
+    grid.replaceChildren(
+      tile('istek', st.calls),
+      tile('hata', st.fail, st.fail ? 'down' : ''),
+      tile('doğrulanmış çizim', st.verified, st.verified ? 'up' : ''),
+      tile('ort. süre', st.avgMs == null ? '—' : `${st.avgMs} ms`));
+
+    if (!mcpBridge.logs.length) {
+      logHost.replaceChildren(el('p', { className: 'note', textContent: 'Bu oturumda henüz araç çağrısı yok. Ajan bağlandığında çağrılar burada listelenir.' }));
+    } else {
+      logHost.replaceChildren(...mcpBridge.logs.map((l) => el('div', { className: `ac-row ${l.ok ? 'ok' : 'bad'}` },
+        el('span', { className: 'ac-dot', textContent: l.ok ? '●' : '×' }),
+        el('code', { className: 'ac-tool', textContent: l.tool ?? l.method, title: l.note ?? l.method }),
+        l.verified === true ? el('span', { className: 'ac-tag up', textContent: `✓ ${Number(l.rendered ?? 0)} nesne` }) : '',
+        l.code ? el('span', { className: 'ac-tag', textContent: l.code }) : '',
+        el('small', { textContent: `${Number.isFinite(Number(l.ms)) ? l.ms : 0} ms · ${l.at}` }))));
+    }
+
+    footNote.textContent = st.calls
+      ? `Bu oturumda ${st.calls} istek: ${st.ok} başarılı, ${st.fail} hatalı${st.denied ? `, ${st.denied} izin reddi` : ''}. Sunucu aynı çağrıyı tekrar çalıştırmaz (dedupe), hatalı döngüyü 3 tekrarda keser ve dakikalık bütçe uygular.`
+      : 'Sunucu ajan sözleşmesi: aynı çağrı tekrar çalıştırılmaz, kör döngü kesilir, dakikalık bütçe uygulanır (sunucuda /contract.json).';
+  };
+  paint();
+
+  const toggle = el('button', { type: 'button', className: 'btn main', textContent: mcpBridge.wantOpen ? 'Durdur' : 'Bağlan' });
+  toggle.onclick = async () => {
+    if (mcpBridge.wantOpen || mcpBridge.state === 'connected' || mcpBridge.state === 'connecting') await mcpBridge.disconnect();
+    else await mcpBridge.connect();
+    toggle.textContent = mcpBridge.wantOpen ? 'Durdur' : 'Bağlan';
+    paint();
+  };
+  const clearBtn = el('button', { type: 'button', className: 'btn sm', textContent: 'Günlüğü temizle', onclick: () => { mcpBridge.resetLogs(); paint(); } });
+  const settingsBtn = el('button', { type: 'button', className: 'btn sm', textContent: 'Köprü ayarları', onclick: () => { stopAgentConsole(); showSettings(); } });
+
+  show('Ajan Konsolu', stateHost, grid, logHost, footNote, el('div', { className: 'acts' }, toggle, clearBtn, settingsBtn));
+
+  // Panel açıkken her 2 sn'de tazelenir; kapalıyken zamanlayıcı durur.
+  agentConsoleTimer = setInterval(() => { if (!sheet.open) return stopAgentConsole(); paint(); }, 2_000);
+}
+sheet.addEventListener('close', stopAgentConsole);
 
 // ---------- Android Geri Tuşu ----------
 if (isApp) App.addListener('backButton', () => {
@@ -2480,6 +2576,8 @@ if (!isApp) {
     showIndicators,
     showAlarms,
     showSettings,
+    showAgentConsole,
+    mcpBridge,
     captureChartJpeg: () => (hasChart() ? captureChartJpeg(chart(), { hostEl: $('chart'), theme: settings.theme }) : null),
   };
 }

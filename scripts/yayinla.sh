@@ -120,7 +120,7 @@ if gh auth status >/dev/null 2>&1; then
   if gh release view "$ETIKET" >/dev/null 2>&1; then
     gh release edit "$ETIKET" --notes-file "$NOTLAR" >/dev/null && echo "Release: ${ETIKET} notları güncellendi."
   else
-    gh release create "$ETIKET" --target main \
+    gh release create "$ETIKET" --target "$(git rev-parse --abbrev-ref HEAD)" \
       --title "Borsam ${VER} (build ${BUILD})" --notes-file "$NOTLAR" >/dev/null \
       && echo "Release: ${ETIKET} oluşturuldu."
   fi

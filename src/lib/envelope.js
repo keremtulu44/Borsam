@@ -16,7 +16,10 @@ export const BASE_META = () => ({
   appVersion: APP_VERSION,
   build: APP_BUILD,
   schemaVersion: SCHEMA_VERSION,
-  changelog: CHANGELOG,
+  // v7.5.0: her araç yanıtında 9 KB'lık geçmiş taşımak ajan bağlamını şişiriyordu.
+  // Yalnız son sürümün özeti + tam liste için URL döner (GET /changelog).
+  changelog: CHANGELOG.slice(0, 1),
+  changelogUrl: '/changelog',
 });
 
 export const asText = (obj) => ({
