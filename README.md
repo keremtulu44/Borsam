@@ -19,7 +19,7 @@ Bu klasör, **Borsam v7.5.0** (build 13, şema `2026-12-25.v5`) için **7/24 ça
 - **GUI-02 (görsel/erişilebilirlik düzeltmeleri):** ikincil metin `--mute #8a93a6` (surface-2 üzerinde **5.65:1**, WCAG AA üstü), yatay `safe-area` payı, grafik ekranında klavye `:focus-visible` halkası, alarm rozeti 10.5 px, `.mcp-log-row` taşma koruması, `#toast` dokunuşu engellemiyor, dokunmatikte `.icon`/`.mini-ic` 38 px hedef, `prefers-reduced-motion` desteği, ilk açılışta sistem teması.
 - **GUI-03 (ajan etkisi görünür):** ajan grafikte bir şey değiştirdiğinde (`draw_layer`, `draw_custom_sketch`, `clear/delete/undo_drawing`, `open_asset`, `manage_alerts`, `toggle_watchlist`) kullanıcıya kısa bildirim çıkar: "Ajan katman çizdi · doğrulandı · 3 nesne · 412 ms". Kullanıcı neyin ne zaman değiştiğini her zaman görür.
 - **PKG-01 (paketleme aracı):** `borsam/tools/apk_imzala.py` artık gömülü sürüm/yol taşımıyor: `--surum 13` (versionCode = 13, versionName = `13.0`), `--taban/--www/--imza/--cikti` ile yollar, taban APK otomatik bulma ve **imza sonrası otomatik doğrulama** (v1 digest sayımı + v2 blok + manifest sürümü). Üretim deterministik: aynı girdi → aynı sha256.
-- **Test kapısı:** kök `npm test` → **75/75** (`test/v75.test.mjs`: AGENT-C1…C11). Uygulama `borsam npm test` → **113 test (111 pass + 2 skip)** (`test/v75.test.mjs`: AJAN-UI-1…5 + AJAN-PKG-1/2).
+- **Test kapısı:** kök `npm test` → **75/75** (`test/v75.test.mjs`: AGENT-C1…C11). Uygulama `borsam npm test` → **114 test (112 pass + 2 skip)** (`test/v75.test.mjs`: AJAN-UI-1…6 + AJAN-PKG-1/2).
 
 ## 25.12.2026 v7.4.0 Sürümü (Sessiz Varsayılan Yok + Çizimde Piksel/Kontrast Doğrulaması)
 - **P0 (BOR-01/02/03):** Geçersiz `timeframe` artık sessizce `D`'ye düşmez: `{ok:false, reason:"invalid_enum", code:"invalid_timeframe", allowed:[10 değer]}`; `timeframeRequested` ham girdiyi taşır. `universe`/`preset` için `allowed` listesi, taşan filtreler için `filter_out_of_range` uyarısı ve `filtersApplied` içinde uygulanan değer.
@@ -113,4 +113,4 @@ curl https://borsam-mcp.SENINADIN.workers.dev/llms.txt
 curl https://borsam-mcp.SENINADIN.workers.dev/contract.json   # ajan sözleşmesi (kimlik gerekmez)
 ```
 
-Yerel testler: kök `npm test` (75 test), uygulama `cd borsam && npm test` (113 test).
+Yerel testler: kök `npm test` (75 test), uygulama `cd borsam && npm test` (114 test).

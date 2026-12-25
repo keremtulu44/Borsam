@@ -16,12 +16,13 @@ function fakeWs() {
   return { readyState: 1, send: (s) => sent.push(JSON.parse(s)), sent };
 }
 
-function clientWith(handlers, permission = 'chart_alert') {
+function clientWith(handlers, permission = 'chart_alert', onCommand = null) {
   const states = [];
   const client = new McpBridgeClient({
     getConfig: () => ({ permission, url: 'https://ornek.workers.dev', token: 'tok' }),
     handlers,
     onState: (st) => states.push(st),
+    onCommand,
   });
   return { client, states };
 }
@@ -162,4 +163,31 @@ test('AJAN-PKG-2: sürüm kimliği ile imzalı APK adı/versionCode eşleşiyor'
     return;
   }
   assert.ok(names.includes(`borsam-v${build}.apk`), `beklenen borsam-v${build}.apk yok: ${names.join(', ')}`);
+});
+
+test('AJAN-UI-6: ajan komutu kullanıcıya bildirilir, geri bildirim hatası köprüyü durdurmaz', async () => {
+  const seen = [];
+  let call = 0;
+  const { client } = clientWith({
+    draw_layer: async () => ({ ok: true, drawn: 2, rendered: 2, verified: true }),
+  }, 'chart_alert', (row) => {
+    call += 1;
+    if (call === 1) throw new Error('bildirim hatası');
+    seen.push(row);
+  });
+  const ws = fakeWs();
+  await client.handleMessage(ws, JSON.stringify({ type: 'cmd', id: '1', method: 'draw_layer', params: { layer: 'trend' } }));
+  assert.equal(ws.sent[0].ok, true, 'onCommand hatası komut yanıtını bozdu');
+  await client.handleMessage(ws, JSON.stringify({ type: 'cmd', id: '2', method: 'draw_layer', params: { layer: 'trend' } }));
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].tool, 'draw_layer');
+  assert.equal(seen[0].verified, true);
+  assert.equal(seen[0].rendered, 2);
+  assert.ok(Number.isFinite(seen[0].ms));
+
+  // Ana ekran kancası yalnız grafiği değiştiren komutlarda bildirim üretir.
+  const main = read('../src/main.js');
+  assert.match(main, /onCommand: \(e\) =>/, 'ana ekranda onCommand kancası yok');
+  assert.match(main, /mutating = \[[^\]]*'draw_layer'[^\]]*\]/, 'bildirim listesi grafik komutlarını içermiyor');
+  assert.match(main, /showToast\(label/, 'bildirim gösterilmiyor');
 });

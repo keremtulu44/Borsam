@@ -108,9 +108,9 @@ ve `Ajan Konsolu` dizeleri bulunmalı, eski sürüm dizeleri (`7.4.0`) bulunmama
 ## 5. Drive tarafı
 | Dosya | Drive kimliği |
 |---|---|
-| `borsam-v13.apk` | `1oWAznNxlloETAOZvO-hV4nQJQ9SPGYE8` (aynı Drive dosyası, içerik v13 ile güncellenir) |
-| kaynak zip | `1cIazpxjrntxjWqJh44iHnkKdS9KS68kT` |
-| worker zip | `1qr4onq1P7Sx-jKIUXrsa5zTHQ8rbVrI2` |
+| `borsam-v13.apk` | `1oWAznNxlloETAOZvO-hV4nQJQ9SPGYE8` (v13 içeriği yüklendi, 5.279.059 bayt) |
+| `borsam-v7.5.0-kaynak.zip` | `1cIazpxjrntxjWqJh44iHnkKdS9KS68kT` (374.496 bayt, sha256 `cea1cb0d…3c41`) |
+| `borsam-worker-7.5.0.zip` | `1qr4onq1P7Sx-jKIUXrsa5zTHQ8rbVrI2` (115.218 bayt, sha256 `7cc64006…4983`) |
 | klasör | `1IQvj9xqXtWKfWemKOa9aspiw0DklaPpR` |
 
 Drive güncellemesi MCP bağlayıcısıyla (`update_file`, `file_path` + `name`) yapılır; aynı kimlikler korunur, yeni dosya oluşturulmaz.
