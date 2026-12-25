@@ -30,3 +30,6 @@ borsam/imza/
 borsam/.env
 borsam/.env.*
 borsam/v9-unsigned.apk
+
+# Yerel yayın çıktıları (scripts/yayinla.sh) — asıl kopyalar GitHub Releases + Drive
+dagitim/

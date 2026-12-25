@@ -1,6 +1,18 @@
-# Borsam v7.3.0 / APK 11.0 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
+# Borsam v7.4.0 / APK 12.0 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
 
-Bu klasör, **Borsam v7.3.0** için **7/24 çalışan ücretsiz bulut MCP sunucusu + telefon WebSocket köprüsüdür**.
+Bu klasör, **Borsam v7.4.0** (build 12, şema `2026-12-25.v4`) için **7/24 çalışan ücretsiz bulut MCP sunucusu + telefon WebSocket köprüsüdür**.
+
+> **Dağıtım kuralı (yeni sistem):** Her sürümün çıktısı **iki yerde birden** durur — **GitHub Releases** (APK + kaynak zip + worker zip, sha256 listesiyle) ve **Google Drive** (aynı dosyalar). Drive tek başına yeterli sayılmaz; GitHub'da sürüm etiketi + asset yoksa sürüm "yayınlanmış" kabul edilmez.
+
+## 25.12.2026 v7.4.0 Sürümü (Sessiz Varsayılan Yok + Çizimde Piksel/Kontrast Doğrulaması)
+- **P0 (BOR-01/02/03):** Geçersiz `timeframe` artık sessizce `D`'ye düşmez: `{ok:false, reason:"invalid_enum", code:"invalid_timeframe", allowed:[10 değer]}`; `timeframeRequested` ham girdiyi taşır. `universe`/`preset` için `allowed` listesi, taşan filtreler için `filter_out_of_range` uyarısı ve `filtersApplied` içinde uygulanan değer.
+- **P1 (BOR-05/18):** Günlük BIST barının kapanışı **18:10 TR** (`barCloseEstimate`), `time+24s` hatası bitti; `asOf` = bar açılışı, `lastBarClosedAt` = seans kapanışı, `barCloseEstimated` / `barCloseInFuture` + `live_bar_close_in_future` uyarısı, `closesInMs`.
+- **P1 (BOR-13/14/24/26):** `barsAvailable` anlamları ayrıldı (`seriesLength`, `returned`, `indicatorBars`, `loadedBars`), `series{barIndexBase:"cloud"|"phone", firstBarTime, lastBarTime}`; `capture_chart_image` metası `viewport{...}` + `ageThresholdMs` taşır.
+- **P1 (BOR-15/33/16/17/32):** `zoneId` dilim önekli (`15-D-…`), bölge genişliği ≤ 1,2×ATR (`lowConfidenceZone`, `originalLow/High`), `scoringProfile:"full-v2"` + `scoreBreakdown{baseline,parts,penalty,cap,raw,…}`, `islemSenaryosu` yön/invalidation.
+- **P1 (BOR-27…BOR-30/43):** `scan_bist` presetleri gerçek filtre, `presetConfig`/`filterBounds`/`filtersApplied`, `rows` + `breadth` + `tieGroup`, `timeframe` desteği; REST `/api/scan/{universe}?tf=…` aynı doğrulamayı kullanır.
+- **P1 (BOR-07/08/09/10/37/38/39/41):** Çizim sayaçları ayrıldı (`drawn`/`drawnNow`/`canvasObjects`), `span`/`labelAnchor`/`maxLines` sıkı doğrulanır, `degenerate_geometry` reddedilir; level çizgisinde sağ eksen fiyat etiketi, bölgede %22 dolgu + ince kenar, senaryo etiketleri çakışmadan yerleşir, rozet metni WCAG AA kontrastıyla çizilir.
+- **P2 (BOR-12/23 + DRAW-01):** `llms.txt`/`llms-full.txt` her çizim türü için çalışan örnek, tarama satır şeması, barsAvailable sözlüğü, skor modeli + cap, preset eşikleri ve zaman tabanlı koordinat tavsiyesiyle güncellendi. Çizim araçları `@napi-rs/canvas` ile **gerçek tuvale** çizilip piksel + renk + kontrast ölçümüyle doğrulanıyor (`borsam/test/draw-visual.test.mjs`).
+- **Test kapısı:** kök `npm test` → **64/64**, uygulama `borsam npm test` → **106 test (104 pass + 2 skip)**. Yeni: `test/v74.test.mjs` (DATA-09, SCAN-10, CONS-10, PHONE-13/14/15) + `DRAW-01`.
 
 ## 25.12.2026 v7.3.0 Sürümü (Tek Motor Çizim + Yıkıcı Olmayan Yaşam Döngüsü + Sıkı Doğrulama)
 - **P0 (Ekran Projeksiyonlu Vektörel Çizim + Aynı Kare Doğrulama):** Telefonda `AutoDraw.sketch` / `AutoDraw.run` her noktayı `pointToScreen` (`bar→x`, `price→y`) ve `computeScreenGeometry` ile gerçek ekran piksellerine çevirir; `arrow` (`zIndex: 10000`, `arrowRight: true`), `line`, `channel`, `fib`, `scenario` (`SON`), `path` (2 nokta), `note` görünür tuvale çizilir ve aynı karede piksel/nesne doğrulamasıyla `verified: true|false` döner. `phoneRenderConfirmed` YALNIZCA `verified: true` iken `true` olur.
@@ -33,6 +45,19 @@ Bu klasör, **Borsam v7.3.0** için **7/24 çalışan ücretsiz bulut MCP sunucu
 - **Otomatik Yahoo Yedeği:** Cloudflare IP'si Yahoo'da kısıtlanırsa istek otomatik olarak bağlı telefon üzerinden geçirilir.
 - **Kendinden Açıklamalı Kılavuzlar:** `/llms.txt`, `/llms-full.txt`, `/guide`, `/openapi.json`, `/health`.
 - **Güvenlik:** `MCP_TOKEN` (tam yetki + telefon köprüsü) ve isteğe bağlı `READONLY_TOKEN` (yalnızca okuma/analiz).
+
+## Sürüm Dağıtımı — GitHub + Drive (zorunlu çift kayıt)
+Her sürümde aşağıdaki üç dosya **hem GitHub Releases** etiketine **hem Google Drive** klasörüne yüklenir; sürüm notlarına **sha256 + md5** yazılır. Ayrıntılı akış: `SURUM-DAGITIMI.md`, otomasyon: `scripts/yayinla.sh`.
+
+| Dosya | GitHub | Drive |
+|---|---|---|
+| `borsam-v12.apk` (imzalı, versionCode 12) | Release asset | Drive dosyası |
+| `borsam-v7.4.0-kaynak.zip` | Release asset | Drive dosyası |
+| `borsam-worker-7.4.0.zip` | Release asset | Drive dosyası |
+
+- **GitHub Releases:** <https://github.com/keremtulu44/Borsam/releases>
+- **Drive klasörü:** `1IQvj9xqXtWKfWemKOa9aspiw0DklaPpR`
+- APK imza kimliği (kurulu sürümle aynı olmalı): `CN=Borsam`, sha256 parmak izi `3D:E1:BF:A1:01:49:D0:EA:55:78:BB:4C:B1:16:C2:2A:D6:B3:03:58:7E:65:7F:17:F3:7B:61:CA:26:13:88:F0`.
 
 ## Kurulum (2 Yöntem)
 
