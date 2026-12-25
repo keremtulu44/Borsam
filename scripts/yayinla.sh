@@ -82,6 +82,7 @@ if gh release view "$ETIKET" >/dev/null 2>&1; then
   gh release edit "$ETIKET" --notes-file "$NOTLAR"
 else
   gh release create "$ETIKET" "${DOSYALAR[@]}" \
+    --target main \
     --title "Borsam ${VER} (build ${BUILD})" \
     --notes-file "$NOTLAR" $TASLAK
 fi
