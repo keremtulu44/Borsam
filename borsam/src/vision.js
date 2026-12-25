@@ -69,12 +69,26 @@ export async function compressImageFile(file, opts = {}) {
   return out;
 }
 
-/** Vela grafiğinin canlı görüntüsünü JPEG base64 olarak alır. */
+/** Vela grafiğinin canlı görüntüsünü JPEG base64 olarak alır (vektörel diyagonal katmanı dahil). */
 export function captureChartJpeg(chart, { hostEl = null, theme = 'dark' } = {}) {
   const bgColor = theme === 'light' ? '#f6f7f9' : '#080a0f';
   try {
     const nativeCanvas = chart?.renderer?.screenshotCanvas?.();
     if (nativeCanvas && nativeCanvas.width && nativeCanvas.height) {
+      const vecCv = typeof document !== 'undefined' ? document.getElementById('borsam-vector-canvas') : null;
+      if (vecCv && vecCv.width > 10 && vecCv.height > 10) {
+        try {
+          const merged = document.createElement('canvas');
+          merged.width = nativeCanvas.width;
+          merged.height = nativeCanvas.height;
+          const mctx = merged.getContext('2d');
+          mctx.fillStyle = bgColor;
+          mctx.fillRect(0, 0, merged.width, merged.height);
+          mctx.drawImage(nativeCanvas, 0, 0, merged.width, merged.height);
+          mctx.drawImage(vecCv, 0, 0, merged.width, merged.height);
+          return compressCanvasToJpeg(merged, { bgColor });
+        } catch { /* doğrudan nativeCanvas */ }
+      }
       return compressCanvasToJpeg(nativeCanvas, { bgColor });
     }
   } catch { /* yedek birleştirmeye düş */ }

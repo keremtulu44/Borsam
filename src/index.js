@@ -6,6 +6,7 @@ import { handleMcpJsonRpc, runTool } from './mcp.js';
 import { buildLlmsTxt, buildLlmsFull, buildGuideHtml, buildOpenApi } from './guide.js';
 import { scanBist } from './market.js';
 import { bistStatus } from './lib/market-status.js';
+import { versionInfo } from './lib/version.js';
 
 export { PhoneRelay };
 
@@ -96,11 +97,15 @@ export default {
     // ---------- Herkese açık doküman & sağlık uçları ----------
     if (p === '/health') {
       const configured = Boolean(env?.MCP_TOKEN || env?.READONLY_TOKEN);
+      const verFields = {
+        service: 'borsam-mcp',
+        ...versionInfo(),
+      };
       // D3: token tanımlı değilse sağlık uç noktası 503 + configured:false döner.
       if (!configured) {
         return json({
           ok: false, configured: false, reason: 'MCP_TOKEN missing',
-          service: 'borsam-mcp', version: '7.1.0',
+          ...verFields,
           fetchedAt: new Date().toISOString(),
         }, 503);
       }
@@ -108,8 +113,7 @@ export default {
       return json({
         ok: true,
         configured: true,
-        service: 'borsam-mcp',
-        version: '7.1.0',
+        ...verFields,
         fetchedAt: new Date().toISOString(),
         bist: bistStatus(),
         phone: ps,

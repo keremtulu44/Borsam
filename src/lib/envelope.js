@@ -1,5 +1,6 @@
 // D1: tüm MCP araçları için ortak zarf: ok / data / meta / warnings / error.
 import { ANALYSIS_LIMIT } from '../market.js';
+import { APP_VERSION, WORKER_VERSION, APP_BUILD, SCHEMA_VERSION, CHANGELOG } from './version.js';
 
 export const BASE_META = () => ({
   asOf: null,
@@ -9,6 +10,12 @@ export const BASE_META = () => ({
   source: 'Borsam MCP Worker',
   scoringProfile: 'full-v1',
   seriesLimit: ANALYSIS_LIMIT,
+  version: WORKER_VERSION,
+  workerVersion: WORKER_VERSION,
+  appVersion: APP_VERSION,
+  build: APP_BUILD,
+  schemaVersion: SCHEMA_VERSION,
+  changelog: CHANGELOG,
 });
 
 export const asText = (obj) => ({
@@ -29,7 +36,7 @@ export function okEnvelope(payload = {}, metaExtra = {}, warnings = []) {
   });
 }
 
-/** Hata / render_failed yanıtı: ortak zarf + isError. */
+/** Hata / render_failed / needs_from_to_through yanıtı: ortak zarf + isError. */
 export function failEnvelope(error, extra = {}, metaExtra = {}, warnings = []) {
   const { meta: _m, error: _e, warnings: _w, ...rest } = extra;
   return {

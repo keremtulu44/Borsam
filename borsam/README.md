@@ -1,10 +1,21 @@
-# Borsam v3
+# Borsam v7.3.0 (APK 11.0 / Build 11)
 
-BIST hisseleri, altın/gümüş ve döviz için grafik + çizim + yapay zekâ asistanı.
-Kişisel kullanım için Android uygulaması (Capacitor). v2'den farkı: **Çok varlıklı piyasa
-istasyonu** — BIST 100 ve hisselerle birlikte Gram Altın, Ons Altın, Ons Gümüş, Dolar/TL ve
-Euro/TL aynı grafik ekranında; üstte canlı piyasa şeridi, ana menüde takip listesi, kartlar,
-tarama tablosu, fiyat alarmları ve kategorili indikatör paneli.
+BIST hisseleri, altın/gümüş ve döviz için grafik + çizim + yapay zekâ + hibrit MCP köprüsü asistanı.
+Kişisel kullanım için Android uygulaması (Capacitor).
+
+## v7.3.0 (APK 11.0 / versionCode 11)
+- **P0 1 öğe = 1 nesne:** Görünür ikinci çizim katmanı (`#borsam-vector-canvas`) kaldırıldı; doğrulama ekran dışı tuvalde. Her öğe tek Vela nesnesi + kendi native etiketi (`place`/`side`), `drawn == items.length`.
+- **P0 zone:** `time` tabanlı bölge verilen iki gerçek fiyatı kullanır (`low`/`high` desteği); ±ATR genişletme yalnız tek fiyatta.
+- **P0 bar:** Ham bar indeksi, negatif `barsBack`, `out_of_range` + `validRange` raporu; doğrulama telefonun `barsAvailable` değerine göre.
+- **P1 yaşam döngüsü:** `draw_custom_sketch` varsayılan `append:true`; `list_drawings`, `delete_drawings(ids)`, `undo_drawing`; `clear_drawings(ids)` seçmeli.
+- **P1 ok sözleşmesi:** `ok = (rendered > 0)`, `verified` ayrı; `{ok:false, drawn:8}` çelişkisi bitti; anlamsız "Not" etiketleri kaldırıldı; destek bantları tek kutuda birleşir.
+- **P2:** `labelPosition` yalnız `start|mid|end` (aksi halde `allowed` ile hata) ve `place` ile gerçek görsel etki; `get_phone_status.timeframe` canlı grafikten; zaman dilimi `15m/1h/4h/1d` kısa yazımları; `get_scorecard.total`/`components` dolu.
+
+## v7.2.0 (APK 10.0 / versionCode 10)
+- **P0:** `pointToScreen` (`bar→x`, `price→y`) + `computeScreenGeometry` ekran koordinatlı vektörel çizim katmanı (`arrow`, `line`, `channel`, `fib`, `scenario`, `path`, `note`, `zIndex: 10000`) + aynı karede piksel/nesne doğrulaması (`verified: true|false`).
+- **P1:** `tradePlan` (uzun/kısa örnek plan + `noPattern: true`), `zoneSet` deterministik `zoneId`, kapalı BIST seansında doğru `stale: false` + `ageMs`.
+- **P2–P3:** Aktif timeframe `barsAvailable`, eksik kanal `needs_from_to_through`, `version` / `appVersion` / `build` / `schemaVersion` metadata.
+- **Denetim:** `gradle.properties` ve `gradle-wrapper.properties` geri yüklendi, `open_asset` TF bar bekleme, `DrawCursor.clear()` animasyon iptali, hafta sonu `barSpanMs` düzeltmesi, `e.message` hata koruması.
 
 ## v3'te neler var
 - **Piyasa şeridi:** BIST 100 · Dolar/TL · Gram Altın · Ons Altın · Ons Gümüş · Euro/TL canlı kartları (dokununca grafiği açar).

@@ -2,6 +2,7 @@
 // Split screen / son kullanılanlarda Android Foreground Service ile canlı kalır.
 import { registerPlugin } from '@capacitor/core';
 import { isApp } from './net.js';
+import { APP_VERSION, APP_BUILD, SCHEMA_VERSION } from './version.js';
 
 const McpBridgeNative = isApp ? registerPlugin('McpBridge') : null;
 
@@ -12,9 +13,11 @@ export const PERMISSIONS = [
 ];
 
 const READONLY_METHODS = new Set(['get_phone_status', 'get_watchlist', 'proxy_yahoo']);
+// v7.3.0: yıkıcı olmayan çizim yaşam döngüsü araçları da izinli (yeni MCP metodları BURAYA eklenmeli!).
 const CHART_ALERT_METHODS = new Set([
   ...READONLY_METHODS,
   'open_asset', 'draw_layer', 'draw_custom_sketch', 'clear_drawings', 'capture_chart_image', 'manage_alerts',
+  'list_drawings', 'delete_drawings', 'undo_drawing',
 ]);
 
 export function isMethodAllowed(method, params, permission = 'chart_alert') {
@@ -68,6 +71,9 @@ export class McpBridgeClient {
     this.wantOpen = false;
     this.retryCount = 0;
     this.connecting = false;
+    this.lastRttMs = null;
+    this.lastClockSkewMs = null;
+    this.lastPongAt = null;
 
     if (McpBridgeNative?.addListener) {
       McpBridgeNative.addListener('stopped', () => {
@@ -85,6 +91,11 @@ export class McpBridgeClient {
       foreground: typeof document !== 'undefined' ? !document.hidden : true,
       lastError: this.lastError,
       logs: this.logs,
+      lastRttMs: this.lastRttMs,
+      lastClockSkewMs: this.lastClockSkewMs,
+      appVersion: APP_VERSION,
+      build: APP_BUILD,
+      schemaVersion: SCHEMA_VERSION,
     });
   }
 
@@ -108,10 +119,14 @@ export class McpBridgeClient {
         foreground: fg,
         permissions: cfg.permission || 'chart_alert',
         activeAsset: this.handlers.getActiveAsset?.() ?? null,
-        appVersion: '7.0',
+        appVersion: APP_VERSION,
+        build: APP_BUILD,
+        schemaVersion: SCHEMA_VERSION,
+        lastRttMs: this.lastRttMs,
+        lastClockSkewMs: this.lastClockSkewMs,
       }));
     } catch { /* yoksay */ }
-    this.syncNative(`Bağlı · ${fg ? 'Ön plan' : 'Arka plan'}`);
+    this.syncNative(`Bağlı · ${fg ? 'Ön plan' : 'Arka plan'} · v${APP_VERSION}`);
   }
 
   async connect() {
@@ -159,9 +174,13 @@ export class McpBridgeClient {
             try {
               ws.send(JSON.stringify({
                 type: 'ping',
+                clientSentAt: Date.now(),
                 foreground: typeof document !== 'undefined' ? !document.hidden : true,
                 permissions: this.getConfig().permission || 'chart_alert',
                 activeAsset: this.handlers.getActiveAsset?.() ?? null,
+                appVersion: APP_VERSION,
+                build: APP_BUILD,
+                schemaVersion: SCHEMA_VERSION,
               }));
             } catch { /* yoksay */ }
           }
@@ -222,6 +241,18 @@ export class McpBridgeClient {
   async handleMessage(ws, raw) {
     let msg;
     try { msg = JSON.parse(String(raw)); } catch { return; }
+    if (msg?.type === 'pong') {
+      const now = Date.now();
+      const sentAt = Number(msg.clientSentAt);
+      const serverAt = Number(msg.serverAt);
+      if (Number.isFinite(sentAt) && sentAt > 0) this.lastRttMs = Math.max(0, now - sentAt);
+      if (Number.isFinite(serverAt) && serverAt > 0) {
+        this.lastClockSkewMs = Math.round(serverAt - (now - (this.lastRttMs ?? 0) / 2));
+      }
+      this.lastPongAt = now;
+      this.emit();
+      return;
+    }
     if (msg?.type !== 'cmd' || !msg.id || !msg.method) return;
 
     const t0 = Date.now();

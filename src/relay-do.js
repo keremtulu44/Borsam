@@ -108,6 +108,10 @@ export class PhoneRelay {
         permissions: ws ? (meta?.permissions ?? 'readonly') : null,
         activeAsset: ws ? (meta?.activeAsset ?? null) : null,
         appVersion: meta?.appVersion ?? null,
+        build: meta?.build ?? null,
+        schemaVersion: meta?.schemaVersion ?? null,
+        lastRttMs: meta?.lastRttMs ?? null,
+        lastClockSkewMs: meta?.lastClockSkewMs ?? null,
         lastSeen: meta?.lastSeen ? new Date(meta.lastSeen).toISOString() : null,
         connectedAt: ws && meta?.connectedAt ? new Date(meta.connectedAt).toISOString() : null,
       });
@@ -176,19 +180,31 @@ export class PhoneRelay {
     // Telefon durum bildirimi (heartbeat / ön plan değişimi / izin profili)
     if (msg?.type === 'hello' || msg?.type === 'state' || msg?.type === 'ping') {
       const prev = ws.deserializeAttachment() ?? {};
+      const now = Date.now();
       const next = {
         ...prev,
         wsTag: tag || prev.wsTag,
-        lastSeen: Date.now(),
+        lastSeen: now,
         ...(msg.foreground !== undefined ? { foreground: Boolean(msg.foreground) } : {}),
         ...(msg.permissions ? { permissions: String(msg.permissions) } : {}),
         ...(msg.activeAsset !== undefined ? { activeAsset: msg.activeAsset } : {}),
         ...(msg.appVersion ? { appVersion: String(msg.appVersion) } : {}),
+        ...(msg.build !== undefined ? { build: Number(msg.build) || msg.build } : {}),
+        ...(msg.schemaVersion ? { schemaVersion: String(msg.schemaVersion) } : {}),
+        ...(msg.lastRttMs !== undefined ? { lastRttMs: msg.lastRttMs } : {}),
+        ...(msg.lastClockSkewMs !== undefined ? { lastClockSkewMs: msg.lastClockSkewMs } : {}),
       };
       ws.serializeAttachment(next);
       await this.ctx.storage.put('lastMeta', next);
       if (msg.type === 'ping') {
-        try { ws.send(JSON.stringify({ type: 'pong', ts: Date.now() })); } catch { /* kapalı */ }
+        try {
+          ws.send(JSON.stringify({
+            type: 'pong',
+            ts: now,
+            serverAt: now,
+            clientSentAt: msg.clientSentAt ?? null,
+          }));
+        } catch { /* kapalı */ }
       }
       return;
     }

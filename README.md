@@ -1,6 +1,13 @@
-# Borsam v7.1 / APK 8.0 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
+# Borsam v7.3.0 / APK 11.0 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
 
-Bu klasör, **Borsam v7** için **7/24 çalışan ücretsiz bulut MCP sunucusu + telefon WebSocket köprüsüdür**.
+Bu klasör, **Borsam v7.3.0** için **7/24 çalışan ücretsiz bulut MCP sunucusu + telefon WebSocket köprüsüdür**.
+
+## 25.12.2026 v7.3.0 Sürümü (Tek Motor Çizim + Yıkıcı Olmayan Yaşam Döngüsü + Sıkı Doğrulama)
+- **P0 (Ekran Projeksiyonlu Vektörel Çizim + Aynı Kare Doğrulama):** Telefonda `AutoDraw.sketch` / `AutoDraw.run` her noktayı `pointToScreen` (`bar→x`, `price→y`) ve `computeScreenGeometry` ile gerçek ekran piksellerine çevirir; `arrow` (`zIndex: 10000`, `arrowRight: true`), `line`, `channel`, `fib`, `scenario` (`SON`), `path` (2 nokta), `note` görünür tuvale çizilir ve aynı karede piksel/nesne doğrulamasıyla `verified: true|false` döner. `phoneRenderConfirmed` YALNIZCA `verified: true` iken `true` olur.
+- **P1 (Plan + B1 Bölge Tutarlılığı + Kapalı Seans):** `draw_layer("plan")` yönlü uzun/kısa örnek plan çizer, görünür alan kırpması ve `<60` mumda temiz `no_pattern` döner. Bulut ve telefon `zoneId` ile birebir aynı `zoneSet` kullanır. Kapalı BIST seansında sahte `stale: false` + `ageMs` alanı.
+- **P2 (Aktif TF Bar Doğrulama + Kanal İpucu):** `barsAvailable` aktif timeframe'e göre doğrulanır; eksik `channel` için `needs_from_to_through` + `hint` + örnek payload.
+- **P3 (Sürüm & Gözlemlenebilirlik):** `/health`, `initialize`, `get_market_status`, `get_phone_status`, `/openapi.json` uçlarında ayrı `version`, `workerVersion`, `appVersion`, `build`, `schemaVersion`, `changelog`, `releaseNotes`.
+- **Tam Denetim:** Android `gradle.properties` + wrapper geri yüklendi, `open_asset` TF bar bekleme, MCP imleç animasyon iptali, `barSpanMs` hafta sonu düzeltmesi, `e.message` koruması, `PhoneRelay` `ping→pong` RTT/saat sapması takibi.
 
 ## 24.12.2026 Tespit Listesi (A1–E4) — Tamamlandı
 - **A1–A3 Çizim:** `line`/`level` artık `points[]` ile sessizce atlanmıyor; yeni `arrow` türü (`points`, `color`/`semantic`, `dashed`, `labelPosition`, `probability:0.25` → `"%25"`) eklendi. `render_failed` yanıtı `failedIndex`, `reason` (`unsupported_kind|bad_bar|out_of_range`), `field`, `processed`, `skipped` içerir. `open_asset` zaman dilimi uygulanamadığında `ok:true`, `timeframeApplied:false`, `warnings` döner.
@@ -8,7 +15,7 @@ Bu klasör, **Borsam v7** için **7/24 çalışan ücretsiz bulut MCP sunucusu +
 - **C1–C3 Veri Kalitesi:** `volume=0, O=H=L=C` yer tutucu barlar gösterge/hacim/skordan çıkarılır (`syntheticBarsExcluded`, `cleanTailApplied`); `asOf` son **kapalı** bar kapanışıdır (`sessionOpen`, `sessionClose`, `lastBarClosedAt`); endeks hacmi yoksa bileşen `null`, `dataQuality:"volume_missing"`, skor yeniden normalize, etiket `"(hacim verisi yok)"`.
 - **D1–D7 Protokol:** Ortak `ok/data/meta/warnings/error` zarfı (`get_quote` dahil); `capture_chart_image` metası `content[1]` + `_meta`, gerçek `deviceClock`/`chartClock`, `stale` kuralı; `/health` yapılandırma yoksa `503 {ok:false,configured:false,reason:"MCP_TOKEN missing"}`; 401 → JSON-RPC `-32001` + `WWW-Authenticate: Bearer realm="borsam"`; Cloudflare 1010 için `/mcp` ve `/api/*` WAF istisna kuralı dokümante edildi; tüm telefon çizim araçları `{ok,symbol,timeframe,drawn,rendered,warnings}`; boş desen `ok:true, reason:"no_pattern"` ile hatadan ayrılır.
 - **E1–E4 Kullanılabilirlik:** `draw_layer` `minTouches`, `exclude`, `maxDistancePct`; ≥%70 örtüşen bölgeler birleşir (`"FVG+OB 11.735–11.962"`), trend/kanal sınırı çift çizilmez; `color` hex veya `semantic:"bull|bear|neutral"` + otomatik renk kuralı; `bar` mutlak indeks, `barsBack`/`barsForward` göreli, aralık dışı `render_failed`.
-- **F Regresyon Kapısı:** `npm test` içindeki 12 kontrol (`test/regression.test.mjs`) her deploy öncesi çalışır: 23 araç, `/health`, skor eşitliği, SR eşitliği, `yapi` + piksel teyidi, 4 çizim türü, kare metası, kapalı bar hacmi, `degisim`, Bollinger, negatif bileşen yok, tüm araçlarda `meta`.
+- **F Regresyon Kapısı:** `npm test` içindeki `npm test` (55 test) her deploy öncesi çalışır: 26 araç, `/health`, skor eşitliği, SR eşitliği, `yapi` + piksel teyidi, 4 çizim türü, kare metası, kapalı bar hacmi, `degisim`, Bollinger, negatif bileşen yok, tüm araçlarda `meta`.
 
 ## v7.1 Doğrulanmış İyileştirmeler
 - **Tek veri serisi:** `get_full_analysis`, `get_scorecard`, `get_support_resistance` ve `scan_bist` artık aynı 220 mumluk temizlenmiş seri ve `full-v1` skor profilini kullanır (aynı hisse için farklı skor/EMA/temas sayısı kalktı).

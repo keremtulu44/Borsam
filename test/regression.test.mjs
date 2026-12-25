@@ -115,14 +115,14 @@ async function tool(env, name, args = {}, token = TOKEN) {
   return { status: r.status, isError: r.json?.result?.isError === true, data: JSON.parse(text), content: r.json?.result?.content };
 }
 
-test('F1: initialize + tools/list = 23 araç, HTTP 200', async () => {
+test('F1: initialize + tools/list = 26 araç, HTTP 200', async () => {
   const { env } = makeEnv();
   const init = await rpc(env, 'initialize', { protocolVersion: '2025-06-18' });
   const list = await rpc(env, 'tools/list');
   assert.equal(init.status, 200);
   assert.equal(list.status, 200);
-  assert.equal(list.json.result.tools.length, 23);
-  assert.equal(MCP_TOOLS.length, 23);
+  assert.equal(list.json.result.tools.length, 26);
+  assert.equal(MCP_TOOLS.length, 26);
 });
 
 test('F2: /health configured:true + doğru kod; configured:false ise 503', async () => {
@@ -132,7 +132,10 @@ test('F2: /health configured:true + doğru kod; configured:false ise 503', async
   const d = await ok.json();
   assert.equal(d.ok, true);
   assert.equal(d.configured, true);
-  assert.equal(d.version, '7.1.0');
+  assert.equal(d.version, '7.3.0');
+  assert.equal(d.appVersion, '7.3.0');
+  assert.equal(d.build, 11);
+  assert.ok(d.schemaVersion && d.changelog);
 
   const noCfg = makeEnv({ configured: false });
   const bad = await worker.fetch(new Request(`${BASE}/health`), noCfg.env);

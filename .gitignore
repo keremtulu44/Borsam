@@ -7,6 +7,8 @@ package/
 imza/
 *.jks
 *.properties
+!borsam/android/gradle.properties
+!borsam/android/gradle/wrapper/gradle-wrapper.properties
 
 # Cloudflare Worker
 node_modules/

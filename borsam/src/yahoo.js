@@ -16,7 +16,35 @@ const FRAMES = {
   60: ['60m', 60 * MIN, 729], 120: ['60m', 120 * MIN, 729], 240: ['60m', 240 * MIN, 729],
   D: ['1d', DAY, 36500], W: ['1wk', 7 * DAY, 36500], M: ['1mo', 30 * DAY, 36500],
 };
-export const normTf = (tf) => { const t = String(tf ?? '').toUpperCase().replace(/^1([DWM])$/, '$1'); return FRAMES[t] ? t : null; };
+/**
+ * v7.3.0: hem Vela/kanonik (15, 60, 240, D, W, M) hem kısa yazım (15m, 1h, 4h, 1d, 1w, 1M, 15dk, 1sa) kabul edilir.
+ * Belirsizlik kuralı: tek harf `M`/`1M` = AYLIK; sayı+M (15M, 30M) = DAKİKA. Geçersiz giriş null döner (sessizce yutulmaz).
+ */
+export const normTf = (tf) => {
+  const raw = String(tf ?? '').trim();
+  if (!raw) return null;
+  const up = raw.toUpperCase().replace(/\s+/g, '');
+  if (FRAMES[up]) return up;
+  // Küçük `m` = DAKİKA (1m, 15m); büyük `M` = AYLIK (1M). Harf büyüklüğü belirsizliği çözer.
+  const lowerM = /^(\d+)m$/.exec(raw.replace(/\s+/g, ''));
+  if (lowerM) return FRAMES[lowerM[1]] ? lowerM[1] : null;
+  const m = /^(\d+)(DK|M|H|SA|S|D|G|W|HA)$/.exec(up);
+  if (m) {
+    const n = Number(m[1]);
+    const unit = m[2];
+    if (unit === 'DK' || unit === 'M') {
+      if (unit === 'M' && n === 1) return 'M';
+      return FRAMES[String(n)] ? String(n) : null;
+    }
+    if (unit === 'H' || unit === 'SA' || unit === 'S') {
+      const v = String(n * 60);
+      return FRAMES[v] ? v : null;
+    }
+    if (unit === 'D' || unit === 'G') return n === 1 ? 'D' : null;
+    if (unit === 'W' || unit === 'HA') return n === 1 ? 'W' : null;
+  }
+  return FRAMES[up] ? up : null;
+};
 
 const TRT = 3 * 3600_000; // Türkiye yıl boyu UTC+3
 const dayStart = (t) => Math.floor((t + TRT) / DAY) * DAY - TRT;

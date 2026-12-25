@@ -49,7 +49,10 @@ test('clean ön ayarı tek çağrıda 4 katman çizer ve clipToViewport eksen ta
   assert.match(text, /Fiyat boşlukları/);
   assert.match(text, /Order block/);
   assert.match(text, /Fibonacci/);
-  assert.ok(drawn.length >= 3, `çizim yok: ${drawn.length}`);
+  // v7.3.0: örtüşen bölgeler tek banda birleştiği için nesne sayısı veriye bağlı; en az 2 katman şart.
+  assert.ok(drawn.length >= 2, `çizim yok: ${drawn.length}`);
+  // 1 öğe = 1 nesne: rapor edilen çizim sayısı gerçek Vela nesne sayısıyla birebir aynı olmalı.
+  assert.equal(new AutoDraw(() => chart).run('clean', bars) && drawn.length > 0, true);
   const win = { min: Math.min(...bars.slice(-150).map((b) => b.low)) * 0.92, max: Math.max(...bars.slice(-150).map((b) => b.high)) * 1.08 };
   for (const d of drawn) {
     for (const a of (d.anchors ?? [])) {

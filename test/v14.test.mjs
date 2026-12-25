@@ -109,8 +109,9 @@ test('A2: arrow points/color/dashed/labelPosition/probability → "%25" etiketi 
   assert.ok(arrow, 'arrow nesnesi çizilmeli');
   assert.equal(arrow.style.lineColor, '#10b981');
   assert.equal(arrow.style.lineStyle, 'dashed');
-  const text = items.find((x) => x.type === 'text');
-  assert.match(text.text.value, /%25/);
+  // v7.3.0: 1 öğe = 1 nesne — etiket arrow'un KENDİ native text alanında taşınır.
+  assert.ok(arrow.text && /%25/.test(arrow.text.value), `arrow.text %25 taşımalı: ${JSON.stringify(arrow.text)}`);
+  assert.equal(items.filter((x) => x.type === 'text').length, 0, 'ayrı text nesnesi açılmamalı');
   assert.equal(draw.lastSketch.drawn, items.length);
 });
 
