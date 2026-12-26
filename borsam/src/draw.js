@@ -156,9 +156,13 @@ const clampViewTime = (time, view, hAlign = 'left', price = null, pRange = null)
 /** Son bardan sonraki gelecek zamanını görünür sağ boşluğa sıkıştırır (ekran dışına taşmayı önler). */
 const clampFutureTime = (endTime, bars, view, maxFrac = 0.88) => {
   const step = bars?.length > 1 ? A.barSpanMs(bars) : 86_400_000;
+  const target = endTime + 4 * step;
   if (view && Number.isFinite(view.from) && Number.isFinite(view.to) && view.to > view.from) {
-    const target = endTime + 4 * step;
-    return Math.min(view.from + (view.to - view.from) * maxFrac, Math.max(endTime, target));
+    const hi = view.from + (view.to - view.from) * maxFrac;
+    const t = Math.min(hi, target);
+    // Görünür aralığın sağında boşluk yoksa hedef son mumun gerisine DÖNEMEZ:
+    // son mumun ilerisine ekstrapole et (ekran dışı kısmı kırpma/doğrulama dürüstçe raporlar).
+    return t > endTime ? t : target;
   }
   return endTime + Math.max(step * 3, 60_000);
 };
@@ -268,8 +272,14 @@ export function pointToScreen(pt, proj, bars = [], view = null) {
 
   let time = Number(pt.time);
   if (!Number.isFinite(time) && Number.isFinite(Number(pt.bar)) && bars.length) {
-    const idx = Math.max(0, Math.min(bars.length - 1, Math.round(Number(pt.bar))));
-    time = bars[idx].time;
+    const rawIdx = Math.round(Number(pt.bar));
+    if (rawIdx >= bars.length && rawIdx <= bars.length - 1 + futureBarsAllowed(bars.length)) {
+      // Gelecek bar: son mumun ilerisine medyan aralıkla ekstrapole et (senaryo okları).
+      time = bars.at(-1).time + (rawIdx - (bars.length - 1)) * A.barSpanMs(bars);
+    } else {
+      const idx = Math.max(0, Math.min(bars.length - 1, rawIdx));
+      time = bars[idx].time;
+    }
   }
   const price = Number(pt.price);
   if (!Number.isFinite(time) || !Number.isFinite(price)) return null;
@@ -1036,6 +1046,17 @@ const clipPlan = (plan, bars, view) => {
 };
 
 /**
+ * Son mumun ilerisine izin verilen gelecek bar projeksiyonu (senaryo oku / uzatma çizgisi).
+ * 120 bar: görünür sağ boşluğu rahatça doldurur; çok daha büyük indeksler hâlâ `out_of_range`
+ * sayılır (ajan yanlış seriye göre indeks uydurmuş olabilir — sessizce kabul edilmez).
+ * Worker `validateSketch` ile aynı değerdir.
+ */
+export const FUTURE_BARS_MAX = 120;
+
+/** Seri uzunluğuna göre EFFECTIVE gelecek payı: serinin ~%25'i (en az 15, en çok 120 bar). */
+export const futureBarsAllowed = (n) => Math.min(FUTURE_BARS_MAX, Math.max(15, Math.round((Number(n) || 0) * 0.25)));
+
+/**
  * Dışarıdan (MCP / API) gelen serbest çizim yükünü AutoDraw.sketch() biçimine normalize eder.
  * Koordinatlar ayrı `points` dizisinde veya item içinde (from/to/at/through/points/anchors) gelebilir;
  * `bar` indeksi, epoch ms, ISO tarih veya nokta kimliği (P1, SON vb.) kabul edilir.
@@ -1054,18 +1075,22 @@ export function normalizeSketch(items, rawPoints = [], bars = [], opts = {}) {
     if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v)) { const t = Date.parse(v); return Number.isFinite(t) ? t : null; }
     const num = Number(v);
     if (!Number.isFinite(num)) { fail.push({ field, reason: 'bad_bar', hint: 'bar alanı tam sayı indeks, ISO tarih veya epoch ms olmalı.' }); return null; }
-    if (num > 1e11) return num; // epoch ms
+    if (num > 1e11) return num; // epoch ms (gelecek zaman da olabilir)
     const idx = barIndex(num);
-    if (!Number.isInteger(idx) || idx < 0 || idx >= n) {
+    if (!Number.isInteger(idx) || idx < 0 || n <= 0 || idx > n - 1 + futureBarsAllowed(n)) {
       fail.push({
         field, reason: 'out_of_range', code: 'bar_out_of_range',
         value: num, barsAvailable: n, resolvedIndex: Math.round(idx),
         validRange: offset != null ? [0, Math.max(0, n - 1 + offset)] : [0, Math.max(0, n - 1)],
-        hint: offset != null ? 'barsBack/barsForward verildiği için bar değeri son bardan göreli sayılır.' : 'bar 0..barsAvailable-1 aralığında mutlak indekstir.',
+        futureBarsMax: futureBarsAllowed(n),
+        hint: offset != null ? 'barsBack/barsForward verildiği için bar değeri son bardan göreli sayılır; son bardan ileriye sınırlı gelecek projeksiyonu (serinin ~%25\'i, en fazla 120 bar) verilebilir.' : 'bar 0..barsAvailable-1 aralığında mutlak indekstir; son bardan ileriye sınırlı gelecek projeksiyonu (senaryo oku) verilebilir.',
       });
       return null;
     }
-    return bars[Math.round(idx)].time;
+    const rIdx = Math.round(idx);
+    // Gelecek bar: gerçek mum yok; medyan bar aralığıyla son bardan ileriye ekstrapole et.
+    if (rIdx >= n) return bars[n - 1].time + (rIdx - (n - 1)) * A.barSpanMs(bars);
+    return bars[rIdx].time;
   };
   const put = (p, field = 'points') => {
     if (!p || typeof p !== 'object') return null;
@@ -1080,7 +1105,8 @@ export function normalizeSketch(items, rawPoints = [], bars = [], opts = {}) {
       time = bars[n - 1].time;
     }
     if (!Number.isFinite(time) || !Number.isFinite(price)) return existing?.id ?? null;
-    at.set(id, { id, time, price, kind: p.kind ?? p.purpose ?? null });
+    const future = n > 0 && time > bars[n - 1].time;
+    at.set(id, { id, time, price, kind: p.kind ?? p.purpose ?? null, ...(future ? { future: true } : {}) });
     return id;
   };
   for (const p of (Array.isArray(rawPoints) ? rawPoints : [])) put(p, 'points');
@@ -1091,8 +1117,9 @@ export function normalizeSketch(items, rawPoints = [], bars = [], opts = {}) {
     if (typeof v === 'number' && Number.isFinite(v) && n > 0) {
       const t = barTime(v, field);
       if (!Number.isFinite(t)) return null;
-      const idx = Math.max(0, Math.min(n - 1, Math.round(barIndex(v))));
-      const id = `B${idx}`;
+      const rIdx = Math.round(barIndex(v));
+      const idx = Math.max(0, Math.min(n - 1, rIdx));
+      const id = rIdx >= n ? `F${rIdx - (n - 1)}` : `B${idx}`;
       if (!at.has(id)) at.set(id, { id, time: t, price: bars[idx].close, kind: 'bar' });
       return id;
     }
@@ -1124,6 +1151,7 @@ export function normalizeSketch(items, rawPoints = [], bars = [], opts = {}) {
     path: 'path', polyline: 'path', channel: 'channel', parallelchannel: 'channel',
     fib: 'fib', fibonacci: 'fib', fibretracement: 'fib',
     note: 'note', text: 'note', scenario: 'scenario',
+    measure: 'measure', measurement: 'measure', highlight: 'highlight', range: 'highlight',
   };
   const TONE = { up: 'up', down: 'down', warn: 'warn', amber: 'warn', long: 'up', short: 'down' };
   const out = [], skipped = [];
@@ -1155,6 +1183,14 @@ export function normalizeSketch(items, rawPoints = [], bars = [], opts = {}) {
       if (!to && atPt) to = atPt;
     } else if (kind === 'note') {
       if (!atPt) atPt = ownPoints[0] ?? from ?? to ?? null;
+    } else if (kind === 'highlight') {
+      // v7.6: aralık fromBar/toBar veya fromTime/toTime ile de verilebilir (fiyat o barın kapanışı olur; render görünür aralığı kullanır).
+      if (!from && it.fromBar != null) from = ref(it.fromBar, `items[${index}].fromBar`);
+      if (!to && it.toBar != null) to = ref(it.toBar, `items[${index}].toBar`);
+      const asRef = (v, f) => (typeof v === 'number' && v > 1e11 ? ref(new Date(v).toISOString(), f) : ref(v, f));
+      if (!from && it.fromTime != null) from = asRef(it.fromTime, `items[${index}].fromTime`);
+      if (!to && it.toTime != null) to = asRef(it.toTime, `items[${index}].toTime`);
+      if (ownPoints.length >= 2) { if (!from) from = ownPoints[0]; if (!to) to = ownPoints[1]; }
     } else if (ownPoints.length >= 2) {
       if (!from) from = ownPoints[0];
       if (!to) to = ownPoints.at(-1);
@@ -1247,6 +1283,24 @@ export function normalizeSketch(items, rawPoints = [], bars = [], opts = {}) {
       high: Number.isFinite(Number(it.high)) ? Number(it.high) : null,
     };
 
+    if (kind === 'measure') {
+      const m1 = at.get(item.from) ?? at.get(ownPoints[0]);
+      const m2 = at.get(item.to) ?? at.get(ownPoints[1]);
+      if (!m1 || !m2) {
+        skipped.push({ index, kind, reason: 'measure_needs_two_points', code: 'measure_needs_two_points', field: `items[${index}]`, hint: 'Ölçüm için from ve to noktaları (veya 2 elemanlı points) verin.' });
+        return;
+      }
+      item.from = m1.id; item.to = m2.id; item.points = [m1.id, m2.id];
+    }
+    if (kind === 'highlight') {
+      const h1 = at.get(item.from) ?? at.get(ownPoints[0]);
+      const h2 = at.get(item.to) ?? at.get(ownPoints[1]);
+      if (!h1 || !h2) {
+        skipped.push({ index, kind, reason: 'highlight_needs_range', code: 'highlight_needs_range', field: `items[${index}]`, hint: 'Vurgulama için from/to veya fromBar/toBar verin.' });
+        return;
+      }
+      item.from = h1.id; item.to = h2.id; item.points = [h1.id, h2.id];
+    }
     if (!kind) { skipped.push({ index, kind: it.kind ?? null, reason: 'unsupported_kind', field: `items[${index}].kind` }); return; }
     // v7.3.0: note metni zorunlu — boş metin anlamsız "Not" yazısı üretiyordu.
     if (kind === 'note' && !item.label) {
@@ -1267,6 +1321,7 @@ export function normalizeSketch(items, rawPoints = [], bars = [], opts = {}) {
           ...(f?.code ? { code: f.code } : {}),
           ...(f?.barsAvailable != null ? { barsAvailable: f.barsAvailable } : {}),
           ...(f?.validRange ? { validRange: f.validRange } : {}),
+          ...(f?.futureBarsMax != null ? { futureBarsMax: f.futureBarsMax } : {}),
           ...(f?.value != null ? { value: f.value } : {}),
           ...(f?.hint ? { hint: f.hint } : {}),
         });
@@ -1375,10 +1430,20 @@ export class AutoDraw {
     try {
       const rr = this.getChart()?.renderer?.renderer;
       if (!rr) return false;
-      if (rr.animator?.active) rr.animator.stop?.();
+      const wasActive = !!rr.animator?.active;
+      if (wasActive) rr.animator.stop?.();
+      // v7.6.1: canlı-bar easing'i (animLiveBar) açıkken boyama anında son bar "yumuşatılmış"
+      // değerlerle değiştirilir; mumlar gerçek değerlerden, fiyat çizgisi yumuşatılmış
+      // değerden çizildiği için çizgi mum kapanışından ayrılıyordu. Easing'i kapatıp eşitliyoruz.
+      try {
+        rr.animLiveBar?.set?.(0);
+        const lb = rr.bars?.at?.(-1);
+        if (lb) rr.syncLiveEase?.(lb);
+      } catch { /* yoksay */ }
       rr.computeScales?.();
       rr.paintData?.();
       rr.userDrawings?.render?.();
+      if (wasActive) rr.animator.start?.();
       return true;
     } catch { return false; }
   }
@@ -1907,6 +1972,36 @@ export class AutoDraw {
         const pctTxt = `%${Math.abs((k.price / end.close - 1) * 100).toFixed(1)}`;
         job.label = { value: name || `Senaryo ${pctTxt}`, color: c, time: targetTime, price: k.price - (k.price >= end.close ? 0.6 * a : -0.6 * a), hAlign: 'center', vAlign: 'center' };
         job.said = () => `${name || 'Olası yol'}: ${tl(k.price)}`;
+      } else if (it?.kind === 'measure') {
+        const mpts = [p, q].filter(Boolean).length === 2 ? [p, q] : [many[0], many.at(-1)].filter(Boolean);
+        const [m1, m2] = mpts;
+        if (m1 && m2 && m1.time < m2.time && m1.price > 0 && m2.price > 0) {
+          const style = { lineColor: c, lineWidth: 2, extendRight: false };
+          if (it.dashed !== false) style.lineStyle = 'dashed';
+          job.spec = { type: 'trendline', anchors: [m1, m2], style };
+          const pctM = (m2.price / m1.price - 1) * 100;
+          const i1 = bars.findIndex((b) => b.time >= m1.time);
+          const i2 = bars.findIndex((b) => b.time >= m2.time);
+          const barsBetween = i1 >= 0 && i2 >= 0 ? Math.abs(i2 - i1) : Math.max(0, Math.round(Math.abs(m2.time - m1.time) / (gap || 1)));
+          const autoLbl = `%${pctM >= 0 ? '+' : ''}${pctM.toFixed(1)} · ${barsBetween} bar`;
+          job.label = { value: name ? `${name} · ${autoLbl}` : autoLbl, color: c, time: (m1.time + m2.time) / 2, price: (m1.price + m2.price) / 2 + (m2.price >= m1.price ? 0.5 * a : -0.5 * a), hAlign: 'center', vAlign: 'center' };
+          job.said = () => `${name || 'Ölçüm'}: ${autoLbl} (${tl(m1.price)} → ${tl(m2.price)})`;
+        } else {
+          report.skipped++; report.failures.push({ index, kind: 'measure', reason: 'bad_bar', field: `items[${index}].from/to` }); return;
+        }
+      } else if (it?.kind === 'highlight') {
+        const hpts = [p, q].filter(Boolean).length === 2 ? [p, q] : [many[0], many.at(-1)].filter(Boolean);
+        const [h1, h2] = hpts;
+        if (h1 && h2 && h1.time !== h2.time) {
+          const rng = viewPrices(bars, view);
+          const hiP = Number.isFinite(rng?.max) ? rng.max : Math.max(h1.price, h2.price);
+          const loP = Number.isFinite(rng?.min) ? rng.min : Math.min(h1.price, h2.price);
+          job.spec = { type: 'box', anchors: [{ time: h1.time, price: hiP }, { time: h2.time, price: loP }], style: { lineColor: c, lineWidth: 1.2, fillColor: c + '1F' } };
+          if (name) job.label = { value: name, color: c, time: h1.time, price: hiP, hAlign: 'left', vAlign: 'top' };
+          job.said = () => name || 'Aralık vurgulandı';
+        } else {
+          report.skipped++; report.failures.push({ index, kind: 'highlight', reason: 'bad_bar', field: `items[${index}].from/to` }); return;
+        }
       } else {
         report.skipped++;
         report.failures.push({ index, kind: it.kind, reason: 'bad_bar', field: `items[${index}].points` });

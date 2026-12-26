@@ -226,7 +226,7 @@ test('B1 & Audit: zoneSet deterministik zoneId üretir; DrawCursor.clear() bekle
   const z1 = A.zoneSet(bars).zones;
   const z2 = A.zoneSet(bars).zones;
   assert.deepEqual(z1, z2);
-  assert.ok(z1.length > 0 && z1.every((z) => typeof z.zoneId === 'string' && /^[DR]-\d+-\d+$/.test(z.zoneId)), JSON.stringify(z1));
+  assert.ok(z1.length > 0 && z1.every((z) => typeof z.zoneId === 'string' && /^D-[DR]-\d+-\d+$/.test(z.zoneId)), JSON.stringify(z1));
 
   const cur = new DrawCursor(() => null, null);
   const before = cur._epoch;

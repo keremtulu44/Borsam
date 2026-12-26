@@ -1,8 +1,10 @@
 // Borsam Android/Web istemci sürüm sabitleri (P3).
-export const APP_VERSION = '7.5.1';
-export const APP_BUILD = 14;
-export const SCHEMA_VERSION = '2026-12-25.v6';
+export const APP_VERSION = '7.6.1';
+export const APP_BUILD = 16;
+export const SCHEMA_VERSION = '2026-12-26.v7';
 export const RELEASE_NOTES = {
+  v761: 'Düzeltme: son fiyat çizgisi artık mum kapanışından ayrılmıyor (canlı-bar easing açılışta ve her boyamada kapatılıp eşitleniyor).',
+  v76: 'MCP Özgürlük Paketi: ajan gözü (get_chart_state/set_viewport), replay kontrolü, indikatör yönetimi, run_pine/get_pine_output ile ajan Pine koşumu; ajan öğeleri "Ajan" rozetli ve açılışta pasif (tıklayınca aktifleşir). measure/highlight çizim türleri, capture thumb boyutu.',
   v75p0: 'Ajan Konsolu: MCP bağlantısı, RTT/saat sapması, izin profili, son araç çağrıları (süre + çizim doğrulaması), guardrail olayları ve oturum özeti tek ekranda.',
   v75p1: 'Ajan Sözleşmesi v7.5.0: sunucu aynı çağrıyı tekrar çalıştırmaz (dedupe), kör hata döngüsünü keser (stopRepeat), dakikalık bütçe uygular; her yanıt meta.transparency ve meta.budget taşır.',
   v75p2: 'Görsel erişilebilirlik: koyu temada ikincil metin kontrastı AA üstü, rozet yazıları büyütüldü, uzun günlük satırları taşmaz, odak halkası grafik ekranında da görünür, safe-area ve reduced-motion desteği.',

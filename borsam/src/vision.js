@@ -70,7 +70,7 @@ export async function compressImageFile(file, opts = {}) {
 }
 
 /** Vela grafiğinin canlı görüntüsünü JPEG base64 olarak alır (vektörel diyagonal katmanı dahil). */
-export function captureChartJpeg(chart, { hostEl = null, theme = 'dark' } = {}) {
+export function captureChartJpeg(chart, { hostEl = null, theme = 'dark', maxWidth = undefined } = {}) {
   const bgColor = theme === 'light' ? '#f6f7f9' : '#080a0f';
   try {
     const nativeCanvas = chart?.renderer?.screenshotCanvas?.();
@@ -86,10 +86,10 @@ export function captureChartJpeg(chart, { hostEl = null, theme = 'dark' } = {}) 
           mctx.fillRect(0, 0, merged.width, merged.height);
           mctx.drawImage(nativeCanvas, 0, 0, merged.width, merged.height);
           mctx.drawImage(vecCv, 0, 0, merged.width, merged.height);
-          return compressCanvasToJpeg(merged, { bgColor });
+          return compressCanvasToJpeg(merged, { bgColor, maxWidth });
         } catch { /* doğrudan nativeCanvas */ }
       }
-      return compressCanvasToJpeg(nativeCanvas, { bgColor });
+      return compressCanvasToJpeg(nativeCanvas, { bgColor, maxWidth });
     }
   } catch { /* yedek birleştirmeye düş */ }
   // Yedek: #chart içindeki tüm canvas katmanlarını sırayla birleştir.
@@ -108,5 +108,5 @@ export function captureChartJpeg(chart, { hostEl = null, theme = 'dark' } = {}) 
     const r = cv.getBoundingClientRect();
     try { ctx.drawImage(cv, r.left - hr.left, r.top - hr.top, r.width, r.height); } catch { /* tainted canvas atlanır */ }
   }
-  return compressCanvasToJpeg(out, { bgColor });
+  return compressCanvasToJpeg(out, { bgColor, maxWidth });
 }

@@ -1,0 +1,111 @@
+name: Android APK (debug)
+
+on:
+  workflow_dispatch:
+    inputs:
+      surum:
+        description: 'Sürüm kodu (SURUM)'
+        required: true
+        default: '16'
+  push:
+    paths:
+      - 'borsam/**'
+      - '.github/workflows/android-apk.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'  # Capacitor 9 / AGP 9.4 Java 21 istiyor (17'de 'invalid source release: 21')
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'  # Capacitor CLI 9 Node >=24 istiyor (22'de cap sync fatal veriyordu)
+
+      - name: Android SDK (cmdline-tools) kur
+        run: |
+          mkdir -p "$HOME/android-sdk/cmdline-tools"
+          cd /tmp
+          curl -sSL -o cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q cmdline-tools.zip -d "$HOME/android-sdk/cmdline-tools"
+          mv "$HOME/android-sdk/cmdline-tools/cmdline-tools" "$HOME/android-sdk/cmdline-tools/latest"
+          echo "$HOME/android-sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "ANDROID_SDK_ROOT=$HOME/android-sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$HOME/android-sdk" >> "$GITHUB_ENV"
+
+      - name: Lisans kabulü
+        continue-on-error: true
+        run: yes | sdkmanager --licenses > /dev/null 2>&1 || true
+
+      - name: Platform + build-tools kur (android-37; androidx 2026 compileSdk 37 istiyor)
+        run: |
+          sdkmanager "platform-tools" > "$GITHUB_WORKSPACE/sdk-install.log" 2>&1 || true
+          sdkmanager --list 2>/dev/null | grep -E "platforms;android-|build-tools;" | tail -n 40 > "$GITHUB_WORKSPACE/sdk-list.txt" || true
+          # platform ve build-tools ayrı ayrı (biri yoksa öbürü yine kurulsun; eksik kalırsa AGP lisanslar kabul edilmişken otomatik indirebilir)
+          { sdkmanager "platforms;android-37" || sdkmanager --channel=3 "platforms;android-37" || sdkmanager --channel=2 "platforms;android-37"; } >> "$GITHUB_WORKSPACE/sdk-install.log" 2>&1 || true
+          { sdkmanager "build-tools;37.0.0" || sdkmanager --channel=3 "build-tools;37.0.0" || sdkmanager --channel=2 "build-tools;37.0.0"; } >> "$GITHUB_WORKSPACE/sdk-install.log" 2>&1 || true
+          { sdkmanager "platforms;android-36" "build-tools;36.0.0"; } >> "$GITHUB_WORKSPACE/sdk-install.log" 2>&1 || true
+          sdkmanager --list_installed | grep -E "platforms|build-tools" || true
+
+      - name: Web derle + Capacitor sync
+        working-directory: borsam
+        run: |
+          npm ci
+          npm run build
+          npx cap sync android
+
+      - name: Gradle debug APK
+        working-directory: borsam/android
+        env:
+          SURUM: ${{ inputs.surum || '16' }}
+        run: |
+          chmod +x gradlew
+          grep -E "compileSdkVersion|targetSdkVersion" variables.gradle
+          set -o pipefail
+          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/gradle.log"
+
+      - name: Gradle hatasını annotation'a bas
+        if: failure()
+        run: |
+          LOG="$GITHUB_WORKSPACE/gradle.log"
+          esc() { sed 's/%/%25/g; s/\r//g'; }
+          grep -E "compileSdkVersion|targetSdkVersion" "$GITHUB_WORKSPACE/borsam/android/variables.gradle" | esc | while IFS= read -r l; do echo "::error::VAR $l"; done
+          [ -f "$GITHUB_WORKSPACE/sdk-list.txt" ] && head -n 25 "$GITHUB_WORKSPACE/sdk-list.txt" | esc | while IFS= read -r l; do echo "::error::SDKAVAIL $l"; done
+          [ -f "$GITHUB_WORKSPACE/sdk-install.log" ] && grep -iE "error|warn|fail|not found|exception|illegal" "$GITHUB_WORKSPACE/sdk-install.log" | head -n 12 | esc | while IFS= read -r l; do echo "::error::SDKERR $l"; done
+          grep -m1 -A 22 "What went wrong" "$LOG" | esc | while IFS= read -r l; do echo "::error::GW $l"; done
+          grep -m4 "Caused by" "$LOG" | esc | while IFS= read -r l; do echo "::error::CB $l"; done
+          tail -n 6 "$LOG" | esc | while IFS= read -r l; do echo "::error::TAIL $l"; done
+
+      - name: Gradle logu yükle (hata durumunda)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-log-surum${{ inputs.surum || '16' }}
+          path: gradle.log
+          if-no-files-found: ignore
+
+      - name: APK'yi köprü dalına gönder (Drive aktarımı için)
+        env:
+          SURUM_RUN: ${{ inputs.surum || '16' }}
+        run: |
+          cp borsam/android/app/build/outputs/apk/debug/app-debug.apk "Borsam-surum${SURUM_RUN}.apk"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -b "apk-surum${SURUM_RUN}"
+          git add -f "Borsam-surum${SURUM_RUN}.apk"  # -f: *.apk gitignore'da
+          git commit -m "APK surum${SURUM_RUN} (CI derlemesi, Drive koprusu)"
+          git push origin "apk-surum${SURUM_RUN}"
+
+      - name: APK artifact yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: borsam-apk-surum${{ inputs.surum || '16' }}
+          path: borsam/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

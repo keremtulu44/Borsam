@@ -1,5 +1,25 @@
 // Fiyat analizi: saf fonksiyonlar. Girdi: [{time, open, high, low, close, volume}], eskiden yeniye.
 // Yapay zekâ bu dosyada yoktur; çizilen her seviye buradan, gerçek mumlardan hesaplanır.
+//
+// TEK MOTOR (v7.5.2): bu dosya Worker'daki `src/lib/analysis.js` ile aynı sonuçları üretmek
+// zorundadır. Eşitlik `borsam/test/engine-parity.test.mjs` ile kilitlidir — bir motora düzeltme
+// yaparken diğerini de güncelleyin (aksi halde aynı hisse telefonda ve bulutta farklı görünür).
+
+/** BOR-20: trend çizgisi bandı çok darsa (fiyatın %0,15'i) anlamsızdır; gecerli:false döner. */
+export function trendBand(sup, res, price) {
+  const alt = sup ? round(sup.now) : null;
+  const ust = res ? round(res.now) : null;
+  if (alt == null && ust == null) return null;
+  if (alt != null && ust != null && price > 0) {
+    const span = Math.abs(ust - alt);
+    const bandYuzde = round((span / price) * 100);
+    if (span < price * 0.0015) {
+      return { alt, ust, bandYuzde, gecerli: false, not: 'Bant fiyatın %0,15 inden dar; yatay seviye olarak kullanılmaz.' };
+    }
+    return { alt, ust, bandYuzde, gecerli: true };
+  }
+  return { alt, ust, bandYuzde: null, gecerli: true };
+}
 
 const last = (a) => a[a.length - 1];
 const tr = (v, d = 2) => v.toLocaleString('tr-TR', { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -106,16 +126,20 @@ export function cleanTail(bars, limit = 0.3) {
 export function zoneSet(bars, opts = {}) {
   const clean = cleanTail(bars);
   const b = clean.bars;
+  // BOR-15: zoneId öneki zaman diliminden üretilir (15-…), aksi halde günlük öneki kalıyordu.
+  const tfPrefix = String(opts.tf ?? opts.timeframe ?? 'D');
   if (b.length < 20) return { zones: [], barsUsed: b.length, zonesFrom: 'supportResistance', asOf: null, syntheticBarsExcluded: clean.syntheticBarsExcluded, cleanTailApplied: clean.cleanTailApplied };
   const minTouches = Number.isFinite(Number(opts.minTouches)) ? Math.max(1, Math.round(Number(opts.minTouches))) : null;
   const maxDistancePct = Number.isFinite(Number(opts.maxDistancePct)) ? Math.max(0, Number(opts.maxDistancePct)) : null;
   const price = b.at(-1).close;
   let zones = supportResistance(b).map((z) => {
     const low = round(z.low), high = round(z.high), mid = round(z.mid);
-    const zoneId = `${z.side === 'support' ? 'D' : 'R'}-${Math.round(low * 100)}-${Math.round(high * 100)}`;
+    const zoneId = `${tfPrefix}-${z.side === 'support' ? 'D' : 'R'}-${Math.round(low * 100)}-${Math.round(high * 100)}`;
     return {
       side: z.side, low, high, mid,
       touches: z.touches, from: z.from, to: z.to, rank: z.rank, zoneId,
+      widthAtr: z.widthAtr ?? null, lowConfidenceZone: Boolean(z.lowConfidenceZone),
+      ...(z.lowConfidenceZone ? { originalLow: z.originalLow, originalHigh: z.originalHigh } : {}),
     };
   });
   if (minTouches != null) zones = zones.filter((z) => z.touches >= minTouches);
@@ -206,11 +230,24 @@ export function supportResistance(all, { lookback = 250, perSide = 2 } = {}) {
     let low = g.pts[0].price, high = last(g.pts).price;
     const min = 0.25 * a;
     if (high - low < min) { low = mid - min / 2; high = mid + min / 2; }
+    // BOR-33: bölge genişliği standardı — maks. 1,2×ATR. Aşarsa geometri ATR'ye sıkıştırılır ve
+    // düşük güven işaretlenir (orijinal sınırlar da döner, sessizce kaybolmaz).
+    const maxWidth = 1.2 * a;
+    let widthAtr = a > 0 ? round((high - low) / a) : null;
+    let lowConfidenceZone = false;
+    const originalLow = round(low), originalHigh = round(high);
+    if (a > 0 && (high - low) > maxWidth) {
+      lowConfidenceZone = true;
+      low = mid - maxWidth / 2;
+      high = mid + maxWidth / 2;
+      widthAtr = round(maxWidth / a);
+    }
     const score = g.pts.reduce((s, p) => s + 0.5 ** ((n - 1 - p.i) / 100), 0);
     return {
       side: mid <= price ? 'support' : 'resistance', low, high, mid, touches: g.pts.length,
       from: Math.min(...g.pts.map((p) => p.time)), to: last(bars).time,
       rank: score / (1 + Math.abs(mid - price) / (6 * a)),
+      widthAtr, lowConfidenceZone, originalLow, originalHigh,
     };
   });
   const pick = (side) => suppressOverlaps(
@@ -516,6 +553,83 @@ export function bollinger(closes, n = 20, mult = 2) {
   };
 }
 
+/** SMA serisi: her bar için son n kapanışın ortalaması (yetersiz veride null). Son değer sma() ile aynıdır. */
+export function smaSeries(values, n) {
+  const out = new Array(values.length).fill(null);
+  if (!values.length || n < 1) return out;
+  let s = 0;
+  for (let i = 0; i < values.length; i++) {
+    s += values[i];
+    if (i >= n) s -= values[i - n];
+    if (i >= n - 1) out[i] = s / n;
+  }
+  return out;
+}
+
+/** RSI serisi (Wilder): her barın RSI değeri; son değer rsi() ile birebir aynıdır. */
+export function rsiSeries(closes, n = 14) {
+  const out = new Array(closes.length).fill(null);
+  if (closes.length <= n) return out;
+  let g = 0, l = 0;
+  for (let i = 1; i <= n; i++) {
+    const d = closes[i] - closes[i - 1];
+    if (d > 0) g += d; else l -= d;
+  }
+  g /= n; l /= n;
+  const val = () => (l === 0 ? (g === 0 ? 50 : 100) : 100 - 100 / (1 + g / l));
+  out[n] = val();
+  for (let i = n + 1; i < closes.length; i++) {
+    const d = closes[i] - closes[i - 1];
+    g = (g * (n - 1) + Math.max(d, 0)) / n;
+    l = (l * (n - 1) + Math.max(-d, 0)) / n;
+    out[i] = val();
+  }
+  return out;
+}
+
+/** MACD serileri: {macd, signal, hist} — bar hizalı tam diziler; son değerler macd() ile aynıdır. */
+export function macdSeries(closes, { fast = 12, slow = 26, signal = 9 } = {}) {
+  const ef = emaSeries(closes, fast), es = emaSeries(closes, slow);
+  const line = closes.map((_, i) => ef[i] - es[i]);
+  const sig = emaSeries(line, signal);
+  return { macd: line, signal: sig, hist: line.map((v, i) => v - sig[i]) };
+}
+
+/** Bollinger serileri: {upper, mid, lower} — bar hizalı; son değerler bollinger() ile aynıdır. */
+export function bollingerSeries(closes, n = 20, mult = 2) {
+  const upper = new Array(closes.length).fill(null);
+  const mid = new Array(closes.length).fill(null);
+  const lower = new Array(closes.length).fill(null);
+  for (let i = n - 1; i < closes.length; i++) {
+    const w = closes.slice(i - n + 1, i + 1);
+    const m = w.reduce((s, v) => s + v, 0) / n;
+    const sd = Math.sqrt(w.reduce((s, v) => s + (v - m) ** 2, 0) / n);
+    mid[i] = m; upper[i] = m + mult * sd; lower[i] = m - mult * sd;
+  }
+  return { upper, mid, lower };
+}
+
+/** ATR serisi (Wilder): bar hizalı; son değer atr() ile birebir aynıdır. */
+export function atrSeries(bars, n = 14) {
+  const out = new Array(bars.length).fill(null);
+  if (bars.length < 2) return out;
+  const tr = [];
+  for (let i = 1; i < bars.length; i++) {
+    const b = bars[i], p = bars[i - 1].close;
+    tr.push(Math.max(b.high - b.low, Math.abs(b.high - p), Math.abs(b.low - p)));
+  }
+  const m = Math.min(n, tr.length);
+  let a = 0;
+  for (let j = 0; j < tr.length; j++) {
+    if (j < m) {
+      a += tr[j];
+      if (j === m - 1) a /= m; // tohum: ilk m TR'nin ortalaması (atr() ile aynı başlangıç)
+      out[j + 1] = j === m - 1 ? a : a / (j + 1);
+    } else { a = (a * (m - 1) + tr[j]) / m; out[j + 1] = a; }
+  }
+  return out;
+}
+
 /** Geriye dönük getiriler (%): gün(1), hafta(5), ay(20), 3 ay(60) mum önceye göre. */
 export function performance(bars) {
   const c = bars.map((b) => b.close), price = c.at(-1);
@@ -526,7 +640,7 @@ export function performance(bars) {
 const pctDiff = (from, to) => (from && to != null ? round(((to / from) - 1) * 100) : null);
 
 /** Yoruma ve yapay zekâya giden zenginleştirilmiş sayısal özet. */
-export function facts(all) {
+export function facts(all, opts = {}) {
   const { bars, jump } = cleanTail(all);
   if (bars.length < 5) return null;
   const c = bars.map((b) => b.close), price = last(c), a = atr(bars.slice(-250));
@@ -586,7 +700,8 @@ export function facts(all) {
     fiyat: round(price),
     degisim: {
       base: 'prevClose',
-      barClosedAt: new Date(last(bars).time + barSpanMs(bars)).toISOString(),
+      // Kapanış anı: meta.asOf ile birebir aynı (BOR-18). Verilmezse medyan bar aralığına düşer.
+      barClosedAt: new Date(Number.isFinite(opts.asOfMs) ? opts.asOfMs : last(bars).time + barSpanMs(bars)).toISOString(),
       mum1: back(1), mum20: back(20), mum60: back(60),
     },
     ortalama: { mum20: m20, mum50: m50, mum200: m200 },
@@ -622,7 +737,8 @@ export function facts(all) {
     },
     yapi: { yon: st.trend, sonTepe: st.lastHigh && round(st.lastHigh), sonDip: st.lastLow && round(st.lastLow), kirilim: st.broke },
     bolgeler,
-    trendCizgisi: { alt: t.support && round(t.support.now), ust: t.resistance && round(t.resistance.now) },
+    // BOR-20: trend çizgisi bandı fiyatın %0,15'inden darsa yatay seviye olarak anlamsızdır → gecerli:false.
+    trendCizgisi: trendBand(t.support, t.resistance, price),
     kanal: ch ? { egim: ch.slope > 0 ? 'yükselen' : 'alçalan', alt: round(ch.lower), ust: round(ch.upper) } : null,
     fibonacci: fib ? {
       yon: fib.up ? 'yükseliş' : 'düşüş', baslangic: round(fib.start.price), bitis: round(fib.end.price),
@@ -632,7 +748,16 @@ export function facts(all) {
     ...(fvg.length ? { bosluklarFVG: fvg } : {}),
     ...(ob.length ? { orderBloklar: ob } : {}),
     ...(liq.length ? { likidite: liq } : {}),
-    ...(plan?.ok ? { islemSenaryosu: { giris: round(plan.entry), stop: round(plan.stop), hedef: round(plan.target), riskOdul: round(plan.rr), stopKaynak: plan.stopFrom, hedefKaynak: plan.targetFrom } } : plan ? { islemSenaryosuNotu: plan.reason } : {}),
+    ...(plan?.ok ? {
+      islemSenaryosu: {
+        yon: plan.direction,                                   // BOR-32: long | short açıkça döner
+        giris: round(plan.entry), stop: round(plan.stop), hedef: round(plan.target),
+        riskOdul: round(plan.rr), riskOdulHedef: plan.rr >= 2 ? round(plan.rr) : 2,
+        stopKaynak: plan.stopFrom, hedefKaynak: plan.targetFrom,
+        invalidation: round(plan.stop),                        // stop'un kırılması planı geçersizleştirir
+        illustrative: true,
+      },
+    } : plan ? { islemSenaryosuNotu: plan.reason } : {}),
     sonMumlar,
     veriUyarisi: jump ? `Veride %${jump.pct} sıçrama var (bölünme veya bedelsiz olabilir), öncesi hesaba katılmadı.` : null,
   };

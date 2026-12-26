@@ -1,11 +1,12 @@
 // Borsam MCP Worker & Android App sürüm / şema / derleme meta verisi (P3).
-export const APP_VERSION = '7.5.1';
-export const WORKER_VERSION = '7.5.1';
-export const APP_BUILD = 14;
-export const SCHEMA_VERSION = '2026-12-25.v6';
+export const APP_VERSION = '7.6.1';
+export const WORKER_VERSION = '7.6.1';
+export const APP_BUILD = 16;
+export const SCHEMA_VERSION = '2026-12-26.v7';
 export const MIN_COMPAT_APP_VERSION = '7.0';
 
 export const RELEASE_NOTES = {
+  v76: 'MCP Özgürlük Paketi (39 araç): göz (get_chart_state/set_viewport), replay (manage_replay), indikatör yönetimi (manage_indicators), Pine koşumu (run_pine/get_pine_output), üç test yöntemi (Pine backtest / replay adım adım / test_signal), derin veri penceresi + asOf geçmişte analiz, measure/highlight sketch türleri ve get_confluence kesişim haritası. Ajan sözleşmesi 2026-12-26.a4; telefon bütçesi 90/dk. Ajan öğeleri kalıcı + "Ajan" rozetli, açılışta pasif.',
   v75p0: 'Ajan Sözleşmesi: her araçta MCP annotations (readOnly/destructive/idempotent/openWorld), title ve outputSchema; her tools/call sonucu structuredContent ile aynı zarfı taşır.',
   v75p1: 'Gereksiz iş ve manipülasyon engeli: aynı araç+girdi dedupe (okuma 2 sn / telefon komutu 8 sn), aynı hatalı çağrıda agent_loop_detected + stopRepeat, dakikalık bütçe (okuma 180 / telefon 45 / tarama 24 birim) ve meta.budget.',
   v75p2: 'Şeffaflık: meta.transparency (sayı kaynağı, adviceGiven:false, disclaimer, evidence), get_data_health (reliability + caveats + analyzable), get_session_digest (denetim izi + suggestions), /contract.json ve borsam://contract.',
@@ -18,6 +19,34 @@ export const RELEASE_NOTES = {
 };
 
 export const CHANGELOG = [
+  {
+    version: '7.6.1',
+    build: APP_BUILD,
+    schemaVersion: SCHEMA_VERSION,
+    date: '2026-12-26',
+    summary: 'Düzeltme: son fiyat çizgisi artık mum kapanışından ayrılmıyor (canlı-bar easing kapatıldı; kayıtlı ayarlarda açıksa açılışta ve her boyamada eşitleniyor).',
+    changes: [
+      'FIX: Vela "son fiyatı canlandır" (animLiveBar) kayıtlı grafik ayarlarından açılabiliyordu; boyama anında son bar yumuşatılmış değerlerle değiştiği için fiyat çizgisi mum kapanışından kopuyordu (çizgi eski/yumuşatılmış kapanışta, mum gerçek değerde duruyordu). Artık açılışta ve her forceFramePaint boyamasında devre dışı bırakılıp eşitleniyor; animator boyama sonrası yeniden başlatılıyor.',
+    ],
+  },
+  {
+    version: '7.6.0',
+    build: APP_BUILD,
+    schemaVersion: SCHEMA_VERSION,
+    date: '2026-12-26',
+    summary: 'MCP Özgürlük Paketi: göz (get_chart_state/set_viewport), replay kontrolü, indikatör yönetimi, ajan Pine koşumu, üç test yöntemi, derin veri + asOf, measure/highlight çizimi ve çoklu zaman dilimi kesişim haritası (get_confluence). 39 araç.',
+    changes: [
+      'GÖZ: get_chart_state görünür aralığı (bar indeksi+zaman), replay durumunu, açık indikatör/scriptleri (source: agent|user) okur. set_viewport lastN/fromBar-toBar/fromTime-toTime/preset ile görünümü ayarlar (replay aktifse not düşer). capture_chart_image size:thumb + applyViewport destekler.',
+      'REPLAY: manage_replay start/step/play/pause/stop/state (MCP sisi). Otomatik süre sınırı yok — ajan stop eder; durum get_chart_state üzerinden izlenir, session digest replay uyarısı verir.',
+      'İNDİKATÖR: manage_indicators list/add/remove/set_visible/set_inputs; ajan yalnız kendi (source:agent) öğelerine dokunur, kullanıcı öğesi forbidden_source ile reddedilir. Native değerler okunamaz; sayı için get_indicator_series e yönlendirir.',
+      'PINE: run_pine {code, capture, seriesKeys} — tek koşum kilidi + 30 sn zaman aşımı; başarıda plots/vars/warnings + strateji özeti (trades, win/loss, netPnL, profitFactor, maxDrawdown, örnek işlemler) + otomatik görüntü. Hata pine_failed ile döner (script grafikten temizlenir). get_pine_output scriptId ile sonradan okur (series/trades). Başarılı scriptler kaynak agent olarak kalıcı saklanır (en çok 25), açılışta kendiliğinden koşmaz; İndikatörler sayfasında "Ajan" rozetiyle görülür, tıklayınca aktifleşir, toplu temizlenebilir.',
+      'ÜÇ TEST YÖNTEMİ (kılavuzda ayrı başlıklarla): (A) run_pine Pine strateji backtest özeti; (B) manage_replay adım adım izleme + get_chart_state; (C) test_signal bulutta sinyal testi (hazır şablonlar + güvenli ifade dili cross()/AND/OR/NOT; tetik sayısı, win%, ileri getiri ort/medyan, profit factor, MFE/MAE).',
+      'DERİN VERİ: get_candles from/to penceresi (limit ≤2500; D/W/M ~10 yıl, Yahoo sınırları geçerli) + window/windowClamped bildirimi. Analiz araçlarında asOfBar/asOfTime: motor yalnız o ana kadarki temiz barları görür (look-ahead yok), meta.asOfApplied + evidence.asOf kesim noktası.',
+      'ÖLÇÜM/KESIŞİM: measure iki nokta arası %/bar/ATR katı. get_confluence zaman dilimleri arası çakışan bölgeleri zoneIdleriyle kümeleyip skor uyumunu verir. draw_custom_sketch e measure + highlight türleri eklendi (Worker doğrulaması görünürlük duvarıyla ayna).',
+      'SÖZLEŞME: CONTRACT_VERSION 2026-12-26.a4, TOOL_CONTRACT 10 yeni araç, telefon bütçesi 45→90/dk (Pine turları), yeni hata kodları pine_failed/pine_busy/signal_rule_invalid. Seri fonksiyonları iki motorda birebir (parite kilitli).',
+      'TEST: kök npm test (parite testleri dahil) ve uygulama test paketi v7.6 araçlarıyla güncel; cihazda Pine çıktı dolulukları, açılış süpürmesi ve replay görüntüsü doğrulanmalı.',
+    ],
+  },
   {
     version: '7.5.1',
     build: APP_BUILD,
