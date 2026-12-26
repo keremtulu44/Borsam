@@ -48,6 +48,7 @@ jobs:
           sdkmanager --list_installed | grep -E "platforms|build-tools" || true
 
       - name: CI kopyasında SDK 37 -> 36 (preview SDK CI'da yok; minSdk aynı)
+        working-directory: borsam
         run: |
           sed -i 's/compileSdkVersion = 37/compileSdkVersion = 36/; s/targetSdkVersion = 37/targetSdkVersion = 36/' android/variables.gradle
           grep -E "compileSdkVersion|targetSdkVersion" android/variables.gradle
