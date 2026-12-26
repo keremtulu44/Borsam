@@ -72,6 +72,16 @@ jobs:
           set -o pipefail
           ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/gradle.log"
 
+      - name: Gradle hatasını annotation'a bas
+        if: failure()
+        run: |
+          LOG="$GITHUB_WORKSPACE/gradle.log"
+          esc() { sed 's/%/%25/g; s/\r//g'; }
+          grep -E "compileSdkVersion|targetSdkVersion" "$GITHUB_WORKSPACE/borsam/android/variables.gradle" | esc | while IFS= read -r l; do echo "::error::VAR $l"; done
+          grep -m1 -A 22 "What went wrong" "$LOG" | esc | while IFS= read -r l; do echo "::error::GW $l"; done
+          grep -m4 "Caused by" "$LOG" | esc | while IFS= read -r l; do echo "::error::CB $l"; done
+          tail -n 6 "$LOG" | esc | while IFS= read -r l; do echo "::error::TAIL $l"; done
+
       - name: Gradle logu yükle (hata durumunda)
         if: failure()
         uses: actions/upload-artifact@v4
