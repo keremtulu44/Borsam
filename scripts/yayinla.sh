@@ -76,7 +76,7 @@ Bu klasör **git içinde** durur; aynı dosyalar Google Drive klasöründe de va
 | \`SHA256SUMS.txt\` | sha256 + md5 |
 
 İmza kimliği (kurulu sürümle aynı olmalı): \`CN=Borsam\`, sha256 parmak izi
-\`3D:E1:BF:A1:01:49:D0:EA:55:78:BB:4C:B1:16:C2:2A:D6:B3:03:58:7E:65:7F:17:F3:7B:61:CA:26:13:88:F0\`.
+\`DC:FA:74:86:D2:91:70:17:AE:B5:52:D2:C3:70:BA:7A:65:A3:B0:D3:05:FA:7C:44:C6:5F:24:4D:21:5B:8C:D7\`.
 
 ## APK eksikse
 \`\`\`bash

@@ -240,6 +240,6 @@ test('v7.3.0 P2: telefon durumu canlı timeframe + geçiş hedefi taşır', asyn
 test('v7.3.0: sürüm alanları / en az bir yanıtta workerVersion taşır', async () => {
   assert.equal(WORKER_VERSION, '7.6.1');
   assert.equal(APP_VERSION, '7.6.1');
-  assert.equal(APP_BUILD, 16);
+  assert.equal(APP_BUILD, 17);
   assert.equal(SCHEMA_VERSION, '2026-12-26.v7');
 });

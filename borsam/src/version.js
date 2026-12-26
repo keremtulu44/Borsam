@@ -1,6 +1,6 @@
 // Borsam Android/Web istemci sürüm sabitleri (P3).
 export const APP_VERSION = '7.6.1';
-export const APP_BUILD = 16;
+export const APP_BUILD = 17;
 export const SCHEMA_VERSION = '2026-12-26.v7';
 export const RELEASE_NOTES = {
   v761: 'Düzeltme: son fiyat çizgisi artık mum kapanışından ayrılmıyor (canlı-bar easing açılışta ve her boyamada kapatılıp eşitleniyor).',
