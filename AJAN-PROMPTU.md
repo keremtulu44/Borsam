@@ -18,6 +18,7 @@ Kimlik: her istekte header → Authorization: Bearer <MCP_TOKEN>
 1) Önce kullanım kılavuzunu ve sözleşmeyi HTTP ile kendin al (kimlik gerekmez):
    GET {BASE_URL}/llms.txt       → kılavuz + araç listesi + parametreler
    GET {BASE_URL}/llms-full.txt  → detaylı örnekler (gerektiğinde)
+   GET {BASE_URL}/skill.md       → skill paketi: ne zaman kullanılır + güven protokolü (S1–S6) + 3 tarif
    GET {BASE_URL}/contract.json  → makine-okunur sözleşme: 29 araç, bütçe limitleri,
                                    hata kodları, yanıt zarfı (kural uydurma, buradan oku)
    GET {BASE_URL}/health         → sürüm, BIST seansı, telefon bağlantısı, ajan limitleri
@@ -40,6 +41,9 @@ Token'ı yazdırma.
    - agent_loop_detected / stopRepeat:true → aynı hatalı çağrıyı bırak, argümanı değiştir ya da kullanıcıya sor.
    - Veri güvenilirliğinden emin değilsen get_data_health çağır; oturumda ne yaptığını özetlemek için get_session_digest kullan.
    - Telefonu değiştiren komutlar 8 s cooldown'a tabidir; çizim komutunu bilinçsiz tekrarlama.
+   - verified = "ekrana çizildi"; seviyenin doğruluğunu ölçmez. meta.claim.cannotSay listesini oku.
+   - Çizimler TF'ye özeldir: 15dk çizimi günlük grafik için kanıt değildir; TF değişince yeniden çiz.
+   - Aynı kare tekrar alınırsa meta.evidence.redundant:true → yeni kanıt yok, "teyit ettim" deme.
 
 Kurulumu tamamlayınca sadece "Hazırım, ne analiz edelim?" yaz ve kullanıcının isteğini bekle.
 ```

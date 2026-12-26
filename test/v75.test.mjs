@@ -319,3 +319,89 @@ test('AGENT-C11: hiçbir yanıt al/sat tavsiyesi ya da "garanti" iddiası taşı
     assert.match(res.meta.transparency.disclaimer, /Yatırım tavsiyesi değildir/);
   }
 });
+
+// ---------------------------------------------------------------- güven kalibrasyonu (v7.5.0)
+// Telefon köprüsü, kendisine gelen sembol/zaman dilimini yansıtır (gerçek cihaz gibi).
+const drawStub = (extra = {}) => phoneStub({
+  drawResult: (method, params = {}) => (method === 'capture_chart_image'
+    ? { ok: true, base64: 'AAAA', mimeType: 'image/jpeg', bytes: 3, frameHash: extra.frameHash ?? 'f1', capturedAt: new Date().toISOString(), stale: false }
+    : {
+      ok: true, drawn: 2, rendered: 2, verified: true, barsAvailable: 200,
+      symbol: params.symbol ?? 'BIST:THYAO', timeframe: params.timeframe ?? 'D',
+      zones: [{ side: 'support', low: 300, high: 302, touches: 4, zoneId: 'D-1' }],
+    }),
+});
+
+test('AGENT-C12: çizim yanıtı YALNIZ "çizildi" iddiası taşır (doğrulama değil)', async () => {
+  const phone = drawStub();
+  const ctx = { role: 'full', fetchFn: okFetch, phoneCall: phone.phoneCall, phoneStatus: phone.phoneStatus, sessionId: 'c12' };
+  const res = parse(await runTool('draw_layer', { layer: 'destek' }, ctx));
+  assert.equal(res.ok, true);
+  assert.equal(res.meta.claim.kind, 'render_record');
+  assert.equal(res.meta.claim.authority, 'presentation_only');
+  assert.equal(res.meta.claim.verifiedMeans, 'yalnızca "nesne ekrana çizildi"');
+  assert.equal(res.meta.claim.scopeIsolated, true);
+  assert.ok(res.meta.claim.cannotSay.includes('seviyenin doğruluğu'), 'cannotSay seviye doğruluğunu dışlamalı');
+  assert.ok(res.meta.claim.cannotSay.includes('analizin onaylanması'));
+  assert.equal(res.meta.evidence.kind, 'render_record');
+  assert.equal(res.meta.evidence.authority, 'presentation_only');
+  assert.equal(res.meta.evidence.means, 'nesneler ekrana çizildi');
+  assert.ok(res.meta.evidence.notMeans.includes('yerleşimin uygunluğu'));
+  assert.match(res.meta.note, /çizildi/, 'not "çizildi" demeli');
+  assert.doesNotMatch(res.meta.note, /doğrulandı/i, 'not "doğrulandı" dememeli');
+  assert.equal(res.meta.trustProtocol, '2026-12-25.t1');
+});
+
+test('AGENT-C13: her zaman dilimi kendi çizimini taşır (S6 izolasyon)', async () => {
+  const phone = drawStub();
+  const ctx = { role: 'full', fetchFn: okFetch, phoneCall: phone.phoneCall, phoneStatus: phone.phoneStatus, sessionId: 'c13' };
+  const d = parse(await runTool('draw_layer', { layer: 'destek', symbol: 'THYAO', timeframe: 'D' }, ctx));
+  const m15 = parse(await runTool('draw_layer', { layer: 'destek', symbol: 'THYAO', timeframe: '15' }, ctx));
+  assert.equal(d.meta.evidence.scope.timeframe, 'D');
+  assert.equal(m15.meta.evidence.scope.timeframe, '15');
+  const digest = parse(await runTool('get_session_digest', {}, ctx));
+  const scopes = digest.drawingsByTf.map((x) => x.scope).sort();
+  assert.ok(scopes.length >= 2, 'TF başına ayrı kayıt olmalı');
+  assert.notEqual(scopes[0], scopes[1], 'iki farklı TF aynı kapsama yazılmamalı');
+  assert.ok(d.meta.evidence.tfScope, 'yanıt kendi TF kapsamını göstermeli');
+  assert.equal(d.meta.evidence.tfScope.timeframe, undefined);
+  assert.equal(d.meta.evidence.scope.isolated, true);
+});
+
+test('AGENT-C14: çizim öncesi analiz yoksa yönlendirme, aynı kare tekrarında "yeni kanıt yok"', async () => {
+  const phone = drawStub({ frameHash: 'kare-1' });
+  const ctx = { role: 'full', fetchFn: okFetch, phoneCall: phone.phoneCall, phoneStatus: phone.phoneStatus, sessionId: 'c14' };
+  // Analiz çağrılmadan çizim → analysis_before_draw + suggestedNext (bloklamaz)
+  const first = parse(await runTool('draw_layer', { layer: 'destek', symbol: 'GARAN', timeframe: 'D' }, ctx));
+  assert.equal(first.ok, true, 'yönlendirme çizimi engellememeli');
+  assert.ok(first.warnings.includes('analysis_before_draw'));
+  assert.equal(first.suggestedNext.tool, 'get_support_resistance');
+  assert.equal(first.suggestedNext.args.symbol, 'BIST:GARAN');
+
+  const shot1 = parse(await runTool('capture_chart_image', {}, ctx));
+  assert.equal(shot1.meta.evidence.kind, 'frame_record');
+  assert.equal(shot1.meta.evidence.newEvidence, true);
+  const shot2 = parse(await runTool('capture_chart_image', {}, ctx));
+  assert.equal(shot2.meta.evidence.redundant, true, 'aynı kare yeni kanıt sayılmamalı');
+  assert.equal(shot2.meta.evidence.newEvidence, false);
+  assert.ok(shot2.warnings.includes('redundant_frame'));
+});
+
+test('AGENT-C15: /skill.md tek istekte skill paketi verir, sözleşmeyle çelişmez', async () => {
+  const r = await worker.fetch(new Request(`${BASE}/skill.md`), {});
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('access-control-allow-origin'), '*');
+  assert.match(r.headers.get('content-type'), /text\/markdown/);
+  const md = await r.text();
+  assert.match(md, /^# Skill: borsam-teknik-analiz/);
+  assert.match(md, /Ne zaman kullanılır/);
+  for (const id of ['S1', 'S2', 'S3', 'S4', 'S5', 'S6']) assert.ok(md.includes(id), `${id} eksik`);
+  assert.match(md, /verified: true\`? yalnızca "nesne ekrana çizildi"/);
+  assert.match(md, /zaman dilimine özeldir/);
+  assert.match(md, /\(29\)/, 'araç sayısı yazmalı');
+  assert.match(md, /\/contract\.json/);
+  assert.ok(md.includes('Yatırım tavsiyesi') || md.includes('tavsiyesi'), 'tavsiye sınırı yazmalı');
+  // Sözleşmeyle aynı protokol sürümü
+  const contract = parse(await runTool('get_agent_contract', {}, { role: 'readonly', fetchFn: okFetch, sessionId: 'c15' }));
+  assert.ok(md.includes(contract.data.trustProtocol.version), 'protokol sürümü sözleşmeyle aynı olmalı');
+});

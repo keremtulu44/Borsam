@@ -1,5 +1,6 @@
 // AI ajanları için kendinden açıklamalı HTTP kullanım kılavuzları (/llms.txt, /llms-full.txt, /guide, /openapi.json).
 import { WORKER_VERSION, APP_VERSION, APP_BUILD, SCHEMA_VERSION } from './lib/version.js';
+import { TRUST_PROTOCOL, AGENT_LIMITS } from './lib/agent.js';
 
 export function buildLlmsTxt(origin) {
   const base = origin || 'https://borsam-mcp.workers.dev';
@@ -10,6 +11,8 @@ export function buildLlmsTxt(origin) {
 - MCP Streamable HTTP: POST ${base}/mcp (JSON-RPC 2.0, Authorization: Bearer <TOKEN>)
 - REST API: ${base}/api/* (Authorization: Bearer <TOKEN>)
 - Tam Kılavuz (Markdown): GET ${base}/llms-full.txt
+- **Skill (tek istek)**: GET ${base}/skill.md → ne zaman kullanılır + güven protokolü (S1–S6) + 3 tarif
+- Makine-okunur sözleşme: GET ${base}/contract.json
 - Görsel HTML Kılavuz: GET ${base}/guide
 - OpenAPI 3.1 Şeması: GET ${base}/openapi.json
 - Sağlık & Telefon Durumu: GET ${base}/health
@@ -155,6 +158,75 @@ curl -X POST ${base}/mcp \\
 `;
 }
 
+/**
+ * v7.5.0: dışarıdaki bir ajanın tek HTTP isteğiyle alabileceği "skill" paketi.
+ * MCP yürütme katmanı olarak kalır; bu belge ne zaman/nasıl kullanılacağını ve
+ * güven protokolünü (S1–S6) taşır. Yeni yetki vermez: mevcut uçların özetidir.
+ */
+export function buildSkillMd(origin) {
+  const base = origin || 'https://borsam-mcp.workers.dev';
+  const steps = TRUST_PROTOCOL.steps.map((st) => `- **${st.id}** — ${st.rule}`).join('\n');
+  return `# Skill: borsam-teknik-analiz (v${WORKER_VERSION} · şema ${SCHEMA_VERSION})
+
+> BIST/emtia/döviz için teknik analiz, tarama ve telefon grafiğine çizim. Sayı üretmez,
+> var olan analiz motorunun çıktısını kanıtıyla sunar.
+
+## Ne zaman kullanılır
+- Kullanıcı bir BIST hissesi/endeksi/emtia/döviz için teknik yorum, destek-direnç, formasyon,
+  fibonacci, piyasa yapısı ya da "hangi hisseler öne çıkıyor" taraması istediğinde.
+- Kullanıcının telefonunda Borsam açık ve grafik çizimi/ekran görüntüsü isteniyorsa (telefon köprüsü).
+
+## Ne zaman kullanılmaz
+- Yatırım tavsiyesi, al/sat sinyali, garanti getiri beklendiğinde (sistem bunu üretmez).
+- Haber/temel analiz, portföy takibi veya borsa dışı veri gerektiğinde.
+
+## Bağlantı
+- MCP: POST ${base}/mcp · header \`Authorization: Bearer <MCP_TOKEN>\` (JSON-RPC 2.0)
+- Sözleşme (makine-okunur): GET ${base}/contract.json · Kılavuz: GET ${base}/llms-full.txt
+- Sağlık/sürüm: GET ${base}/health · Sürüm geçmişi: GET ${base}/changelog
+
+## Güven protokolü (zorunlu, sözleşme: ${TRUST_PROTOCOL.version})
+${steps}
+
+İlke: **bir sinyal, ölçtüğünden daha güçlü bir hüküm bildirmez.**
+Çizim (\`draw_layer\`, \`draw_custom_sketch\`) ve ekran görüntüsü (\`capture_chart_image\`) sunumdur:
+\`verified: true\` yalnızca "nesne ekrana çizildi" demektir; seviyenin doğruluğunu **ölçmez**.
+Çizimler sembol + zaman dilimine özeldir; 15dk çizimi günlük grafik için kanıt sayılmaz.
+
+## Tarifler
+1. **Tek hisse incelemesi**
+   \`search_assets\` → \`get_quote\` → \`get_full_analysis\` → (istenirse) \`get_support_resistance\`
+   → telefon bağlıysa \`get_phone_status\` → \`open_asset\` → \`draw_layer\` → \`capture_chart_image\`
+   → özet: skor, seviyeler (asOf ile), risk notu, "çizim sunumdur" bilgisi.
+2. **Fırsat taraması**
+   \`scan_bist(universe="bist50", preset="all")\` → skor/RSI/hacimle süz → ilk 5 aday için
+   \`get_full_analysis\` → gerekçeli liste. Dakikada 1-2 tarama yeterli (bütçe).
+3. **Grafik sunumu (telefon)**
+   \`get_phone_status\` → bağlı değilse kullanıcıyı yönlendir → \`open_asset(symbol, timeframe)\`
+   → \`draw_layer("destek"|"yapi"|"plan")\` → \`list_drawings\` ile teyit → \`capture_chart_image\`.
+   Aynı kareyi tekrar almayın: \`redundant: true\` yeni kanıt değildir.
+
+## Araç grupları (29)
+- Analiz: search_assets, get_market_status, get_quote, get_candles, get_full_analysis, get_scorecard,
+  get_support_resistance, get_structure, get_fvg, get_order_blocks, get_patterns, get_fibonacci,
+  get_trendlines, scan_bist
+- Ajan/denetim: get_data_health, get_session_digest, get_agent_contract
+- Telefon/grafik: get_phone_status, open_asset, draw_layer, draw_custom_sketch, list_drawings,
+  delete_drawings, undo_drawing, clear_drawings, capture_chart_image
+- Kişisel: get_watchlist, toggle_watchlist, manage_alerts
+
+## Limitler
+- Dakikalık bütçe (maliyet birimi): okuma ${AGENT_LIMITS.readCostPerMinute} · telefon ${AGENT_LIMITS.phoneCostPerMinute} · tarama ${AGENT_LIMITS.scanCostPerMinute}
+- Aynı araç+girdi ${AGENT_LIMITS.readReuseMs} ms içinde tekrar çalışmaz (meta.deduplicated).
+- Telefonu değiştiren komutlar ${AGENT_LIMITS.mutationCooldownMs} ms cooldown.
+- Aynı hatalı çağrı ${AGENT_LIMITS.failureLoopThreshold} kez → agent_loop_detected + stopRepeat.
+
+## Çıktı sözleşmesi
+Her yanıt: \`ok\`, \`data\`, \`meta\`, \`warnings\`, \`error\`. \`meta.claim\` bu yanıtın hangi iddiayı
+taşıyabildiğini söyler (canSay / cannotSay); \`meta.transparency.adviceGiven\` daima \`false\`.
+Uygulama sürümü: ${APP_VERSION} (build ${APP_BUILD}).
+`;
+}
 export function buildOpenApi(origin) {
   const base = origin || 'https://borsam-mcp.workers.dev';
   return {
@@ -176,6 +248,8 @@ export function buildOpenApi(origin) {
       '/contract.json': { get: { summary: 'Makine-okur ajan sözleşmesi (bütçe, dedupe, hata kodları, yasaklar)', security: [], responses: { 200: { description: 'Sözleşme JSON' } } } },
       '/llms.txt': { get: { summary: 'AI ajanlar için kısa giriş kılavuzu', security: [], responses: { 200: { description: 'text/plain' } } } },
       '/llms-full.txt': { get: { summary: 'AI ajanlar için tam kılavuz', security: [], responses: { 200: { description: 'text/markdown' } } } },
+      '/skill.md': { get: { summary: 'HTTP ile istenebilen skill paketi (ne zaman kullanılır + güven protokolü + tarifler)', security: [], responses: { 200: { description: 'text/markdown' } } } },
+      '/changelog': { get: { summary: 'Sürüm geçmişi', security: [], responses: { 200: { description: 'JSON' } } } },
       '/mcp': { post: { summary: 'MCP Streamable HTTP JSON-RPC 2.0 uç noktası', responses: { 200: { description: 'JSON-RPC yanıtı' } } } },
       '/api/search': { get: { summary: '630+ varlıkta arama', parameters: [{ name: 'q', in: 'query', required: true, schema: { type: 'string' } }], responses: { 200: { description: 'Sonuç listesi' } } } },
       '/api/status': { get: { summary: 'BIST seans + telefon durumu', responses: { 200: { description: 'Durum JSON' } } } },

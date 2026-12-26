@@ -8,7 +8,7 @@
 // Durum (oturum defteri) Worker isolate belleğinde tutulur: en-iyi-çaba (best effort)
 // ve sessionKey ile izole edilir. Kalıcı denetim gerektiğinde relay DO'ya taşınabilir.
 
-export const CONTRACT_VERSION = '2026-12-25.a1';
+export const CONTRACT_VERSION = '2026-12-25.a2';
 
 /** Bütçe/eşik ayarları (test ve kurulum için dışarıdan geçersiz kılınabilir). */
 export const AGENT_LIMITS = {
@@ -131,6 +131,70 @@ export function decorateTools(tools = []) {
   }));
 }
 
+// ------------------------------------------------------------------ güven protokolü
+/**
+ * v7.5.0 (güven kalibrasyonu): ajanın "bu çizim doğru mu?" sorusunu sezgisiyle değil,
+ * sıralı bir sistemle yanıtlaması için tanımlı protokol.
+ *
+ * Temel ilke: **bir sinyal, ölçtüğünden daha güçlü bir hüküm bildirmez.**
+ * `verified` yalnızca "nesne ekrana çizildi" demektir; seviyenin doğruluğu, yerleşimin
+ * uygunluğu ve analizin isabeti çizim araçlarıyla ÖLÇÜLMEZ.
+ */
+export const TRUST_PROTOCOL = {
+  version: '2026-12-25.t1',
+  principle: 'Bir sinyal, ölçtüğünden daha güçlü bir hüküm bildirmez.',
+  claims: {
+    analysis: {
+      canSay: ['seviye', 'skor ve bileşenleri', 'trend/yapı', 'veri sağlığı'],
+      note: 'Sayısal iddialar yalnız analiz araçlarından gelir; hepsi asOf taşır.',
+    },
+    render: {
+      canSay: ['ekrana çizildi', 'kaç nesne göründü', 'kare zamanı'],
+      cannotSay: ['seviye doğru', 'iyi bir yerde', 'analiz onaylandı', 'çizim kanıt'],
+    },
+  },
+  steps: [
+    { id: 'S1', rule: 'Sayıyı analiz aracından al; çizimden ya da ekran görüntüsünden sayı üretme.' },
+    { id: 'S2', rule: 'Çizim yaptıysan yalnızca "çizildi/göründü" de; "doğrulandı" ya da "iyi bir yerde" deme.' },
+    { id: 'S3', rule: 'Ekran görüntüsü kayıttır: kare zamanına ve parmak izine bak; aynı kare tekrar alındıysa yeni kanıt sayma (redundant).' },
+    { id: 'S4', rule: 'Kaynak yoksa veya veri bayatsa iddiayı yükseltme; durumu kullanıcıya söyle.' },
+    { id: 'S5', rule: 'Emin değilsen "emin değilim" de; belirsizliği tahminle doldurma.' },
+    { id: 'S6', rule: 'Çizimler zaman dilimine özeldir: 15dk çizimi günlük grafik için kanıt değildir. TF değişince çizimi yeniden yap ve yeniden doğrula.' },
+  ],
+};
+
+/** Sunum (render/kare) araçları: iddia taşımaz, yalnızca ne olduğunu kaydeder. */
+const PRESENTATION_TOOLS = new Set(['draw_layer', 'draw_custom_sketch', 'capture_chart_image', 'list_drawings']);
+/** Sayı üreten analiz araçları (çizim öncesi kaynak kontrolü için). */
+const ANALYSIS_TOOLS = new Set([
+  'get_full_analysis', 'get_scorecard', 'get_support_resistance', 'get_structure', 'get_fvg',
+  'get_order_blocks', 'get_patterns', 'get_fibonacci', 'get_trendlines', 'get_quote', 'get_candles',
+]);
+
+/** Her yanıtın hangi iddiayı taşıyabileceği: tüm araçlarda aynı biçim (hafif denetim). */
+export function claimPolicyFor(tool) {
+  const base = { protocol: 'S1', cannotSay: ['fiyatın geleceği', 'garanti getiri'] };
+  if (PRESENTATION_TOOLS.has(tool)) {
+    return {
+      kind: tool === 'capture_chart_image' ? 'frame_record' : 'render_record',
+      authority: 'presentation_only',
+      canSay: tool === 'capture_chart_image' ? ['kare zamanı', 'ekranda ne olduğu'] : ['ekrana çizildi', 'görünen nesne sayısı'],
+      cannotSay: ['seviyenin doğruluğu', 'yerleşimin uygunluğu', 'analizin onaylanması'],
+      verifiedMeans: tool === 'capture_chart_image' ? null : 'yalnızca "nesne ekrana çizildi"',
+      scopeIsolated: true,
+      scopeNote: 'Bu kayıt yalnız çağrıdaki sembol + zaman dilimi için geçerlidir; başka TF\'ye taşınmaz (S6).',
+      protocol: 'S2',
+    };
+  }
+  if (tool === 'get_phone_status') {
+    return { ...base, kind: 'device_state', authority: 'telemetry', canSay: ['bağlantı durumu', 'aktif sembol/zaman dilimi'], cannotSay: ['analiz', 'seviye'] };
+  }
+  if (ANALYSIS_TOOLS.has(tool)) {
+    return { ...base, kind: 'analysis', authority: 'computed', canSay: ['seviye', 'skor', 'trend/yapı (asOf ile)'], cannotSay: ['fiyatın geleceği'] };
+  }
+  return { ...base, kind: 'meta', authority: 'meta', canSay: ['sözleşme/oturum bilgisi'], cannotSay: ['fiyat', 'seviye', 'skor'] };
+}
+
 // ------------------------------------------------------------------ hata sözleşmesi
 /**
  * Kararlı hata kodları. `retryable:false` olan bir çağrıyı ajan AYNEN tekrarlamamalı;
@@ -212,6 +276,10 @@ function blankSession(key, now) {
     guardrails: { deduplicated: 0, loops: 0, budgetHits: 0 },
     symbols: {},
     drawings: { calls: 0, verified: 0, rendered: 0 },
+    // v7.5.0: aynı karenin tekrar alınması (yeni kanıt yok) ve çizim öncesi analiz kontrolü.
+    frames: new Map(),
+    analysis: new Map(),
+    drawsByTf: new Map(),
   };
 }
 
@@ -348,11 +416,23 @@ export function budgetSnapshot(sessionKey = 'local', now = Date.now(), limits = 
 export function recordToolCall({
   sessionKey = 'local', tool, args = {}, startedAt = Date.now(), endedAt = Date.now(),
   ok = true, code = null, verified = null, rendered = null, symbol = null, cost = toolCost(tool),
+  timeframe = null, frameHash = null,
 }) {
   const s = sessionOf(sessionKey, endedAt);
   const fp = fingerprintOf(tool, args);
   s.counts[tool] = (s.counts[tool] ?? 0) + 1;
   if (symbol) s.symbols[symbol] = (s.symbols[symbol] ?? 0) + 1;
+  if (symbol && timeframe && ANALYSIS_TOOLS.has(tool)) s.analysis.set(`${symbol}|${timeframe}`, endedAt);
+  if (frameHash && ok) s.frames.set(`${symbol ?? '-'}|${timeframe ?? '-'}|${frameHash}`, endedAt);
+  if ((tool === 'draw_layer' || tool === 'draw_custom_sketch') && symbol && timeframe) {
+    const scope = `${symbol}|${timeframe}`;
+    const cur = s.drawsByTf.get(scope) ?? { calls: 0, verified: 0, rendered: 0, lastAt: 0 };
+    cur.calls += 1;
+    cur.lastAt = endedAt;
+    if (verified === true) cur.verified += 1;
+    if (Number.isFinite(Number(rendered))) cur.rendered += Number(rendered);
+    s.drawsByTf.set(scope, cur);
+  }
   if (tool === 'draw_layer' || tool === 'draw_custom_sketch') {
     s.drawings.calls += 1;
     if (verified === true) s.drawings.verified += 1;
@@ -383,6 +463,34 @@ export function recordToolCall({
   }
   // Sonuç önbelleği yalnız başarılı çağrılarda tutulur (bkz. planToolCall.reuse).
   return entry;
+}
+
+/** v7.5.0: bu oturumda sembol+zaman dilimi için analiz çağrıldı mı? (çizim öncesi kaynak kontrolü) */
+export function analysisSeen({ sessionKey = 'local', symbol = null, timeframe = null, now = Date.now(), maxAgeMs = 30 * 60_000 } = {}) {
+  const s = SESSIONS.get(sessionKey);
+  if (!s || !symbol || !timeframe) return false;
+  const at = s.analysis.get(`${symbol}|${timeframe}`);
+  return Boolean(at && now - at <= maxAgeMs);
+}
+
+/** v7.5.0: aynı kare daha önce alındı mı? (tekrar = yeni kanıt yok) */
+export function frameSeen({ sessionKey = 'local', frameHash = null, symbol = null, timeframe = null, now = Date.now(), maxAgeMs = 30 * 60_000 } = {}) {
+  const s = SESSIONS.get(sessionKey);
+  if (!s || !frameHash) return false;
+  const keyed = s.frames.get(`${symbol ?? '-'}|${timeframe ?? '-'}|${frameHash}`);
+  const legacy = s.frames.get(String(frameHash));
+  const at = keyed ?? legacy;
+  return Boolean(at && now - at <= maxAgeMs);
+}
+
+/** v7.5.0 (S6): bu sembol+zaman dilimi için oturumda kaç çizim doğrulandı? Başka TF'ler sayılmaz. */
+export function tfScopeOf({ sessionKey = 'local', symbol = null, timeframe = null } = {}) {
+  const s = SESSIONS.get(sessionKey);
+  const empty = { scope: symbol && timeframe ? `${symbol}|${timeframe}` : null, calls: 0, verified: 0, rendered: 0, lastAt: null };
+  if (!s || !symbol || !timeframe) return empty;
+  const cur = s.drawsByTf.get(`${symbol}|${timeframe}`);
+  if (!cur) return empty;
+  return { scope: `${symbol}|${timeframe}`, ...cur, lastAt: cur.lastAt ? new Date(cur.lastAt).toISOString() : null };
 }
 
 /** Başarılı sonucu "tekrar çalıştırma" önbelleğine koy. */
@@ -416,6 +524,7 @@ export function sessionDigest(sessionKey = 'local', { now = Date.now(), limits =
     byTool,
     failures,
     drawings: { ...s.drawings },
+    drawingsByTf: [...s.drawsByTf.entries()].map(([scope, v]) => ({ scope, ...v, lastAt: v.lastAt ? new Date(v.lastAt).toISOString() : null })),
     guardrails: { ...s.guardrails },
     budget: budgetSnapshot(sessionKey, now, limits),
     symbols: { ...s.symbols },
@@ -485,14 +594,19 @@ export function agentContract({ tools = [], origin = '' } = {}) {
         note: 'meta.budget yanıtın içinde kalan bütçeyi gösterir; budget_exceeded + retryAfterMs beklenmeli.',
       },
       phone: 'Telefon araçları yalnız tam yetkili MCP_TOKEN ve bağlı cihazla çalışır; önce get_phone_status çağır.',
-      verification: 'Çizimlerde ok = rendered > 0; phoneRenderConfirmed yalnız verified:true iken true olur.',
+      verification: 'Çizimlerde ok = rendered > 0. verified YALNIZCA "nesne ekrana çizildi" demektir; seviyenin doğruluğunu ölçmez.',
+      presentation: 'draw_layer / draw_custom_sketch / capture_chart_image sunum araçlarıdır (authority: presentation_only). Sayısal iddia taşımazlar; her yanıtta meta.claim.cannotSay listesi vardır.',
+      timeframeIsolation: 'Çizimler sembol + zaman dilimine özeldir (S6). 15dk çizimi D grafiği için kanıt sayılmaz; TF değişince çizim yeniden yapılmalı ve yeniden doğrulanmalıdır. meta.evidence.scope alanı hangi kapsama ait olduğunu söyler.',
+      trustProtocol: 'TRUST_PROTOCOL aşağıdadır: 6 adımlı güven sistemi. Çizimi kanıt saymak, ekran görüntüsünü doğrulama saymak protokole aykırıdır.',
     },
+    trustProtocol: TRUST_PROTOCOL,
     workflow: [
       'search_assets ile sembolü doğrula.',
+      'Sayı gerekiyorsa analiz aracı çağır (S1): çizim/ekran görüntüsünden sayı üretme.',
       'get_quote + get_candles ile sayıları al (aynı seriden).',
       'get_full_analysis ya da get_scorecard ile yorumla; seviye için get_support_resistance.',
       'Gerekirse scan_bist ile adayları süz (dakikada 1-2 tarama yeterli).',
-      'Telefon bağlıysa get_phone_status → open_asset → draw_layer / draw_custom_sketch → capture_chart_image.',
+      'Telefon bağlıysa get_phone_status → open_asset → draw_layer / draw_custom_sketch → capture_chart_image (bu üçlü sunumdur: S2/S3).',
       'Bitince get_session_digest ile ne yaptığını özetle; tekrar eden çağrı varsa bırak.',
     ],
     doNot: [
@@ -501,6 +615,8 @@ export function agentContract({ tools = [], origin = '' } = {}) {
       'Telefon bağlı değilken çizim/ekran görüntüsü aracı çağırma.',
       'Sayıları "kesin" diye sunma; delayed ve asOf alanlarını aktar.',
       'Yatırım tavsiyesi/garanti getiri ifadesi kullanma.',
+      'Çizimi ya da ekran görüntüsünü "doğrulama/teyit" diye sunma; yalnızca "çizildi/göründü" de (S2).',
+      'Aynı kareyi tekrar alıp "yeniden onayladım" deme: redundant kare yeni kanıt değildir (S3).',
     ],
     tools: (tools.length ? tools : Object.keys(TOOL_CONTRACT).map((name) => ({ name }))).map((t) => ({
       name: t.name,

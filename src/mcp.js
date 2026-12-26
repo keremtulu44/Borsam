@@ -17,6 +17,7 @@ import { okEnvelope, failEnvelope } from './lib/envelope.js';
 import {
   AGENT_LIMITS, CONTRACT_VERSION, agentContract, annotationsFor, budgetSnapshot, decorateTools,
   errorContract, planToolCall, recordToolCall, rememberResult, sessionDigest, toolCost, transparencyOf,
+  claimPolicyFor, analysisSeen, frameSeen, tfScopeOf, TRUST_PROTOCOL,
 } from './lib/agent.js';
 import { APP_VERSION, WORKER_VERSION, APP_BUILD, SCHEMA_VERSION, MIN_COMPAT_APP_VERSION, CHANGELOG, versionInfo } from './lib/version.js';
 
@@ -219,7 +220,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'draw_layer',
-    description: 'Telefondaki aktif grafikte canlı çizim katmanı çizer ve aynı karede piksel/nesne doğrulaması yapar. Katmanlar: destek, trend, kanal, fibonacci, yapi, formasyon, bosluk, orderblock, likidite, plan; veya "clean". "destek" bulut get_full_analysis.supportResistance ile birebir aynı bölge kümesini kullanır ve data.zones=[{side,low,high,touches,zoneId}] döner. phoneRenderConfirmed yalnızca verified:true iken true olur.',
+    description: 'Telefondaki aktif grafikte canlı çizim katmanı çizer ve nesnelerin o karede GÖRÜNDÜĞÜNÜ ölçer (verified = "ekrana çizildi"; seviyenin doğruluğunu ÖLÇMEZ). Katmanlar: destek, trend, kanal, fibonacci, yapi, formasyon, bosluk, orderblock, likidite, plan; veya "clean". "destek" bulut get_full_analysis.supportResistance ile birebir aynı bölge kümesini kullanır ve data.zones=[{side,low,high,touches,zoneId}] döner. phoneRenderConfirmed yalnızca verified:true iken true olur.',
     group: 'phone',
     mutating: true,
     inputSchema: {
@@ -242,7 +243,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'draw_custom_sketch',
-    description: 'Telefondaki grafikte özel zone/line/level/arrow/note/path/channel/fib/scenario çizer (mum üstü zIndex:10000 + ekran koordinatlı vektörel tuval + aynı kare piksel doğrulaması). Aktif zaman dilimindeki barsAvailable döner. channel için from/to/through (veya 3 elemanlı points) zorunludur; eksikse error:"needs_from_to_through", hint ve example döner. phoneRenderConfirmed yalnızca verified:true iken true olur.',
+    description: 'Telefondaki grafikte özel zone/line/level/arrow/note/path/channel/fib/scenario çizer (mum üstü zIndex:10000 + ekran koordinatlı vektörel tuval + nesne görünürlüğü ölçümü). Bu bir SUNUM aracıdır: koordinatları sen verirsin, hesap yapmaz; verified yalnızca "çizildi" demektir. Aktif zaman dilimindeki barsAvailable döner. channel için from/to/through (veya 3 elemanlı points) zorunludur; eksikse error:"needs_from_to_through", hint ve example döner. phoneRenderConfirmed yalnızca verified:true iken true olur.',
     group: 'phone',
     mutating: true,
     inputSchema: {
@@ -280,7 +281,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'list_drawings',
-    description: 'Telefondaki grafikte Borsam katmanlarının çizdiği nesneleri id + katman olarak listeler (silinebilir id kaynağı).',
+    description: 'Telefondaki grafikte Borsam katmanlarının çizdiği nesneleri id + katman olarak listeler (silinebilir id kaynağı). Listeleme de sunumdur: seviyenin doğruluğunu söylemez.',
     group: 'phone',
     mutating: false,
     inputSchema: { type: 'object', properties: {} },
@@ -307,7 +308,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'capture_chart_image',
-    description: 'Telefondaki aktif grafiğin güncel ekran görüntüsünü (JPEG base64, <4 MiB) MCP image content olarak döndürür. ageMs ve piyasa durumuna duyarlı stale kontrolü içerir.',
+    description: 'Telefondaki aktif grafiğin güncel ekran görüntüsünü (JPEG base64, <4 MiB) MCP image content olarak döndürür. Bu bir KARE KAYDIDIR: ne olduğunu gösterir, doğru olduğunu göstermez. ageMs/stale + frameHash döner; aynı kare tekrar alınırsa redundant:true (yeni kanıt yok).',
     group: 'phone',
     mutating: false,
     inputSchema: { type: 'object', properties: {} },
@@ -727,7 +728,7 @@ const drawEnvelope = (res, { tool, args, symbol, timeframe, barsAvailable = null
     verified,
     phoneRenderConfirmed,
     note: verified
-      ? 'Tüm nesneler tek karede doğrulandı (verified:true).'
+      ? 'Nesneler aynı karede ekrana çizildi (verified:true = "çizildi"; seviye doğruluğu ölçülmedi).'
       : (noPattern
         ? 'Bu zaman diliminde çizilecek desen bulunamadı (no_pattern).'
         : `Kısmi başarı: ${common.rendered ?? 0} nesne çizildi, bazı öğeler görünür alan dışında kaldı (failures[] ve objects[] içinde).`),
@@ -1354,6 +1355,27 @@ function reuseEnvelope(stored, { ageMs, reason, sessionKey, tool, limits }) {
     contractVersion: CONTRACT_VERSION,
   };
   obj.warnings = [...(obj.warnings ?? []), note];
+  // v7.5.0: önbellekten gelen yanıt da aynı iddia denetiminden geçer (hafif denetim her yanıtta).
+  const rc = claimPolicyFor(tool);
+  const rdata = obj.data ?? {};
+  obj.meta.claim = { ...rc, scope: { symbol: rdata.symbol ?? null, timeframe: rdata.timeframe ?? null } };
+  obj.meta.trustProtocol = TRUST_PROTOCOL.version;
+  if (rc.kind === 'frame_record' || rc.kind === 'render_record') {
+    obj.evidence = obj.meta.evidence ?? {
+      kind: rc.kind,
+      authority: 'presentation_only',
+      means: rc.kind === 'frame_record' ? 'kare kaydı alındı' : 'nesneler ekrana çizildi',
+      notMeans: rc.cannotSay,
+      scope: { symbol: rdata.symbol ?? null, timeframe: rdata.timeframe ?? null, isolated: true },
+    };
+    if (rc.kind === 'frame_record') {
+      // Aynı kare önbellekten geldiyse yeni kanıt değildir (S3).
+      obj.evidence = { ...obj.evidence, redundant: true, newEvidence: false };
+      obj.warnings = [...obj.warnings, 'redundant_frame'];
+      obj.meta.note = 'Aynı kare önbellekten geldi: yeni kanıt yok (redundant_frame).';
+    }
+    obj.meta.evidence = obj.evidence; // meta ve üst düzey kanıt bloğu aynı şeyi söylemeli
+  }
   obj.data = obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)
     ? { ...obj.data, meta: { ...(obj.data.meta ?? {}), deduplicated: true, cacheAgeMs: Math.round(ageMs) } }
     : obj.data;
@@ -1373,6 +1395,41 @@ function finalizeToolResult(raw, { name, sessionKey, args, startedAt, cost, limi
     return raw;
   }
   const ok = raw?.isError !== true && obj.ok !== false;
+  const data = obj.data ?? {};
+  const claim = claimPolicyFor(name);
+  // v7.5.0 güven kalibrasyonu: her yanıt "ne söyleyebilir / ne söyleyemez" bilgisini taşır.
+  const symbolOf = data.symbol ?? obj.meta?.symbol ?? null;
+  const tfOf = data.timeframe ?? obj.meta?.timeframe ?? null;
+  const frameHash = data.frameHash ?? obj.meta?.frameHash ?? null;
+  if (claim.kind === 'render_record' || claim.kind === 'frame_record') {
+    const redundant = claim.kind === 'frame_record' && frameHash
+      ? frameSeen({ sessionKey, frameHash, symbol: symbolOf, timeframe: tfOf })
+      : false;
+    obj.evidence = {
+      kind: claim.kind,
+      authority: 'presentation_only',
+      means: claim.kind === 'frame_record' ? 'kare kaydı alındı' : 'nesneler ekrana çizildi',
+      notMeans: claim.cannotSay,
+      // S6: kayıt yalnız bu sembol + zaman dilimi için geçerli.
+      scope: { symbol: symbolOf, timeframe: tfOf, isolated: true },
+      ...(claim.kind === 'render_record' ? { tfScope: tfScopeOf({ sessionKey, symbol: symbolOf, timeframe: tfOf }) } : {}),
+      ...(frameHash ? { frameHash } : {}),
+      ...(claim.kind === 'frame_record' ? { redundant, newEvidence: !redundant } : {}),
+    };
+    if (redundant) {
+      obj.warnings = [...(Array.isArray(obj.warnings) ? obj.warnings : []), 'redundant_frame'];
+      obj.meta.note = 'Aynı kare daha önce alındı: yeni kanıt yok (redundant:true). Kareyi "yeniden onay" sayma (S3).';
+    }
+    // Çizim, aynı sembol+zaman dilimi için oturumda analiz yapılmadan yapıldıysa yönlendir (bloklamaz).
+    if (claim.kind === 'render_record' && ok && symbolOf && tfOf && !analysisSeen({ sessionKey, symbol: symbolOf, timeframe: tfOf })) {
+      obj.warnings = [...(Array.isArray(obj.warnings) ? obj.warnings : []), 'analysis_before_draw'];
+      obj.suggestedNext = {
+        tool: 'get_support_resistance',
+        args: { symbol: symbolOf, timeframe: tfOf },
+        why: 'Çizilen seviyelerin kaynağı analiz aracı olmalı; çizim iddia taşımaz (S1/S2).',
+      };
+    }
+  }
   obj.meta = {
     ...(obj.meta ?? {}),
     tool: name,
@@ -1385,6 +1442,10 @@ function finalizeToolResult(raw, { name, sessionKey, args, startedAt, cost, limi
     deduplicated: Boolean(obj.meta?.deduplicated),
     dedupeReason: obj.meta?.dedupeReason ?? null,
     guardrails: { deduplicated: false, loopDetected: false },
+    // Hafif denetim (tüm araçlar): bu yanıt hangi iddiayı taşıyabilir?
+    claim: { ...claim, scope: { symbol: symbolOf, timeframe: tfOf } },
+    trustProtocol: TRUST_PROTOCOL.version,
+    ...(obj.evidence ? { evidence: obj.evidence } : {}),
   };
   if (!ok) {
     const rawCode = obj.code ?? obj.errorInfo?.code ?? obj.reason ?? 'internal_error';
@@ -1398,9 +1459,11 @@ function finalizeToolResult(raw, { name, sessionKey, args, startedAt, cost, limi
   recordToolCall({
     sessionKey, tool: name, args, startedAt, endedAt, ok,
     code: obj.errorInfo?.code ?? null,
-    verified: typeof obj.verified === 'boolean' ? obj.verified : null,
-    rendered: Number.isFinite(Number(obj.rendered)) ? Number(obj.rendered) : null,
-    symbol: obj.symbol ?? obj.meta?.symbol ?? null,
+    verified: typeof data.verified === 'boolean' ? data.verified : null,
+    rendered: Number.isFinite(Number(data.rendered)) ? Number(data.rendered) : null,
+    symbol: symbolOf,
+    timeframe: tfOf,
+    frameHash,
     cost,
   });
   return raw;

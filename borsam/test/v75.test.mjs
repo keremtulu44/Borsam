@@ -191,3 +191,18 @@ test('AJAN-UI-6: ajan komutu kullanıcıya bildirilir, geri bildirim hatası kö
   assert.match(main, /mutating = \[[^\]]*'draw_layer'[^\]]*\]/, 'bildirim listesi grafik komutlarını içermiyor');
   assert.match(main, /showToast\(label/, 'bildirim gösterilmiyor');
 });
+
+test('AJAN-UI-7: çizimler zaman dilimine özel saklanır (her TF kendinde kalır)', () => {
+  const main = read('../src/main.js');
+  // Depo anahtarı sembol + zaman dilimi içermeli.
+  assert.match(main, /const storeKey = \(\) => `\$\{legacyStoreKey\(\)\}#\$\{tf\(\)\}`/,
+    'çizim deposu zaman dilimini ayırmıyor');
+  // Kapsam değişince önce eski kapsam kaydedilir, sonra yenisi yüklenir.
+  assert.match(main, /function restoreScope\(scope/, 'kapsam geri yükleme yok');
+  assert.match(main, /save\(`draw\.\$\{loadedScope\}`/, 'eski TF çizimleri kaydedilmiyor');
+  assert.match(main, /load\(`draw\.\$\{scope\}`/, 'yeni TF çizimleri yüklenmiyor');
+  // TF değişimi de kapsam değişimi sayılmalı (yalnız sembol değişiminde değil).
+  assert.match(main, /if \(nextScope !== loadedScope\) restoreScope\(nextScope/, 'TF değişimi kapsamı yenilemiyor');
+  // Eski sembol-bazlı kayıt tek seferlik taşınır.
+  assert.match(main, /migrateFrom: legacyStoreKey\(\)/, 'eski çizimler taşınmıyor');
+});

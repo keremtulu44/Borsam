@@ -19,7 +19,12 @@ Bu klasör, **Borsam v7.5.0** (build 13, şema `2026-12-25.v5`) için **7/24 ça
 - **GUI-02 (görsel/erişilebilirlik düzeltmeleri):** ikincil metin `--mute #8a93a6` (surface-2 üzerinde **5.65:1**, WCAG AA üstü), yatay `safe-area` payı, grafik ekranında klavye `:focus-visible` halkası, alarm rozeti 10.5 px, `.mcp-log-row` taşma koruması, `#toast` dokunuşu engellemiyor, dokunmatikte `.icon`/`.mini-ic` 38 px hedef, `prefers-reduced-motion` desteği, ilk açılışta sistem teması.
 - **GUI-03 (ajan etkisi görünür):** ajan grafikte bir şey değiştirdiğinde (`draw_layer`, `draw_custom_sketch`, `clear/delete/undo_drawing`, `open_asset`, `manage_alerts`, `toggle_watchlist`) kullanıcıya kısa bildirim çıkar: "Ajan katman çizdi · doğrulandı · 3 nesne · 412 ms". Kullanıcı neyin ne zaman değiştiğini her zaman görür.
 - **PKG-01 (paketleme aracı):** `borsam/tools/apk_imzala.py` artık gömülü sürüm/yol taşımıyor: `--surum 13` (versionCode = 13, versionName = `13.0`), `--taban/--www/--imza/--cikti` ile yollar, taban APK otomatik bulma ve **imza sonrası otomatik doğrulama** (v1 digest sayımı + v2 blok + manifest sürümü). Üretim deterministik: aynı girdi → aynı sha256.
-- **Test kapısı:** kök `npm test` → **75/75** (`test/v75.test.mjs`: AGENT-C1…C11). Uygulama `borsam npm test` → **114 test (112 pass + 2 skip)** (`test/v75.test.mjs`: AJAN-UI-1…6 + AJAN-PKG-1/2).
+- **GUI-04 (güven kalibrasyonu, S1–S6):** `verified` artık yalnızca **"nesne ekrana çizildi"** demek; yanıtın kendisi bunu söylüyor (`meta.claim.verifiedMeans`, `meta.claim.cannotSay`). Her yanıt `meta.claim` bloğu taşır: bu yanıt hangi iddiayı taşıyabilir, hangisini taşıyamaz. Çizim/ekran görüntüsü yanıtlarına `meta.evidence` eklenir (`authority: presentation_only`, `means`, `notMeans`, `scope`, `frameHash`).
+- **GUI-05 (yeni kanıt kuralı):** aynı kare ikinci kez alınırsa `meta.evidence.redundant:true` + `newEvidence:false` + `redundant_frame` uyarısı; önbellekten gelen tekrar da aynı denetimden geçer. "Aynı kareyi tekrar aldım, teyit ettim" yanılsaması biter.
+- **GUI-06 (zaman dilimi izolasyonu, S6):** çizimler **sembol + zaman dilimine özeldir**. Uygulama deposu `sembol#TF` anahtarıyla ayrılır (`restoreScope`), TF değişince önceki TF'nin çizimleri kaydedilir ve yeni TF'nin kendi kümesi yüklenir; eski sürümün sembol-bazlı kayıtları tek seferlik taşınır. Worker tarafında `meta.evidence.scope {symbol,timeframe,isolated:true}`, `evidence.tfScope`, `get_session_digest.drawingsByTf` ve `frameSeen`/`analysisSeen` kayıtları TF'ye göre tutulur — 15dk çizimi günlük grafik için kanıt sayılmaz.
+- **GUI-07 (analiz önkoşulu):** aynı sembol+TF için oturumda analiz çağrısı yapılmadan çizim yapılırsa `analysis_before_draw` uyarısı + `suggestedNext` (`get_support_resistance`) döner; çizim **engellenmez**, yönlendirilir.
+- **SKILL-01 (`/skill.md`):** dışarıdaki bir ajan tek HTTP isteğiyle skill paketini alır: ne zaman kullanılır / kullanılmaz, bağlantı, güven protokolü (S1–S6), 3 tarif, 29 araç grubu, limitler ve çıktı sözleşmesi. Yeni yetki vermez; `/contract.json` ile aynı protokol sürümünü taşır (`2026-12-25.t1`).
+- **Test kapısı:** kök `npm test` → **79/79** (`test/v75.test.mjs`: AGENT-C1…C15). Uygulama `borsam npm test` → **115 test (113 pass + 2 skip)** (`test/v75.test.mjs`: AJAN-UI-1…7 + AJAN-PKG-1/2).
 
 ## 25.12.2026 v7.4.0 Sürümü (Sessiz Varsayılan Yok + Çizimde Piksel/Kontrast Doğrulaması)
 - **P0 (BOR-01/02/03):** Geçersiz `timeframe` artık sessizce `D`'ye düşmez: `{ok:false, reason:"invalid_enum", code:"invalid_timeframe", allowed:[10 değer]}`; `timeframeRequested` ham girdiyi taşır. `universe`/`preset` için `allowed` listesi, taşan filtreler için `filter_out_of_range` uyarısı ve `filtersApplied` içinde uygulanan değer.
@@ -60,7 +65,7 @@ Bu klasör, **Borsam v7.5.0** (build 13, şema `2026-12-25.v5`) için **7/24 ça
 - **7/24 Bulut Araçları:** `search_assets`, `get_market_status`, `get_quote`, `get_candles`, `get_full_analysis`, `get_scorecard`, `get_support_resistance`, `get_structure`, `get_fvg`, `get_order_blocks`, `get_patterns`, `get_fibonacci`, `get_trendlines`, `scan_bist` (`BIST 30` / `BIST 50`), `get_data_health`, `get_session_digest`, `get_agent_contract` — toplam **29 araç**.
 - **Telefon Canlı Kontrol Araçları (`wss://.../ws/phone`):** `open_asset`, `draw_layer`, `draw_custom_sketch`, `clear_drawings`, `capture_chart_image`, `get_watchlist`, `toggle_watchlist`, `manage_alerts`.
 - **Otomatik Yahoo Yedeği:** Cloudflare IP'si Yahoo'da kısıtlanırsa istek otomatik olarak bağlı telefon üzerinden geçirilir.
-- **Kendinden Açıklamalı Kılavuzlar:** `/llms.txt`, `/llms-full.txt`, `/guide`, `/openapi.json`, `/contract.json`, `/changelog`, `/health`.
+- **Kendinden Açıklamalı Kılavuzlar:** `/llms.txt`, `/llms-full.txt`, `/guide`, `/openapi.json`, `/contract.json`, `/skill.md`, `/changelog`, `/health`.
 - **Ajan Korumaları:** dakikalık bütçe, aynı çağrı tekrarı engeli, çizim cooldown'ı, kör döngü tespiti, `meta.transparency` ile tavsiye yasağı ve kanıt listesi.
 - **Güvenlik:** `MCP_TOKEN` (tam yetki + telefon köprüsü) ve isteğe bağlı `READONLY_TOKEN` (yalnızca okuma/analiz).
 
@@ -111,6 +116,7 @@ npx wrangler deploy
 curl https://borsam-mcp.SENINADIN.workers.dev/health
 curl https://borsam-mcp.SENINADIN.workers.dev/llms.txt
 curl https://borsam-mcp.SENINADIN.workers.dev/contract.json   # ajan sözleşmesi (kimlik gerekmez)
+curl https://borsam-mcp.SENINADIN.workers.dev/skill.md        # skill paketi (ne zaman + protokol + tarifler)
 ```
 
-Yerel testler: kök `npm test` (75 test), uygulama `cd borsam && npm test` (114 test).
+Yerel testler: kök `npm test` (75 test), uygulama `cd borsam && npm test` (115 test).

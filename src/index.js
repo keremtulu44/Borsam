@@ -4,7 +4,7 @@
 import { PhoneRelay } from './relay-do.js';
 import { handleMcpJsonRpc, runTool, MCP_TOOLS } from './mcp.js';
 import { AGENT_LIMITS, CONTRACT_VERSION, agentContract } from './lib/agent.js';
-import { buildLlmsTxt, buildLlmsFull, buildGuideHtml, buildOpenApi } from './guide.js';
+import { buildLlmsTxt, buildLlmsFull, buildGuideHtml, buildOpenApi, buildSkillMd } from './guide.js';
 import { scanBist, validateScanRequest, resolveTf } from './market.js';
 import { bistStatus } from './lib/market-status.js';
 import { versionInfo, CHANGELOG, WORKER_VERSION, APP_VERSION, APP_BUILD, SCHEMA_VERSION } from './lib/version.js';
@@ -154,6 +154,13 @@ export default {
           contractUrl: `${origin}/contract.json`,
         },
       });
+    }
+    // v7.5.0: dışarıdaki ajanların tek istekle alabileceği skill belgesi (yeni yetki vermez).
+    if (p === '/skill.md' || p === '/skill') {
+      return withCors(new Response(buildSkillMd(origin), {
+        status: 200,
+        headers: { 'Content-Type': 'text/markdown; charset=utf-8', 'Cache-Control': 'public, max-age=300' },
+      }));
     }
     if (p === '/llms.txt') {
       return withCors(new Response(buildLlmsTxt(origin), { headers: { 'Content-Type': 'text/plain; charset=utf-8' } }));

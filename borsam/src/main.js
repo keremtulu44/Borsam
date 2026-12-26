@@ -150,12 +150,39 @@ const assetId = () => {
 const asset = () => findAsset(assetId());
 const ticker = () => asset()?.code ?? assetId().replace(/^.*:/, '');
 const tf = () => (hasChart() ? (normTf(chart().market.timeframe) ?? 'D') : activeTf);
-const storeKey = () => storageKeyOf(assetId());
+// v7.5.0 (S6) — çizimler zaman dilimine özeldir: aynı sembolde her TF kendi çizim kümesini taşır.
+// Böylece 15dk'da çizilen destek/direnç günlük grafikte "doğrulanmış" sayılmaz; her TF kendinde kalır.
+const legacyStoreKey = () => storageKeyOf(assetId());
+const storeKey = () => `${legacyStoreKey()}#${tf()}`;
+let loadedScope = null;
 const getCursor = () => {
   if (!hasChart()) return null;
   if (!cursor) cursor = new DrawCursor(chart, $('chart'), { calm });
   return cursor;
 };
+
+/**
+ * Verilen kapsamın (sembol#TF) çizimlerini yükler. Önce mevcut kapsamın çizimlerini kaydeder;
+ * böylece TF değişiminde bir TF'nin çizimleri diğerine yazılmaz.
+ */
+function restoreScope(scope, { migrateFrom = null } = {}) {
+  if (!hasChart()) return;
+  if (loadedScope && loadedScope !== scope) {
+    try { save(`draw.${loadedScope}`, chart().drawings.toJSON()); save(`auto.${loadedScope}`, auto?.owned ?? {}); } catch { /* yoksay */ }
+  }
+  loadedScope = scope;
+  auto = new AutoDraw(chart, load(`auto.${scope}`, {}));
+  let saved = load(`draw.${scope}`, null);
+  if (!saved && migrateFrom) {
+    // Eski sürüm çizimleri sembol bazlıydı: aktif TF'ye bir kez taşınır, sonra TF'ler ayrı kalır.
+    saved = load(`draw.${migrateFrom}`, null);
+    if (saved) save(`draw.${scope}`, saved);
+  }
+  try {
+    if (saved) chart().drawings.fromJSON(saved);
+    else if (typeof chart().drawings.clear === 'function') chart().drawings.clear();
+  } catch { /* bozuk kayıt: sessizce boş başla */ }
+}
 
 const keep = () => {
   if (!hasChart() || !auto || assetId() !== currentChartAsset) return;
@@ -203,6 +230,7 @@ async function ensureChart(targetId = activeAssetId) {
       drawings: { clearOnSymbolChange: true },
     });
     keepEditorOpen($('chart'));
+    loadedScope = storeKey();
     auto = new AutoDraw(chart, load(`auto.${storeKey()}`, {}));
     cursor = new DrawCursor(chart, $('chart'), { calm });
 
@@ -215,23 +243,24 @@ async function ensureChart(targetId = activeAssetId) {
       activeAssetId = next;
       // v7.3.0: hedef zaman dilimi bekleniyorsa canlı (henüz eski) değeri yazma!
       if (pendingTf == null || tf() === pendingTf) { activeTf = tf(); pendingTf = null; }
+      const nextScope = storeKey();
       if (next !== currentChartAsset) {
         currentChartAsset = next;
         save('lastAsset', next);
-        auto = new AutoDraw(chart, load(`auto.${storeKey()}`, {}));
-        chart().drawings.fromJSON(load(`draw.${storeKey()}`, null));
         markTape();
         mtfCtx = null;
         syncAiAssetPill();
       }
+      // S6: TF değiştiyse o TF'nin kendi çizim kümesi yüklenir (önceki TF'nin çizimleri karışmaz).
+      if (nextScope !== loadedScope) restoreScope(nextScope, { migrateFrom: legacyStoreKey() });
       syncMbar();
       header();
       refreshHeaderScore();
     });
 
     await Promise.race([chart().ready(), sleep(15_000)]);
-    const savedDraw = load(`draw.${storeKey()}`, null);
-    if (savedDraw) { try { chart().drawings.fromJSON(savedDraw); } catch { /* sessiz */ } }
+    // S6: açılışta yalnız aktif kapsamın (sembol#TF) çizimleri yüklenir.
+    restoreScope(storeKey(), { migrateFrom: legacyStoreKey() });
     buildTape();
     markTape();
     syncMbar();
