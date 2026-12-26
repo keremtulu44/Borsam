@@ -19,8 +19,8 @@ export function buildLlmsTxt(origin) {
 - **Ajan Sözleşmesi (makine-okur JSON): GET ${base}/contract.json** — bütçe, dedupe/döngü eşikleri, hata kodları, yasaklar
 
 ## Çalışma Mantığı
-1. **Bulut araçları (7/24 — telefon kapalı olsa da çalışır):** search_assets, get_market_status, get_quote, get_candles, get_full_analysis, get_scorecard, get_support_resistance, get_structure, get_fvg, get_order_blocks, get_patterns, get_fibonacci, get_trendlines, scan_bist, **get_data_health, get_session_digest, get_agent_contract**.
-2. **Telefon araçları (Borsam APK bağlı ve açık / split screen iken):** get_phone_status, open_asset, draw_layer, draw_custom_sketch, list_drawings, delete_drawings, undo_drawing, clear_drawings, capture_chart_image, get_watchlist, toggle_watchlist, manage_alerts.
+1. **Bulut araçları (7/24 — telefon kapalı olsa da çalışır):** search_assets, get_market_status, get_quote, get_candles, get_full_analysis, get_scorecard, get_support_resistance, get_structure, get_fvg, get_order_blocks, get_patterns, get_fibonacci, get_trendlines, scan_bist, **get_data_health, get_session_digest, get_agent_contract, test_signal, get_indicator_series, measure, get_confluence (v7.6)**.
+2. **Telefon araçları (Borsam APK bağlı ve açık / split screen iken):** get_phone_status, open_asset, draw_layer, draw_custom_sketch, list_drawings, delete_drawings, undo_drawing, clear_drawings, capture_chart_image, get_watchlist, toggle_watchlist, manage_alerts, **get_chart_state, set_viewport, manage_replay, manage_indicators, run_pine, get_pine_output (v7.6)**.
 3. Yatırım tavsiyesi değildir; veriler Yahoo Finance kaynaklı gecikmeli verilerdir.
 
 ## Ajan Sözleşmesi (v7.5.0 — zorunlu okuma)
@@ -34,7 +34,7 @@ uygulanan kurallar (makine-okur hali: \`GET /contract.json\` veya \`get_agent_co
 - **Kör döngü biter (loop guard):** Aynı araç + aynı argüman 3 kez üst üste hata verirse 4. çağrı
   \`{ok:false, code:"agent_loop_detected", stopRepeat:true}\` döner ve telefona hiç gitmez. Ajan argümanı
   değiştirmeli ya da kullanıcıya durumu bildirmelidir.
-- **Dakikalık bütçe:** Yüksek maliyetli işler sınırlıdır (varsayılan: okuma 180, telefon 45, tarama 24 birim/dk).
+- **Dakikalık bütçe:** Yüksek maliyetli işler sınırlıdır (varsayılan: okuma ${AGENT_LIMITS.readCostPerMinute}, telefon ${AGENT_LIMITS.phoneCostPerMinute}, tarama ${AGENT_LIMITS.scanCostPerMinute} birim/dk).
   Aşılırsa \`{ok:false, code:"budget_exceeded", errorInfo:{retryable:true, retryAfterMs}}\` döner. Her yanıt
   \`meta.budget\` ile kalan bütçeyi gösterir; \`scan_bist\` 8 birimdir (dakikada 2-3 tarama yeterlidir).
 - **Kanıtlı sayı (no fabrication):** Her zarf \`meta.transparency\` taşır:
@@ -82,6 +82,19 @@ uygulanan kurallar (makine-okur hali: \`GET /contract.json\` veya \`get_agent_co
   - \`scenario\`: \`{\"kind\":\"scenario\",\"yon\":\"long\",\"entry\":305,\"stop\":296,\"target\":325,\"illustrative\":true}\` (üç kutu şablonu; \`invalidation\` opsiyonel)
 - **Görsel koordinat tavsiyesi (BOR-36…BOR-42):** Mümkünse zaman tabanlı koordinat kullanın (\`{\"time\":\"2026-12-24T07:30:00Z\",\"price\":305}\`); bar indeksi yalnız telefon serisi yüklendikten SONRA anlamlıdır ve pan/zoom'da kayar. Etiketler ≤40 karakter, tek satır; renk seçimi \`color\` ile verilir (varsayılan palet: destek \`#16a34a\`, direnç \`#dc2626\`, nötr \`#3b82f6\`). Çizim sonrası \`capture_chart_image\` ile doğrulayın: kare metası \`viewport\` (görünür bar/fiyat aralığı), \`ageMs\`, \`ageThresholdMs\`, \`stale\`, \`staleReason\` (\`device_clock_skew|chart_bar_too_old|bar_age_exceeded|age_exceeded\`), \`delayed\` taşır. **\`stale:false\` tek başına "taze" demek değildir**: yaş eşiği seans durumuna ve zaman dilimine göre hesaplanır; \`ageMs > ageThresholdMs\` ise \`stale:true\` döner (BOR-22).
 - **Temiz ön ayar:** \`draw_layer({"layer":"clean"})\` → \`destek + bosluk + orderblock + fibonacci\` katmanlarını tek seferde çizer; \`clipToViewport: true\` (varsayılan) eksen patlamasını önler.
+
+- **v7.6 — Göz, görünüm, replay, indikatör ve Pine (özgürlük paketi):**
+  - \`get_chart_state\`: görünür aralığı (bar indeksi + zaman), son barı, **replay durumunu** (aktif mi, imleç barı/zamanı, sınırlar), açık indikatörleri ve Pine scriptlerini (kaynak: \`agent|user\`) okur. Ekran görüntüsünden ucuzdur; görüntüden önce bunu çağırın.
+  - \`set_viewport\` \`{lastN | fromBar/toBar | fromTime/toTime | preset}\` ile görünen aralığı ayarlar; \`capture_chart_image{size:"thumb", applyViewport:{...}}\` küçük boy ve "önce aralığa git, sonra çek" destekler.
+  - \`manage_replay{action:"start|step|play|pause|stop|state"}\`: grafiği geçmişe sarıp mumları tek tek açar. Replay sürerken canlı akış durur; \`stop\` tam geçmişi ve canlı akışı geri getirir. **Otomatik süre sınırı yoktur — işiniz bitince \`stop\` etmeniz gerekir**; \`get_chart_state.replay\` durumunuzu her an gösterir. İndikatörler replay barlarını canlı gibi görür.
+  - \`manage_indicators{action:"list|add|remove|set_visible|set_inputs"}\`: native indikatör ekler/kaldırır/gizler/girdisini değiştirir. **Kullanıcının indikatörüne dokunamazsınız** (\`remove\` \`forbidden_source\` ile reddedilir); yalnız \`source:"agent"\` olanlara işlem yapabilirsiniz. Native indikatörlerin sayı değeri okunamaz; sayı için \`get_indicator_series\` çağırın.
+  - \`run_pine{code, capture=true, seriesKeys?}\`: Pine Script'inizi grafikte koşturur. Başarıda \`plots\` (son değerler), \`vars\` (kendi değişkenleriniz) ve strateji ise \`strategy{trades, wins, losses, netPnl, profitFactor, maxDrawdown, sampleTrades}\` döner; görüntü de eklenir. Hata olursa script grafikten temizlenir ve \`{code:"pine_failed", error}\` döner — kodu düzeltip tekrar çağırın. Aynı anda tek koşum çalışır (\`pine_busy\`). Scriptler kaynak \`agent\` olarak saklanır ama uygulama açılışında kendiliğinden koşmaz; kullanıcı İndikatörler sayfasında "Ajan" rozetiyle görür ve toplu temizleyebilir. \`get_pine_output{scriptId, seriesKey?, tail?, trades?}\` çıktıyı sonradan okur.
+- **Üç test yöntemi — "bu indikatör/strateji geçmişte ne kadar çalıştı?"**
+  - **(A) Pine strateji backtest'i:** \`run_pine\` ile \`strategy()\` scripti koşun; \`strategy\` özetindeki trades/win/loss/netPnL/profitFactor/maxDrawdown yanıtı verir. İndikatör scriptinde \`plots/vars/series\` çıktılarını \`run_pine\` (veya \`get_pine_output\`) ile okuyun.
+  - **(B) Replay ile adım adım izleme:** \`manage_replay{action:"start", fromBar:N}\` → \`step\` ile tek tek ilerleyin; her adımda \`get_chart_state\` (indikatörler o ana kadar hesaplanır) ve gerekirse \`capture_chart_image{size:"thumb"}\` ile bakın. Bitince \`manage_replay{action:"stop"}\`.
+  - **(C) Bulut sinyal testi:** \`test_signal{symbol, rule, horizonBars, direction, limit}\` — \`rule\` hazır şablon (\`ema_cross_up\`, \`rsi_oversold_bounce\`, \`rsi_overbought_fade\`, \`macd_cross_up\`, \`bb_breakout_up\`, \`bb_breakdown\`, \`close_above_ema200\` vb.) veya güvenli ifade dili: değişkenler (\`close, ema20/50/200, sma20/50, rsi14, macd, macdSignal, macdHist, bbUpper/bbMid/bbLower, atr14, volume\`) + karşılaştırma + \`cross(a,b)\` / \`crossDown(a,b)\` + \`AND/OR/NOT\` (eval yoktur). Yanıt: \`trades, winRatePct, avgReturnPct, medianReturnPct, profitFactor, bestPct, worstPct, avgMfePct, avgMaePct, samples[]\`.
+- **Derin veri + geçmişte analiz (v7.6):** \`get_candles\` artık \`{from, to, limit≤2500}\` pencere çeker (günlükte ~10 yıl; Yahoo sınırları: 15/30dk son 59 gün, 60dk+ 729 gün — kırpılırsa \`windowClamped:true\`). Analiz araçları \`asOfBar\` / \`asOfTime\` alır: motor yalnız o ana kadarki temiz barları görür (**look-ahead yok**), yanıt \`meta.asOfApplied/asOfBarIndex\` taşır ve \`citation.asOf\` kesilen son bardır.
+- **Ölçüm ve kesişim (v7.6):** \`measure{from,to}\` → \`{distancePct, barsBetween, direction, atrMultiple,...}\`. \`get_confluence{timeframes}\` → zaman dilimleri arası çakışan bölgeler (\`zoneId\`leriyle) + skor uyumu; hesaplayıcıdır, yorum sizindir. Sketch'te iki yeni tür: \`measure\` (iki nokta; % ve bar etiketi telefonda otomatik hesaplanır) ve \`highlight\` (aralık vurgulanır).
 `;
 }
 
@@ -155,6 +168,11 @@ curl -X POST ${base}/mcp \\
 ## Önerilen Ajan İş Akışları
 1. **Tam Hisse Analizi:** \`get_full_analysis\` -> \`get_phone_status\` -> (ön plandaysa) \`open_asset\` -> \`draw_layer\` ("clean" veya "destek", "yapi", "plan") -> \`capture_chart_image\` -> Türkçe yorum.
 2. **BIST Fırsat Taraması:** \`scan_bist(universe="bist50", preset="all")\` -> RSI/hacim/skor kombinasyonu -> en iyi 5 adayın \`get_full_analysis\` detayı -> gerekçe, destek/direnç, risk notu.
+3. **Görünümü ayarla ve yakından bak (v7.6):** \`open_asset\` -> \`get_chart_state\` (görünür aralık + indikatörler) -> \`set_viewport{lastN:60}\` -> \`capture_chart_image{size:"thumb"}\`. Kesişim için \`get_confluence{symbol, timeframes:["D","60","15"]}\`.
+4. **İndikatörü geçmişte test et — (A) Pine strateji:** \`run_pine{code:"stratejikodunuz...", capture:true}\` -> \`strategy{trades, wins, losses, netPnl, profitFactor, maxDrawdown}\` özetini okuyun; hata dönerse kodu düzeltip tekrar çağırın.
+5. **İndikatörü geçmişte test et — (B) Replay adım adım:** \`manage_replay{action:"start", fromBar:300}\` -> döngü: \`step\` + \`get_chart_state\` (indikatörler o anı hesaplar) -> bitince \`manage_replay{action:"stop"}\`.
+6. **İndikatörü geçmişte test et — (C) Bulut sinyal testi:** \`test_signal{symbol:"THYAO", rule:"cross(rsi14, 30) AND close > ema50", horizonBars:10, limit:2000}\` -> win%/ortalama getiri/profitFactor/MFE-MAE raporu. Telefonsuz çalışır.
+7. **Geçmiş anda analiz:** \`get_full_analysis{symbol:"THYAO", asOfTime:"2025-06-01"}\` — sayılar yalnız o ana kadarki barlarla hesaplanır; \`meta.asOfApplied:true\` ve citation asOf kesim noktasıdır.
 `;
 }
 
@@ -216,14 +234,20 @@ Boş \`get_session_digest\` "hiç çağrı yapılmadı" demek değildir.
    \`get_phone_status\` → bağlı değilse kullanıcıyı yönlendir → \`open_asset(symbol, timeframe)\`
    → \`draw_layer("destek"|"yapi"|"plan")\` → \`list_drawings\` ile teyit → \`capture_chart_image\`.
    Aynı kareyi tekrar almayın: \`redundant: true\` yeni kanıt değildir.
+4. **İndikatör/strateji testi — üç yöntem (v7.6)**
+   (A) \`run_pine\` ile strateji koş → \`strategy\` özeti (trades, win%, profitFactor). (B) \`manage_replay\`
+   \`start/step/stop\` ile geçmişi adım adım izle (\`get_chart_state\` her adımda durum verir; bitince \`stop\`).
+   (C) \`test_signal\` ile bulutta şablon/ifade kuralını derin veride test et (win%, getiri, MFE/MAE).
+   Görünüm için \`get_chart_state\` + \`set_viewport\`; sayı serisi için \`get_indicator_series\`.
 
-## Araç grupları (29)
+## Araç grupları (39)
 - Analiz: search_assets, get_market_status, get_quote, get_candles, get_full_analysis, get_scorecard,
   get_support_resistance, get_structure, get_fvg, get_order_blocks, get_patterns, get_fibonacci,
-  get_trendlines, scan_bist
+  get_trendlines, scan_bist, test_signal, get_indicator_series, measure, get_confluence
 - Ajan/denetim: get_data_health, get_session_digest, get_agent_contract
 - Telefon/grafik: get_phone_status, open_asset, draw_layer, draw_custom_sketch, list_drawings,
-  delete_drawings, undo_drawing, clear_drawings, capture_chart_image
+  delete_drawings, undo_drawing, clear_drawings, capture_chart_image,
+  get_chart_state, set_viewport, manage_replay, manage_indicators, run_pine, get_pine_output
 - Kişisel: get_watchlist, toggle_watchlist, manage_alerts
 
 ## Limitler

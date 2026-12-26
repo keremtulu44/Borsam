@@ -400,7 +400,7 @@ test('AGENT-C15: /skill.md tek istekte skill paketi verir, sözleşmeyle çeliş
   for (const id of ['S1', 'S2', 'S3', 'S4', 'S5', 'S6']) assert.ok(md.includes(id), `${id} eksik`);
   assert.match(md, /verified: true\`? yalnızca "nesne ekrana çizildi"/);
   assert.match(md, /zaman dilimine özeldir/);
-  assert.match(md, /\(29\)/, 'araç sayısı yazmalı');
+  assert.match(md, /\(39\)/, 'araç sayısı yazmalı');
   assert.match(md, /\/contract\.json/);
   assert.ok(md.includes('Yatırım tavsiyesi') || md.includes('tavsiyesi'), 'tavsiye sınırı yazmalı');
   // Sözleşmeyle aynı protokol sürümü
