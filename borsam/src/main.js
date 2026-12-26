@@ -2248,13 +2248,19 @@ const mcpBridge = new McpBridgeClient({
           barsAvailable: loaded.bars.length, drawn: 0, rendered: 0, warnings: [],
         };
       }
-      const cleared = hasChart() ? chart().drawings.all().length : 0;
+      const before = hasChart() ? chart().drawings.all().length : 0;
       getCursor()?.clear();
       if (hasChart()) { if (auto) auto.clear(); keep(); }
+      const remaining = hasChart() ? chart().drawings.all().length : 0;
+      // v7.5.1: sayaç = SİLİNEN nesne sayısı (eskiden kalan sayı raporlanıyordu → "count:0").
+      const cleared = Math.max(0, before - remaining);
       return {
         ok: true, verified: true, phoneRenderConfirmed: true,
         symbol: activeAssetId, timeframe: tf(),
-        barsAvailable: loaded.bars.length, drawn: 0, rendered: 0, cleared, warnings: [],
+        barsAvailable: loaded.bars.length,
+        count: cleared, cleared, remaining,
+        drawn: 0, rendered: 0, warnings: [],
+        summary: `${cleared} çizim temizlendi; tuvalde ${remaining} nesne kaldı.`,
       };
     },
     async capture_chart_image() {

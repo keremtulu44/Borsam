@@ -132,9 +132,9 @@ test('F2: /health configured:true + doğru kod; configured:false ise 503', async
   const d = await ok.json();
   assert.equal(d.ok, true);
   assert.equal(d.configured, true);
-  assert.equal(d.version, '7.5.0');
-  assert.equal(d.appVersion, '7.5.0');
-  assert.equal(d.build, 13);
+  assert.equal(d.version, '7.5.1');
+  assert.equal(d.appVersion, '7.5.1');
+  assert.equal(d.build, 14);
   assert.ok(d.schemaVersion && d.changelog);
 
   const noCfg = makeEnv({ configured: false });

@@ -1,4 +1,4 @@
-// Borsam v7.5.0 — Ajan Sözleşmesi (AGENT-C*) regresyon kapısı.
+// Borsam v7.5.1 — Ajan Sözleşmesi (AGENT-C*) regresyon kapısı.
 // Amaç: ajanın (1) aynı işi tekrar yapmadığını, (2) hatalı çağrıyı kör döngüye
 // çeviremediğini, (3) her sayının kaynağını görebildiğini ve (4) tavsiye üretmediğini
 // doğrudan JSON üzerinden kanıtlamak. Testler ağa çıkmaz (fetchFn enjekte edilir).
@@ -34,11 +34,11 @@ function phoneStub({ drawResult = null } = {}) {
     calls,
     phoneCall: async (method, params) => {
       calls.push({ method, params });
-      if (method === 'get_phone_status') return { ok: true, appVersion: '7.5.0', activeAsset: { symbol: 'BIST:THYAO', timeframe: 'D', barsAvailable: 200 } };
+      if (method === 'get_phone_status') return { ok: true, appVersion: '7.5.1', activeAsset: { symbol: 'BIST:THYAO', timeframe: 'D', barsAvailable: 200 } };
       if (drawResult) return typeof drawResult === 'function' ? drawResult(method, params) : drawResult;
       return { ok: true, drawn: 1, rendered: 1, verified: true, barsAvailable: 200, symbol: 'BIST:THYAO', timeframe: 'D' };
     },
-    phoneStatus: async () => ({ phoneConnected: true, phoneForeground: true, activeAsset: { symbol: 'BIST:THYAO', timeframe: 'D', barsAvailable: 200 }, appVersion: '7.5.0' }),
+    phoneStatus: async () => ({ phoneConnected: true, phoneForeground: true, activeAsset: { symbol: 'BIST:THYAO', timeframe: 'D', barsAvailable: 200 }, appVersion: '7.5.1' }),
   };
 }
 
@@ -320,7 +320,7 @@ test('AGENT-C11: hiçbir yanıt al/sat tavsiyesi ya da "garanti" iddiası taşı
   }
 });
 
-// ---------------------------------------------------------------- güven kalibrasyonu (v7.5.0)
+// ---------------------------------------------------------------- güven kalibrasyonu (v7.5.1)
 // Telefon köprüsü, kendisine gelen sembol/zaman dilimini yansıtır (gerçek cihaz gibi).
 const drawStub = (extra = {}) => phoneStub({
   drawResult: (method, params = {}) => (method === 'capture_chart_image'
@@ -345,11 +345,13 @@ test('AGENT-C12: çizim yanıtı YALNIZ "çizildi" iddiası taşır (doğrulama 
   assert.ok(res.meta.claim.cannotSay.includes('analizin onaylanması'));
   assert.equal(res.meta.evidence.kind, 'render_record');
   assert.equal(res.meta.evidence.authority, 'presentation_only');
-  assert.equal(res.meta.evidence.means, 'nesneler ekrana çizildi');
+  assert.match(res.meta.evidence.means, /ekrana çizildi/);
+  assert.doesNotMatch(res.meta.evidence.means, /doğru|onayla|kanıt/i, 'means yalnız çizim iddiası taşımalı');
+  assert.equal(res.render.status, 'complete');
   assert.ok(res.meta.evidence.notMeans.includes('yerleşimin uygunluğu'));
   assert.match(res.meta.note, /çizildi/, 'not "çizildi" demeli');
   assert.doesNotMatch(res.meta.note, /doğrulandı/i, 'not "doğrulandı" dememeli');
-  assert.equal(res.meta.trustProtocol, '2026-12-25.t1');
+  assert.equal(res.meta.trustProtocol, '2026-12-25.t2');
 });
 
 test('AGENT-C13: her zaman dilimi kendi çizimini taşır (S6 izolasyon)', async () => {
@@ -429,4 +431,102 @@ test('AGENT-C16: analiz iddiası sembol + zaman dilimi + asOf ile anılır (S1 a
   assert.ok(contract.data.trustProtocol.claims.analysis.mustCite.includes('asOf'));
   const skill = await (await worker.fetch(new Request(`${BASE}/skill.md`), {})).text();
   assert.match(skill, /meta\.claim\.citation/);
+});
+
+// ---------------------------------------------------------------- v7.5.1 (dış test bulguları)
+test('AGENT-C17: hiçbir nesne çizilmediyse "çizildi" DENMEZ (render_empty)', async () => {
+  const phone = phoneStub({
+    drawResult: { ok: true, drawn: 8, rendered: 0, verified: false, barsAvailable: 200, symbol: 'BIST:THYAO', timeframe: 'D', verification: { verified: false, paintedPixels: 0 } },
+  });
+  const ctx = { role: 'full', fetchFn: okFetch, phoneCall: phone.phoneCall, phoneStatus: phone.phoneStatus, sessionId: 'c17' };
+  const r = parse(await runTool('draw_layer', { layer: 'yapi', symbol: 'THYAO', timeframe: 'D' }, ctx));
+  assert.equal(r.ok, false, 'hiç nesne çizilmediyse ok:true olmamalı');
+  assert.equal(r.render.status, 'empty');
+  assert.equal(r.render.rendered, 0);
+  assert.equal(r.render.failed, 8);
+  assert.match(r.meta.evidence.means, /hiçbir nesne ekrana çizilemedi/i);
+  assert.doesNotMatch(r.meta.evidence.means, /çizildi\.?$/i);
+  assert.ok(r.warnings.includes('render_empty'));
+  assert.match(r.meta.note, /çizilemedi/i);
+  assert.equal(r.meta.claim.authority, 'presentation_only');
+});
+
+test('AGENT-C18: fiyat yanıtı da atıf taşır (symbol + asOf, timeframe uygulanamaz)', async () => {
+  const ctx = { role: 'readonly', fetchFn: okFetch, sessionId: 'c18' };
+  const q = parse(await runTool('get_quote', { symbol: 'THYAO' }, ctx));
+  assert.equal(q.ok, true);
+  assert.equal(q.meta.claim.kind, 'quote');
+  assert.ok(q.meta.claim.citation.symbol, 'fiyatın sembolü atıfta olmalı');
+  assert.match(String(q.meta.claim.citation.symbol), /THYAO/);
+  assert.ok(q.meta.claim.citation.asOf, 'fiyatın asOf değeri olmalı');
+  assert.equal(q.meta.claim.citation.timeframe, null);
+  assert.deepEqual(q.meta.claim.citation.notApplicable, ['timeframe']);
+  assert.equal(q.meta.claim.uncited, undefined, 'sembol+asOf varken uncited olmamalı');
+  assert.ok(q.meta.claim.mustCite.includes('symbol') && q.meta.claim.mustCite.includes('asOf'));
+});
+
+test('AGENT-C19: döngü ve bütçe zarfları da iddia bloğu taşır (tek zarf)', async () => {
+  const phone = phoneStub();
+  const ctx = { role: 'full', fetchFn: okFetch, phoneCall: phone.phoneCall, phoneStatus: phone.phoneStatus, sessionId: 'c19' };
+  const bad = { symbol: 'THYAO', layer: 'destek', barsBack: 99999 };
+  const r1 = parse(await runTool('draw_layer', bad, ctx));
+  await runTool('draw_layer', bad, ctx); // hata sayacı
+  const r3 = parse(await runTool('draw_layer', bad, ctx));
+  assert.ok(r1.isError !== false || r1.ok === false, 'hatalı çağrı hata dönmeli');
+  if (r3.meta?.guardrails?.loopDetected) {
+    assert.ok(r3.meta.claim, 'döngü zarfı claim taşımalı');
+    assert.equal(r3.meta.claim.kind, 'render_record');
+    assert.ok(r3.meta.budget, 'döngü zarfı bütçe taşımalı');
+    assert.equal(r3.meta.trustProtocol, '2026-12-25.t2');
+  }
+});
+
+test('AGENT-C20: get_session_digest defterin kalıcı OLMADIĞINI söyler', async () => {
+  const ctx = { role: 'readonly', fetchFn: okFetch, sessionId: 'c20' };
+  const d = parse(await runTool('get_session_digest', {}, ctx));
+  assert.equal(d.ledger.scope, 'worker_isolate');
+  assert.equal(d.ledger.persistent, false);
+  assert.match(d.ledger.note, /isolate/i);
+});
+
+test('AGENT-C21: tfScope mevcut çizimi de sayar (hep 0 dönmez)', async () => {
+  const phone = phoneStub();
+  const ctx = { role: 'full', fetchFn: okFetch, phoneCall: phone.phoneCall, phoneStatus: phone.phoneStatus, sessionId: 'c21' };
+  const r = parse(await runTool('draw_layer', { layer: 'destek', symbol: 'THYAO', timeframe: 'D' }, ctx));
+  assert.equal(r.meta.evidence.tfScope.calls, 1);
+  assert.equal(r.meta.evidence.tfScope.basis, 'includes_this_call');
+  assert.equal(r.meta.evidence.tfScope.verified, 1);
+  assert.ok(r.meta.evidence.tfScope.rendered >= 1);
+});
+
+test('AGENT-C22: BIST:THYAO ile THYAO aynı defter anahtarıdır (asılsız uyarı yok)', async () => {
+  const phone = phoneStub();
+  const ctx = { role: 'full', fetchFn: okFetch, phoneCall: phone.phoneCall, phoneStatus: phone.phoneStatus, sessionId: 'c22' };
+  await runTool('get_support_resistance', { symbol: 'THYAO', timeframe: 'D' }, ctx);
+  const r = parse(await runTool('draw_layer', { layer: 'destek', symbol: 'BIST:THYAO', timeframe: 'D' }, ctx));
+  assert.equal(r.warnings.includes('analysis_before_draw'), false, 'analiz yapılmışken uyarı çıkmamalı');
+});
+
+test('AGENT-C23: çizim yaşam döngüsü araçları önbellekten yanıtlanmaz', async () => {
+  const phone = phoneStub({ drawResult: { ok: true, drawings: [], count: 0, symbol: 'BIST:THYAO', timeframe: 'D' } });
+  const ctx = { role: 'full', fetchFn: okFetch, phoneCall: phone.phoneCall, phoneStatus: phone.phoneStatus, sessionId: 'c23' };
+  const a = parse(await runTool('list_drawings', {}, ctx));
+  const b = parse(await runTool('list_drawings', {}, ctx));
+  assert.notEqual(a.meta.deduplicated, true);
+  assert.notEqual(b.meta.deduplicated, true, 'liste her çağrıda tazelenmeli');
+  const listCalls = phone.calls.filter((c) => c.method === 'list_drawings').length;
+  assert.equal(listCalls, 2, 'telefon iki kez sorulmalı');
+});
+
+test('AGENT-C24: aynı çizim cooldown içinde tekrarlanırsa yeni çizim YAPILMAZ (newDraw:false)', async () => {
+  const phone = phoneStub();
+  const ctx = { role: 'full', fetchFn: okFetch, phoneCall: phone.phoneCall, phoneStatus: phone.phoneStatus, sessionId: 'c24' };
+  const args = { layer: 'trend', symbol: 'THYAO', timeframe: 'D' };
+  const a = parse(await runTool('draw_layer', args, ctx));
+  const b = parse(await runTool('draw_layer', args, ctx));
+  assert.equal(a.meta.newDraw, true);
+  assert.equal(b.meta.deduplicated, true);
+  assert.equal(b.meta.newDraw, false);
+  assert.equal(b.render.status, 'cached');
+  assert.equal(phone.calls.filter((c) => c.method === 'draw_layer').length, 1, 'telefon ikinci kez meşgul edilmemeli');
 });

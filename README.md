@@ -1,8 +1,16 @@
-# Borsam v7.5.0 / APK 13.0 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
+# Borsam v7.5.1 / APK 14.0 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
 
-Bu klasör, **Borsam v7.5.0** (build 13, şema `2026-12-25.v5`) için **7/24 çalışan ücretsiz bulut MCP sunucusu + telefon WebSocket köprüsüdür**. Sürümün ana hedefi: **güçlü bir ajana güvenli, öngörülebilir ve manipülasyonsuz bir araç yüzeyi** vermek (ajan sözleşmesi + bütçe/tekrar/döngü korumaları) ve **Ajan Konsolu** ile telefonda şeffaf denetim.
+Bu klasör, **Borsam v7.5.1** (build 14, şema `2026-12-25.v6`) için **7/24 çalışan ücretsiz bulut MCP sunucusu + telefon WebSocket köprüsüdür**. Sürümün ana hedefi: **güçlü bir ajana güvenli, öngörülebilir ve manipülasyonsuz bir araç yüzeyi** vermek (ajan sözleşmesi + bütçe/tekrar/döngü korumaları) ve **Ajan Konsolu** ile telefonda şeffaf denetim.
 
 > **Dağıtım kuralı (yeni sistem):** Her sürümün çıktısı **iki yerde birden** durur — **GitHub Releases** (APK + kaynak zip + worker zip, sha256 listesiyle) ve **Google Drive** (aynı dosyalar). Drive tek başına yeterli sayılmaz; GitHub'da sürüm etiketi + asset yoksa sürüm "yayınlanmış" kabul edilmez.
+
+## 26.12.2026 v7.5.1 Sürümü (Dış test bulguları: çizim iddiası = ölçülen nesne sayısı)
+
+- **P0 (en kritik):** çizim yanıtı artık `render {status, drawn, rendered, failed, means}` taşır. `status: empty` ise yanıt "hiçbir nesne çizilemedi" der (`render_empty`), `partial` ise "kısmi" der; hiçbiri "tamamı çizildi" diyemez. `meta.newDraw` yalnız gerçek yeni çizimde true.
+- **P1 atıf:** `get_quote`/`get_candles` de `citation {symbol, asOf}` taşır (zaman dilimi yoksa `notApplicable:["timeframe"]`); `get_support_resistance`/`get_full_analysis` `asOf` = son barın kapanışı (diğerleriyle aynı); `evidence.tfScope` mevcut çağrıyı sayar.
+- **P1 defter dürüstlüğü:** `get_session_digest` → `ledger {scope:"worker_isolate", persistent:false}`; boş digest "hiç çağrı yapılmadı" diye okunamaz. `analysis_before_draw` yalnız TF'deki ilk çizimde (advisory).
+- **P2/P3:** sembol/TF anahtar normalizasyonu (`BIST:THYAO ≡ THYAO`), döngü ve bütçe zarfları `meta.claim` taşır, çizim yaşam döngüsü araçları önbellek dışı, `clear_drawings` silinen sayıyı raporlar.
+- **Sözleşme:** `2026-12-25.a3` · protokol `2026-12-25.t2` (S7: render.status okuma kuralı).
 
 ## 25.12.2026 v7.5.0 Sürümü (Ajan Sözleşmesi + Manipülasyon Koruması + Ajan Konsolu)
 - **AGENT-C1 (makine-okunur sözleşme):** `get_agent_contract` aracı, `borsam://contract` MCP resource'u ve kimlik gerektirmeyen `GET /contract.json` ucu **tek kaynaktan** aynı sözleşmeyi verir: `CONTRACT_VERSION = 2026-12-25.a1`, 29 aracın adı/parametreleri, bütçe limitleri, hata kodları, zarf şeması. Ajan kural uydurmak zorunda kalmaz.
@@ -24,7 +32,7 @@ Bu klasör, **Borsam v7.5.0** (build 13, şema `2026-12-25.v5`) için **7/24 ça
 - **GUI-06 (zaman dilimi izolasyonu, S6):** çizimler **sembol + zaman dilimine özeldir**. Uygulama deposu `sembol#TF` anahtarıyla ayrılır (`restoreScope`), TF değişince önceki TF'nin çizimleri kaydedilir ve yeni TF'nin kendi kümesi yüklenir; eski sürümün sembol-bazlı kayıtları tek seferlik taşınır. Worker tarafında `meta.evidence.scope {symbol,timeframe,isolated:true}`, `evidence.tfScope`, `get_session_digest.drawingsByTf` ve `frameSeen`/`analysisSeen` kayıtları TF'ye göre tutulur — 15dk çizimi günlük grafik için kanıt sayılmaz.
 - **GUI-07 (analiz önkoşulu):** aynı sembol+TF için oturumda analiz çağrısı yapılmadan çizim yapılırsa `analysis_before_draw` uyarısı + `suggestedNext` (`get_support_resistance`) döner; çizim **engellenmez**, yönlendirilir.
 - **SKILL-01 (`/skill.md`):** dışarıdaki bir ajan tek HTTP isteğiyle skill paketini alır: ne zaman kullanılır / kullanılmaz, bağlantı, güven protokolü (S1–S6), 3 tarif, 29 araç grubu, limitler ve çıktı sözleşmesi. Yeni yetki vermez; `/contract.json` ile aynı protokol sürümünü taşır (`2026-12-25.t1`).
-- **Test kapısı:** kök `npm test` → **80/80** (`test/v75.test.mjs`: AGENT-C1…C16). Uygulama `borsam npm test` → **115 test (113 pass + 2 skip)** (`test/v75.test.mjs`: AJAN-UI-1…7 + AJAN-PKG-1/2).
+- **Test kapısı:** kök `npm test` → **88/88** (`test/v75.test.mjs`: AGENT-C1…C24). Uygulama `borsam npm test` → **115 test (113 pass + 2 skip)** (`test/v75.test.mjs`: AJAN-UI-1…7 + AJAN-PKG-1/2).
 
 ## 25.12.2026 v7.4.0 Sürümü (Sessiz Varsayılan Yok + Çizimde Piksel/Kontrast Doğrulaması)
 - **P0 (BOR-01/02/03):** Geçersiz `timeframe` artık sessizce `D`'ye düşmez: `{ok:false, reason:"invalid_enum", code:"invalid_timeframe", allowed:[10 değer]}`; `timeframeRequested` ham girdiyi taşır. `universe`/`preset` için `allowed` listesi, taşan filtreler için `filter_out_of_range` uyarısı ve `filtersApplied` içinde uygulanan değer.
@@ -74,9 +82,9 @@ Her sürümde aşağıdaki üç dosya **hem GitHub Releases** etiketine **hem Go
 
 | Dosya | GitHub | Drive |
 |---|---|---|
-| `borsam-v13.apk` (imzalı, versionCode 13) | Release + `dagitim/v7.5.0/` | Drive dosyası |
-| `borsam-v7.5.0-kaynak.zip` | Release + `dagitim/v7.5.0/` | Drive dosyası |
-| `borsam-worker-7.5.0.zip` | Release + `dagitim/v7.5.0/` | Drive dosyası |
+| `borsam-v14.apk` (imzalı, versionCode 14) | Release + `dagitim/v7.5.1/` | Drive dosyası |
+| `borsam-v7.5.1-kaynak.zip` | Release + `dagitim/v7.5.1/` | Drive dosyası |
+| `borsam-worker-7.5.1.zip` | Release + `dagitim/v7.5.1/` | Drive dosyası |
 
 **v7.5.0 APK:** `borsam-v13.apk` · 5.279.059 bayt · sha256 `e1acc3a8a0d3366fb6659054c95b5621f3b630520fdf9901837d06f507bbb0c8` · paket `tr.borsam.app` · versionCode 13 / versionName 13.0 · v1+v2+v3 imza doğrulandı.
 
