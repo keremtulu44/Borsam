@@ -21,7 +21,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'  # Capacitor 9 / AGP 9.4 Java 21 istiyor (17'de 'invalid source release: 21')
 
       - uses: actions/setup-node@v4
         with:
