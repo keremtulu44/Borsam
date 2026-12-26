@@ -1,7 +1,9 @@
-// Piyasa verisi: Yahoo Finance grafik uç noktası -> Vela'nın beklediği mumlar.
+// Piyasa verisi: zincir Worker REST → TV beslemesi → Yahoo → son iyi önbellek (v7.7).
+// Yahoo ayağı: Yahoo Finance grafik uç noktası -> Vela'nın beklediği mumlar.
 // BIST (.IS, seans dilimleri) + Emtia (GC=F, SI=F) + Döviz (USDTRY=X) tek sağlayıcıda.
 // Gram Altın sentetiktir: Ons Altın (USD) x USD/TRY / 31,1034768.
-import { getJson } from './net.js';
+import { getJson, request } from './net.js';
+import { restCandles, restQuote, restTvCandles, restTvQuote } from './rest.js';
 import SYMBOLS from './symbols.json' with { type: 'json' };
 import { findAsset, EXTRA_ASSETS, ONS_GRAM } from './assets.js';
 
@@ -162,6 +164,44 @@ const marketOpen = () => {
   const x = new Date(Date.now() + TRT), d = x.getUTCDay(), m = x.getUTCHours() * 60 + x.getUTCMinutes();
   return d > 0 && d < 6 && m >= 590 && m <= 1110; // 09:50 - 18:30, gecikme payıyla
 };
+/** BIST seansı açık mı (uygulama tarafı poll/alarm kapısı bunu kullanır). */
+export const isBistSessionOpen = marketOpen;
+
+// --- Veri zinciri (v7.7): Worker REST → TV → Yahoo → son iyi önbellek ---
+// Yapılandırma main.js tarafından setDataChain ile verilir (Ayarlar → MCP adresi/token).
+// Tek-uçan-istek disiplini (P0-3): aynı anahtarla ikinci çağrı aynı vaadi bekler.
+let chainCfg = null;
+export function setDataChain(cfg) { chainCfg = cfg?.base && cfg?.token ? cfg : null; }
+export const dataChainCfg = () => chainCfg;
+
+const inflight = new Map();
+function dedupe(key, fn) {
+  const p = inflight.get(key);
+  if (p) return p;
+  const q = Promise.resolve().then(fn).finally(() => inflight.delete(key));
+  inflight.set(key, q);
+  return q;
+}
+
+const barsCache = new Map(); // "assetId|tf" -> son başarılı seri (çevrimdışı yedek)
+const quoteCache = new Map(); // assetId -> son başarılı kota
+function rememberBars(key, data) {
+  if (!data?.length) return;
+  barsCache.set(key, data);
+  if (barsCache.size > 240) barsCache.delete(barsCache.keys().next().value);
+}
+function rememberQuote(id, q) { if (q?.price != null) quoteCache.set(id, q); }
+const sliceLimit = (data, limit) => (limit && data.length > limit ? data.slice(-limit) : data);
+
+/** Varlığın TradingView sembolü (bilinmiyorsa null → TV adımı atlanır). */
+const tvSymbolOf = (a) => {
+  if (!a) return null;
+  if (a.tv) return a.tv;
+  if (a.market === 'BIST') return `BIST:${a.code}`;
+  if (a.id === 'EMTIA:ONSALTIN') return 'TVC:GOLD';
+  if (a.id === 'FX:USDTRY') return 'FX_IDC:USDTRY';
+  return null; // gram sentezi TV'de de ons × kur ile hesaplanır
+};
 
 export class MarketProvider {
   constructor(market = 'BIST') { this.market = market; }
@@ -187,11 +227,8 @@ export class MarketProvider {
     };
   }
 
-  async getBars(ticker, timeframe, range = {}) {
-    const tf = normTf(timeframe);
-    if (!tf) return [];
-    const asset = findAsset(`${this.market}:${ticker}`) ?? findAsset(ticker);
-    if (!asset) return [];
+  /** Yahoo ayağı (zincirin üçüncüsü): önceki doğrudan davranış aynen korunur. */
+  async #yahooBars(asset, tf, range = {}) {
     if (asset.market === 'BIST') return this.#bistBars(asset.code, tf, range);
     if (asset.synthetic === 'gram') {
       const [ons, fx] = await Promise.all([
@@ -201,6 +238,43 @@ export class MarketProvider {
       return gramFrom(ons, fx, tf);
     }
     return fetchGlobalBars(asset.yahoo, tf, range);
+  }
+
+  /**
+   * Zincir: Worker REST (ETag'li) → TV beslemesi (worker üzerinden) → Yahoo → son iyi önbellek.
+   * from/to penceresi istenirse worker limit tabanlı olduğu için doğrudan Yahoo'ya gidilir.
+   */
+  async getBars(ticker, timeframe, range = {}) {
+    const tf = normTf(timeframe);
+    if (!tf) return [];
+    const asset = findAsset(`${this.market}:${ticker}`) ?? findAsset(ticker);
+    if (!asset) return [];
+    const cacheKey = `${asset.id}|${tf}`;
+    const key = `bars:${cacheKey}:${range.limit ?? ''}:${range.from ?? ''}:${range.to ?? ''}`;
+    return dedupe(key, async () => {
+      if (chainCfg && range.from == null && range.to == null) {
+        try {
+          const r = await restCandles(chainCfg, asset.id, tf, range.limit ?? 500);
+          if (r.notModified) {
+            const c = barsCache.get(cacheKey);
+            if (c?.length) return sliceLimit(c, range.limit);
+          } else if (r.bars?.length) {
+            rememberBars(cacheKey, r.bars);
+            return r.bars;
+          }
+        } catch { /* sıradaki halka */ }
+        try {
+          const tv = await new TvProvider().getBars(asset.code, tf, range);
+          if (tv?.length) { rememberBars(cacheKey, tv); return tv; }
+        } catch { /* sıradaki halka */ }
+      }
+      try {
+        const y = await this.#yahooBars(asset, tf, range);
+        if (y?.length) { rememberBars(cacheKey, y); return y; }
+      } catch { /* önbelleğe düş */ }
+      const c = barsCache.get(cacheKey);
+      return c?.length ? sliceLimit(c, range.limit) : [];
+    });
   }
 
   async #bistBars(ticker, tf, range) {
@@ -234,6 +308,58 @@ export class MarketProvider {
 
 export class BistProvider extends MarketProvider { constructor() { super('BIST'); } }
 
+/**
+ * TV (TradingView) besleme sağlayıcısı: Yahoo'nun yanındaki ikinci kaynak.
+ * Mumlar worker üzerinden çekilir (/api/tv/candles; worker TV_CHARTDATA_URL
+ * tanımlıysa TV grafik verisini, değilse 503 döner). Kota önce worker
+ * /api/tv/quote, sonra doğrudan TV tarayıcı API'si (scanner) denenir; nativesiz
+ * tarayıcıda CORS düşerse zincir sessizce Yahoo'ya devam eder.
+ */
+export class TvProvider extends MarketProvider {
+  constructor() { super('TV'); }
+
+  async getBars(ticker, timeframe, range = {}) {
+    const tf = normTf(timeframe);
+    if (!tf || !chainCfg || range.from != null || range.to != null) return [];
+    const asset = findAsset(ticker) ?? findAsset(`BIST:${ticker}`);
+    if (!asset) return [];
+    return (await restTvCandles(chainCfg, asset.id, tf, range.limit ?? 500)) ?? [];
+  }
+
+  /** TV kotası: { price, change, time } ya da null. Gram altında ons × kur bileşiği. */
+  async quoteFor(asset) {
+    if (!asset) return null;
+    if (asset.synthetic === 'gram') {
+      const [ons, fx] = await Promise.all([
+        this.quoteFor(findAsset('EMTIA:ONSALTIN')),
+        this.quoteFor(findAsset('FX:USDTRY')),
+      ]);
+      if (ons?.price == null || fx?.price == null) return null;
+      return {
+        price: (ons.price * fx.price) / ONS_GRAM,
+        change: ons.change != null && fx.change != null ? ((1 + ons.change / 100) * (1 + fx.change / 100) - 1) * 100 : null,
+        time: Date.now(),
+      };
+    }
+    if (chainCfg) {
+      const q = await restTvQuote(chainCfg, asset.id);
+      if (q?.price != null) return q;
+    }
+    const sym = tvSymbolOf(asset);
+    if (!sym) return null;
+    try {
+      const { status, body } = await request('https://scanner.tradingview.com/global/scan', {
+        method: 'POST',
+        timeout: 8_000,
+        data: { symbols: { tickers: [sym] }, columns: ['close', 'change', 'open', 'high', 'low', 'volume'] },
+      });
+      const row = body?.data?.[0]?.d;
+      if (status >= 400 || !Array.isArray(row) || row[0] == null) return null;
+      return { price: row[0], change: row[1] ?? null, time: Date.now() };
+    } catch { return null; }
+  }
+}
+
 /** Varlık için mumlar (izleme listesi / özet / karşılaştırma). assetId veya kod alabilir. */
 export async function barsOf(assetOrId, tf = 'D', limit = 250) {
   const a = typeof assetOrId === 'string' ? findAsset(assetOrId) : assetOrId;
@@ -250,10 +376,8 @@ export async function quote(ticker) {
   return { price, change: m?.regularMarketChangePercent ?? (prev ? (price / prev - 1) * 100 : null), time: (m?.regularMarketTime ?? 0) * 1000 };
 }
 
-/** Her varlık türü için son fiyat + günlük değişim. Gram altında kur etkisi bileşik hesaplanır. */
-export async function quoteAsset(assetOrId) {
-  const a = typeof assetOrId === 'string' ? findAsset(assetOrId) : assetOrId;
-  if (!a) return { price: null, change: null };
+/** Yahoo kotası (zincirin üçüncüsü): önceki doğrudan davranış aynen korunur. */
+async function yahooQuoteAsset(a) {
   if (a.market === 'BIST') return quote(a.code);
   if (a.synthetic === 'gram') {
     const [ons, fx] = await Promise.all([quoteAsset('EMTIA:ONSALTIN'), quoteAsset('FX:USDTRY')]);
@@ -267,4 +391,33 @@ export async function quoteAsset(assetOrId) {
   const m = j?.chart?.result?.[0]?.meta, bars = toRawBars(j);
   const price = m?.regularMarketPrice ?? bars.at(-1)?.close, prev = bars.at(-2)?.close;
   return { price, change: m?.regularMarketChangePercent ?? (prev ? (price / prev - 1) * 100 : null), time: (m?.regularMarketTime ?? 0) * 1000 };
+}
+
+/**
+ * Zincir kotası (v7.7): Worker /api/quote → TV → Yahoo → son iyi kota.
+ * Tek-uçan-istek: aynı varlık için eşzamanlı çağrılar tek isteğe iner (P0-3).
+ * Gram altında kur etkisi bileşik hesaplanır (TV/Yahoo halkalarında aynı formül).
+ */
+export async function quoteAsset(assetOrId) {
+  const a = typeof assetOrId === 'string' ? findAsset(assetOrId) : assetOrId;
+  if (!a) return { price: null, change: null };
+  return dedupe(`q:${a.id}`, async () => {
+    if (chainCfg) {
+      try {
+        const q = await restQuote(chainCfg, a.id);
+        if (q?.price != null) { rememberQuote(a.id, q); return q; }
+      } catch { /* sıradaki halka */ }
+    }
+    try {
+      const q = await new TvProvider().quoteFor(a);
+      if (q?.price != null) { rememberQuote(a.id, q); return q; }
+    } catch { /* sıradaki halka */ }
+    try {
+      const q = await yahooQuoteAsset(a);
+      if (q?.price != null) rememberQuote(a.id, q);
+      return q;
+    } catch {
+      return quoteCache.get(a.id) ?? { price: null, change: null };
+    }
+  });
 }

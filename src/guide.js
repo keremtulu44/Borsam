@@ -293,6 +293,11 @@ export function buildOpenApi(origin) {
       '/api/analyze/{code}': { get: { summary: 'Tam teknik analiz', parameters: [{ name: 'code', in: 'path', required: true, schema: { type: 'string' } }, { name: 'tf', in: 'query', schema: { type: 'string', default: 'D' } }], responses: { 200: { description: 'Analiz JSON' } } } },
       '/api/scan/{universe}': { get: { summary: 'BIST 30 / BIST 50 tarayıcı', parameters: [{ name: 'universe', in: 'path', required: true, schema: { type: 'string', enum: ['bist30', 'bist50'] } }, { name: 'preset', in: 'query', schema: { type: 'string', default: 'all' } }], responses: { 200: { description: 'Tarama JSON' } } } },
       '/api/phone/command': { post: { summary: 'Bağlı telefona canlı komut gönder', responses: { 200: { description: 'Komut sonucu' } } } },
+      '/api/tv/quote/{code}': { get: { summary: 'TradingView kotası (TV tarayıcı API; gram altında ons × kur)', parameters: [{ name: 'code', in: 'path', required: true, schema: { type: 'string' } }], responses: { 200: { description: 'TV kota JSON' }, 502: { description: 'TV kotası alınamadı' } } } },
+      '/api/tv/candles/{code}': { get: { summary: 'TradingView mumları (env TV_CHARTDATA_URL tanımlıysa; ETag destekli)', parameters: [{ name: 'code', in: 'path', required: true, schema: { type: 'string' } }, { name: 'tf', in: 'query', schema: { type: 'string', default: 'D' } }, { name: 'limit', in: 'query', schema: { type: 'integer', default: 80 } }], responses: { 200: { description: 'TV mum listesi' }, 503: { description: 'TV beslemesi yapılandırılmadı (tv_not_configured)' } } } },
+      '/api/user-state': { get: { summary: 'Kullanıcı durumu yedeğini okur (her rol)', responses: { 200: { description: 'Yedek JSON' } } }, put: { summary: 'Kullanıcı durumu yedeğini yazar (yalnız tam MCP_TOKEN)', responses: { 200: { description: 'Kayıt onayı' }, 403: { description: 'Tam token gerekir' } } } },
+      '/api/alarms/events': { get: { summary: 'Kaçırılmış alarm olayları (uygulama kapalıyken tetiklenenler)', responses: { 200: { description: 'Olay listesi' } } } },
+      '/api/alarms/ack': { post: { summary: 'Kaçırılmış alarm olaylarını görüldü işaretler (yalnız tam token)', responses: { 200: { description: 'Onay' }, 403: { description: 'Tam token gerekir' } } } },
     },
   };
 }

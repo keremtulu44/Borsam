@@ -6,7 +6,11 @@ import { App } from '@capacitor/app';
 import { SystemBars } from '@capacitor/core';
 import { isApp, getJson } from './net.js';
 import { McpBridgeClient, PERMISSIONS, cleanBaseUrl, mcpConfigJson } from './mcp-bridge.js';
-import { MarketProvider, findSymbol, normTf, quoteAsset, barsOf } from './yahoo.js';
+import { MarketProvider, findSymbol, normTf, quoteAsset, barsOf, setDataChain, isBistSessionOpen } from './yahoo.js';
+import {
+  cfgFrom, restHealth, restStatus, restSearch, restTool,
+  restUserStateGet, restUserStatePut, restAlarmEvents, restAlarmAck, lastBudget,
+} from './rest.js';
 import { ALL_ASSETS, EXTRA_ASSETS, findAsset, storageKeyOf, fmtPrice, assetsMentioned } from './assets.js';
 import { AutoDraw, tools, isTool, toolTitle, normalizeSketch } from './draw.js';
 import { DrawCursor } from './cursor.js';
@@ -53,6 +57,39 @@ const recordRecent = (id) => { if (!findAsset(id)) return; recent = [id, ...rece
 
 let activeAssetId = findAsset(load('lastAsset', 'BIST:THYAO'))?.id ?? 'BIST:THYAO';
 let activeTf = 'D';
+
+// ---------- Worker REST / veri zinciri (v7.7, P0) ----------
+// Yapılandırma yalnız Ayarlar'daki MCP adresi/token doluysa etkinleşir.
+// Açılışta tek sağlık denetimi (/health + /api/status) sürüm uyumu ve seans
+// durumunu sabitler; zincirin kendisi Worker → TV → Yahoo → önbellek sırasını izler.
+let remoteInfo = null; // { version, build, compatOk, bistOpen, bistLabel, at }
+const versionGte = (a, b) => {
+  const pa = String(a ?? '').split('.').map((x) => Number(x) || 0);
+  const pb = String(b ?? '').split('.').map((x) => Number(x) || 0);
+  for (let i = 0; i < 3; i++) { if (pa[i] !== pb[i]) return pa[i] > pb[i]; }
+  return true;
+};
+function applyDataChain() { setDataChain(cfgFrom(settings)); }
+async function refreshRemoteInfo() {
+  const cfg = cfgFrom(settings);
+  applyDataChain();
+  if (!cfg) { remoteInfo = null; return; }
+  const [h, s] = await Promise.allSettled([restHealth(cfg), restStatus(cfg)]);
+  const health = h.status === 'fulfilled' ? h.value : null;
+  const status = s.status === 'fulfilled' ? s.value : null;
+  const minCompat = status?.minCompatAppVersion ?? health?.minCompatAppVersion ?? null;
+  remoteInfo = {
+    version: status?.version ?? health?.version ?? null,
+    build: status?.build ?? health?.build ?? null,
+    compatOk: minCompat ? versionGte(APP_VERSION, minCompat) : null,
+    bistOpen: status?.bist?.open ?? bistStatus().open,
+    bistLabel: status?.bist?.label ?? null,
+    at: Date.now(),
+  };
+}
+const remoteInfoText = () => (remoteInfo
+  ? `Sunucu v${remoteInfo.version ?? '?'} (derleme ${remoteInfo.build ?? '?'}) · ${remoteInfo.compatOk === false ? 'sürüm UYUMSUZ — uygulamayı güncelleyin' : 'uyumlu'} · BIST ${remoteInfo.bistLabel ?? (remoteInfo.bistOpen ? 'açık' : 'kapalı')}`
+  : '');
 // v7.3.0 (P2): geçiş sürerken Vela'nın iç marketi hâlâ ESKİ dilimde olabilir. `pendingTf` hedefi tutar;
 // böylece `get_phone_status` 1–2 sn "D" demez ve market:changed olayı hedefi ezmez.
 let pendingTf = null;
@@ -864,6 +901,51 @@ for (const b of document.querySelectorAll('[data-univ]')) {
   };
 }
 $('btn-scan-run').onclick = () => runRadarScan(scanUniv, { force: true });
+
+// v7.7 bulut taraması (P1-6): cihaz-içi taramanın yanına worker preset taraması.
+// Sonuçlar yerel tarama önbelleğine yazılır; böylece liste kalıcı görünür.
+$('btn-scan-cloud')?.addEventListener('click', async (ev) => {
+  const btn = ev.currentTarget;
+  const cfg = cfgFrom(settings);
+  if (!cfg) { showToast('Bulut taraması için önce Ayarlar → MCP Köprüsü adres/token girin.'); return; }
+  const cf = customFilterValues();
+  const numOrNull = (v) => (v === '' || v == null || Number.isNaN(Number(v)) ? null : Number(v));
+  const args = {
+    universe: scanUniv, preset: scanPreset, timeframe: 'D', limit: 30,
+    minRsi: numOrNull(cf.minRsi), maxRsi: numOrNull(cf.maxRsi),
+    minVolumeRatio: numOrNull(cf.minVol), minScore: numOrNull(cf.minScore),
+  };
+  Object.keys(args).forEach((k) => { if (args[k] == null) delete args[k]; });
+  btn.disabled = true;
+  const old = btn.textContent;
+  btn.textContent = 'Bulut taranıyor…';
+  try {
+    const data = await restTool(cfg, 'scan_bist', args);
+    const rawRows = Array.isArray(data?.rows) ? data.rows : (Array.isArray(data) ? data : []);
+    const rows = rawRows.map((r) => ({
+      id: r.id ?? r.symbol ?? `${r.market ?? 'BIST'}:${r.code}`,
+      name: r.name ?? r.code ?? r.symbol,
+      skor: r.skor ?? r.score ?? null,
+      gunluk: r.gunluk ?? r.changePct ?? r.change ?? null,
+      rsi14: r.rsi14 ?? r.rsi ?? null,
+      hacimKati: r.hacimKati ?? r.volumeRatio ?? null,
+      emaBull: r.emaBull ?? null,
+      sikisma: r.sikisma ?? r.squeeze ?? false,
+      isTavan: r.isTavan ?? false,
+      isTaban: r.isTaban ?? false,
+    })).filter((r) => r.id && findAsset(r.id));
+    if (!rows.length) { showToast('Bulut taraması boş döndü.'); return; }
+    scanState = { universe: scanUniv, label: `${UNIVERSES[scanUniv].label} (bulut)`, rows, at: Date.now() };
+    saveScanCache(scanUniv, scanState);
+    renderMarkets();
+    showToast('Bulut taraması tamam', `${rows.length} hisse worker'dan geldi`);
+  } catch (e) {
+    showToast('Bulut taraması hatası', e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+});
 $('btn-scan-stop').onclick = () => scanAbort?.abort();
 $('btn-custom-filter').onclick = () => {
   const p = $('custom-filter-panel');
@@ -998,14 +1080,41 @@ function syncAiAssetPill() {
 function showAssetPicker(onPick) {
   const box = el('input', { type: 'search', placeholder: 'Varlık seç (ör. THYAO, altın, dolar)…', ariaLabel: 'Varlık ara' });
   const list = el('div');
+  const rowOf = (a, tag) => el('button', {
+    type: 'button',
+    className: 'row',
+    onclick: () => { sheet.close(); onPick(a); },
+  }, avIcon(a), el('span', { className: 'grow' }, el('strong', { textContent: shortCode(a) }), el('small', { textContent: a.name })),
+    ...(tag ? [el('span', { className: 's-badge', textContent: tag })] : []), svg(ICONS.chevron));
+  let remoteTimer = null;
+  let remoteSeq = 0;
   const draw = () => {
     const q = plain(box.value.trim());
     const pool = q ? ALL_ASSETS.filter((a) => plain(a.code).includes(q) || plain(a.name).includes(q)).slice(0, 40) : [...new Set([...watch, ...TAPE])].map((id) => findAsset(id)).filter(Boolean);
-    list.replaceChildren(...pool.map((a) => el('button', {
-      type: 'button',
-      className: 'row',
-      onclick: () => { sheet.close(); onPick(a); },
-    }, avIcon(a), el('span', { className: 'grow' }, el('strong', { textContent: shortCode(a) }), el('small', { textContent: a.name })), svg(ICONS.chevron))));
+    list.replaceChildren(...pool.map((a) => rowOf(a)));
+    // v7.7 canlı arama (P0-4): yerel liste anında; worker kataloğu (630+) geriden eklenir.
+    const cfg = cfgFrom(settings);
+    if (q && box.value.trim().length >= 2 && cfg) {
+      const seq = ++remoteSeq;
+      clearTimeout(remoteTimer);
+      remoteTimer = setTimeout(async () => {
+        try {
+          const rows = await restSearch(cfg, box.value.trim(), 20);
+          if (seq !== remoteSeq || !sheet.open) return;
+          const seen = new Set(pool.map((a) => a.id));
+          const extra = [];
+          for (const r of rows) {
+            const id = r.id ?? `${r.market ?? 'BIST'}:${r.code}`;
+            if (!id || seen.has(id)) continue;
+            seen.add(id);
+            extra.push(findAsset(id) ?? { id, code: r.code, name: r.name ?? r.code, market: r.market ?? 'BIST', kind: r.type ?? 'stock', currency: r.currency ?? 'TRY', decimals: 2 });
+          }
+          if (extra.length) {
+            list.append(el('p', { className: 'pad note', textContent: 'Bulut sonuçları · worker kataloğu' }), ...extra.map((a) => rowOf(a, '☁')));
+          }
+        } catch { /* yerel sonuçlar kalır */ }
+      }, 350);
+    }
   };
   box.oninput = draw;
   draw();
@@ -1063,7 +1172,11 @@ function paint(p, c, q, a = asset()) {
   if (q.change != null) { c.textContent = pct(q.change); c.className = q.change < 0 ? 'down' : 'up'; }
 }
 $('ticker').onclick = () => showAssetPicker((a) => openAsset(a.id, { switchToChart: true }).catch((e) => showToast('Hata', e.message)));
-$('t-score').onclick = () => submit('Teknik skorumu göster');
+$('t-score').onclick = () => {
+  // v7.7: Worker yapılandırıldıysa zengin analiz kartı; değilse yerel skor anlatımı.
+  if (cfgFrom(settings)) showAnalysis().catch((e) => showToast('Analiz hatası', e.message));
+  else submit('Teknik skorumu göster');
+};
 $('btn-star').onclick = () => toggleWatch(assetId());
 
 // #mbar (Seçenek A: Vela'nın çift mobil barını gizleyip Borsam tek çubuğunu kullanır)
@@ -2045,6 +2158,36 @@ function showAlarms(presetId = assetId()) {
         el('span', { className: 'grow' }, `${TAPE_SHORT[xa?.code] ?? xa?.code ?? x.assetId} ${x.condition === 'above' ? '≥' : '≤'} ${xa ? fmtPrice(x.price, xa) : num(x.price)}`, el('small', { textContent: `${xa?.name ?? ''} · tek seferlik` }))),
       del);
   };
+  // v7.7 kaçırılmış alarmlar (P2-12): uygulama kapalıyken worker'ın tetikledikleri.
+  const cloudBox = el('div', { className: 'pad' }, el('p', { className: 'note', textContent: 'Buluttaki kaçırılmış alarmlar çekiliyor…' }));
+  (async () => {
+    const cfg = cfgFrom(settings);
+    if (!cfg) { cloudBox.replaceChildren(el('p', { className: 'note', textContent: 'Kaçırılmış alarmlar için Worker yapılandırması gerekir (Ayarlar → MCP Köprüsü).' })); return; }
+    try {
+      const events = await restAlarmEvents(cfg);
+      if (!events.length) { cloudBox.replaceChildren(el('p', { className: 'note', textContent: 'Kaçırılmış alarm yok. Uygulama kapalıyken tetiklenenler burada listelenir.' })); return; }
+      const ackBtn = el('button', {
+        type: 'button', className: 'btn sm', textContent: 'Görüldü işaretle',
+        onclick: async () => {
+          ackBtn.disabled = true;
+          if (await restAlarmAck(cfg)) showAlarms(a.id);
+          else ackBtn.disabled = false;
+        },
+      });
+      cloudBox.replaceChildren(
+        ...events.slice().reverse().map((ev) => {
+          const xa = findAsset(ev.assetId);
+          return el('div', { className: 'item' },
+            el('div', { className: 'row' },
+              el('span', { className: 'grow' }, `${xa?.code ?? ev.assetId} ${ev.condition === 'above' ? '≥' : '≤'} ${xa ? fmtPrice(ev.price, xa) : num(ev.price)}`,
+                el('small', { textContent: `Görülen: ${xa ? fmtPrice(ev.seenPrice, xa) : num(ev.seenPrice)} · ${ev.at ?? ''}` }))));
+        }),
+        el('div', { className: 'acts' }, ackBtn));
+    } catch (e) {
+      cloudBox.replaceChildren(el('p', { className: 'note', textContent: `Bulut alarmları alınamadı: ${e.message}` }));
+    }
+  })();
+
   const mine = alerts.filter((x) => x.assetId === a.id);
   const others = alerts.filter((x) => x.assetId !== a.id);
   show('Fiyat Alarmları',
@@ -2056,7 +2199,9 @@ function showAlarms(presetId = assetId()) {
       el('div', { className: 'acts' }, saveBtn, testBtn), state),
     el('div', { className: 'sect' }, 'Bu Varlık', mine.length ? el('span', { className: 's-badge', textContent: `${mine.length}` }) : ''),
     ...(mine.length ? mine.map(rowOf) : [el('p', { className: 'pad note', textContent: 'Bu varlık için alarm yok.' })]),
-    ...(others.length ? [el('div', { className: 'sect' }, 'Diğer Alarmlar', el('span', { className: 's-badge', textContent: `${others.length}` })), ...others.map(rowOf)] : []));
+    ...(others.length ? [el('div', { className: 'sect' }, 'Diğer Alarmlar', el('span', { className: 's-badge', textContent: `${others.length}` })), ...others.map(rowOf)] : []),
+    el('div', { className: 'sect' }, 'Kaçırılmış Alarmlar (Bulut)'),
+    cloudBox);
 }
 $('btn-alarm').onclick = () => showAlarms();
 $('btn-hub-alarm').onclick = () => showAlarms();
@@ -2064,7 +2209,11 @@ syncAlarmBadge();
 
 async function checkAlarmLoop() {
   if (!alerts.length || document.hidden) return;
-  const ids = [...new Set(alerts.map((x) => x.assetId))];
+  // v7.7 poll disiplini (P0-3): BIST seansı kapalıyken BIST alarmları yoklanmaz
+  // (emtia/döviz alarmları her zaman yoklanır).
+  const bistOpen = isBistSessionOpen();
+  const ids = [...new Set(alerts.map((x) => x.assetId).filter((id) => bistOpen || findAsset(id)?.market !== 'BIST'))];
+  if (!ids.length) return;
   const prices = {};
   await Promise.all(ids.map(async (id) => { try { const q = await quoteAsset(id); prices[id] = q.price; tapeQuotes.set(id, q); } catch { /* atlanır */ } }));
   const { fired, remaining } = checkAlerts(alerts, prices);
@@ -2814,6 +2963,42 @@ const copyText = async (txt, label) => {
   catch { showToast('Kopyalanamadı', 'Metni elle seçin'); }
 };
 
+// ---------- Kullanıcı durumu yedeği (v7.7, P2-11/13) ----------
+// İzleme + alarmlar + son varlıklar + görünüm ayarları + Pine kütüphanesi worker
+// DO deposuna yedeklenir. Token/anahtar ASLA bloba girmez. Çizimler cihazda kalır
+// (Vela proje durumu tek blob'a sığmaz); yedek bu yüzden tam cihaz klonu değildir.
+function buildUserBlob() {
+  return {
+    v: 1,
+    savedAt: new Date().toISOString(),
+    watch: [...watch],
+    alerts: alerts.filter((x) => x?.assetId && Number(x.price) > 0)
+      .map((x) => ({ id: x.id, assetId: x.assetId, condition: x.condition, price: x.price })),
+    recent: [...recent],
+    settings: { theme: settings.theme, depth: settings.depth, apiMode: settings.apiMode },
+    pine: load('pine', []),
+  };
+}
+function applyUserBlob(blob) {
+  if (!blob || typeof blob !== 'object') throw new Error('Geçersiz yedek verisi.');
+  if (Array.isArray(blob.watch)) { watch = migrateWatch(blob.watch); save('watch', watch); }
+  if (Array.isArray(blob.alerts)) {
+    alerts = blob.alerts.filter((x) => x?.assetId && Number(x.price) > 0);
+    save('alerts', alerts);
+    syncAlarmBadge();
+  }
+  if (Array.isArray(blob.recent)) { recent = blob.recent.filter((id) => findAsset(id)).slice(0, 6); save('recent', recent); }
+  if (blob.settings && typeof blob.settings === 'object') {
+    if (['dark', 'light'].includes(blob.settings.theme)) settings.theme = blob.settings.theme;
+    if (blob.settings.depth) settings.depth = blob.settings.depth;
+    if (['chat', 'ask'].includes(blob.settings.apiMode)) settings.apiMode = blob.settings.apiMode;
+    save('settings', settings);
+    paintTheme();
+    if (ws) ws.setTheme(settings.theme);
+  }
+  if (Array.isArray(blob.pine)) save('pine', blob.pine);
+}
+
 // ---------- Ayarlar (Varsayılan: Chat Completions, /v1/ask yedek!) ----------
 function showSettings() {
   const mode = ai.apiModeOf(settings);
@@ -2878,11 +3063,65 @@ function showSettings() {
     settings.mcp.token = mcpTok.value.trim();
     mcpUrl.value = settings.mcp.url;
     save('settings', settings);
+    applyDataChain();
+    refreshRemoteInfo();
     if (mcpBridge.wantOpen || mcpBridge.state === 'connected' || mcpBridge.state === 'connecting') {
       await mcpBridge.disconnect();
     } else {
       await mcpBridge.connect();
     }
+  };
+
+  // --- Bulut yedeği (v7.7, P2-11/13): yazma tam token ister; okuma her rolde.
+  const backupMsg = el('p', { className: 'note', role: 'status', textContent: remoteInfoText() || 'İzleme, alarmlar ve Pine kütüphanesi worker\'da yedeklenebilir (tam token gerekir).' });
+  const backupCfg = () => {
+    const base = cleanBaseUrl(mcpUrl.value || settings.mcp.url);
+    const token = (mcpTok.value || settings.mcp.token || '').trim();
+    return base && token ? { base, token } : null;
+  };
+  const backupBtn = el('button', {
+    type: 'button', className: 'btn sm', textContent: '☁ Buluta Yedekle',
+    onclick: async () => {
+      const cfg = backupCfg();
+      if (!cfg) { backupMsg.className = 'err'; backupMsg.textContent = 'Önce Worker adresi ve token girin.'; return; }
+      backupBtn.disabled = true;
+      backupMsg.className = 'note'; backupMsg.textContent = 'Yedekleniyor…';
+      try {
+        const r = await restUserStatePut(cfg, buildUserBlob());
+        backupMsg.textContent = `Yedeklendi (${r.updatedAt ?? 'şimdi'}). Alarmlar bulutta da izlenir; tetiklenirse "Kaçırılmış Alarmlar"da görünür.`;
+      } catch (e) {
+        backupMsg.className = 'err';
+        backupMsg.textContent = `${e.message} (Yazma için tam MCP_TOKEN gerekir; readonly token okuma içindir.)`;
+      } finally { backupBtn.disabled = false; }
+    },
+  });
+  const restoreBtn = el('button', { type: 'button', className: 'btn sm', textContent: 'Buluttan Geri Yükle' });
+  let restoreArm = false;
+  let restoreArmTimer = null;
+  restoreBtn.onclick = async () => {
+    const cfg = backupCfg();
+    if (!cfg) { backupMsg.className = 'err'; backupMsg.textContent = 'Önce Worker adresi ve token girin.'; return; }
+    if (!restoreArm) {
+      restoreArm = true;
+      restoreBtn.textContent = 'Emin misin? Geri yükle';
+      restoreArmTimer = setTimeout(() => { restoreArm = false; restoreBtn.textContent = 'Buluttan Geri Yükle'; }, 4000);
+      return;
+    }
+    clearTimeout(restoreArmTimer);
+    restoreArm = false;
+    restoreBtn.textContent = 'Buluttan Geri Yükle';
+    restoreBtn.disabled = true;
+    backupMsg.className = 'note'; backupMsg.textContent = 'Geri yükleniyor…';
+    try {
+      const state = await restUserStateGet(cfg);
+      if (!state?.blob) { backupMsg.textContent = 'Bulutta kayıtlı yedek yok.'; return; }
+      applyUserBlob(state.blob);
+      renderHome();
+      backupMsg.textContent = `Geri yüklendi (yedek: ${state.updatedAt ?? '?'}).`;
+      showToast('Bulut yedeği geri yüklendi');
+    } catch (e) {
+      backupMsg.className = 'err'; backupMsg.textContent = e.message;
+    } finally { restoreBtn.disabled = false; }
   };
 
   const segBtn = (cur, v, t, fn) => {
@@ -2911,6 +3150,9 @@ function showSettings() {
         el('button', { type: 'button', className: 'btn sm', textContent: 'MCP JSON', onclick: () => copyText(mcpConfigJson(baseForCopy(), mcpTok.value.trim() || settings.mcp.token), 'MCP yapılandırması') })),
       mcpMsg,
       mcpLogBox,
+      el('div', { className: 'acts' }, backupBtn, restoreBtn),
+      el('label', { textContent: 'Bulut Yedeği' }),
+      backupMsg,
       el('div', { className: 'acts' },
         el('button', { type: 'button', className: 'btn sm gold', id: 'btn-agent-console', textContent: 'Ajan Konsolu', onclick: () => showAgentConsole() }),
         el('span', { className: 'note', textContent: 'Ajanın ne yaptığını, süresini ve çizim doğrulamasını gösterir.' }))),
@@ -2939,6 +3181,171 @@ function showSettings() {
 $('btn-settings').onclick = showSettings;
 $('btn-hub-settings').onclick = showSettings;
 
+// ---------- Analiz Kartı (v7.7, P1): worker araçlarıyla zengin bulut kartı ----------
+// get_full_analysis (skor bileşenleri) + get_data_health (güvenilirlik rozeti) +
+// get_confluence (çoklu-TF kesişim) + get_indicator_series (değer tablosu) +
+// test_signal (uygulama içi geçmiş testi). REST yapılandırılmadıysa dürüstçe söyler.
+const SIGNAL_TEMPLATES = ['ema_cross_up', 'ema_cross_down', 'rsi_oversold_bounce', 'rsi_overbought_fade', 'macd_cross_up', 'macd_cross_down', 'bb_breakout_up', 'bb_breakdown', 'close_above_ema200', 'close_below_ema200'];
+const fmtVal = (v, d = 2) => (v == null || !Number.isFinite(Number(v)) ? '—' : num(Number(v), d));
+function renderAnalysisCard({ asset: a, tf: curTf, full, health, conf, series, cfg }) {
+  const sc = full?.scorecard ?? null;
+  const rel = health?.reliability ?? null;
+  const parts = Array.isArray(sc?.parts) ? sc.parts : (Array.isArray(sc?.components) ? sc.components : []);
+  const tone = rel?.level === 'high' ? 'live' : rel?.level === 'medium' ? 'local' : '';
+
+  const head = el('div', { className: 'ac-head' },
+    el('strong', { textContent: `${a.name} (${a.code})` }),
+    el('span', { className: 's-badge', textContent: curTf }),
+    rel ? el('span', { className: `status-pill ${tone}`, textContent: `Veri güveni: ${rel.level ?? '?'} (${rel.score ?? '?'}/100)` }) : '');
+  const foot = el('p', { className: 'note', textContent: 'Bulut motoru (Worker) ile hesaplandı · gecikmeli veri · yatırım tavsiyesi değildir.' });
+
+  const blocks = [head];
+
+  // Veri yetersizse (analyzable:false) sayısal yorum YOK — caveats gösterilir (P1-5).
+  if (health && health.analyzable === false) {
+    blocks.push(el('div', { className: 'set-card ana-warn' },
+      el('div', { className: 'sc-title' }, el('span', { textContent: '⚠ Veri yetersiz — sayısal yorum yapılmamalı' })),
+      ...(Array.isArray(rel?.caveats) ? rel.caveats.map((c) => el('p', { className: 'note', textContent: `• ${c}` })) : []),
+      el('p', { className: 'note', textContent: health.verdict ?? '' })));
+  }
+
+  if (sc) {
+    const partRows = parts.length
+      ? parts.map((p) => el('div', { className: 'ana-row' },
+        el('span', { className: 'grow', textContent: p.label ?? p.name ?? '?' }),
+        el('span', { textContent: `${p.pts ?? p.value ?? '—'}/${p.max ?? '—'}` }),
+        p.note ? el('small', { className: 'note', textContent: p.note }) : ''))
+      : [el('p', { className: 'note', textContent: 'Skor bileşeni detayı dönmedi.' })];
+    blocks.push(el('div', { className: 'set-card' },
+      el('div', { className: 'sc-title' }, el('span', { textContent: 'Teknik Skor' }),
+        el('span', { className: 's-badge', textContent: `${sc.score ?? '—'}/100 · ${sc.label ?? ''}` })),
+      ...partRows));
+  }
+
+  const zones = Array.isArray(full?.zones) ? full.zones : [];
+  const sup = zones.filter((z) => z.side === 'support').slice(0, 3);
+  const res = zones.filter((z) => z.side === 'resistance').slice(0, 3);
+  if (sup.length || res.length) {
+    const zoneLine = (lbl, z) => el('div', { className: 'ana-row' },
+      el('span', { className: 'grow', textContent: lbl }),
+      el('span', { textContent: `${fmtVal(z.low)} – ${fmtVal(z.high)}` }),
+      el('small', { className: 'note', textContent: `${z.touches ?? '?'} temas` }));
+    blocks.push(el('div', { className: 'set-card' },
+      el('div', { className: 'sc-title' }, el('span', { textContent: 'Destek / Direnç' })),
+      ...sup.map((z) => zoneLine('Destek', z)),
+      ...res.map((z) => zoneLine('Direnç', z))));
+  }
+
+  if (full?.facts && typeof full.facts === 'object') {
+    const rows = Object.entries(full.facts)
+      .filter(([, v]) => ['number', 'string', 'boolean'].includes(typeof v))
+      .slice(0, 8);
+    if (rows.length) {
+      blocks.push(el('div', { className: 'set-card' },
+        el('div', { className: 'sc-title' }, el('span', { textContent: 'Öne Çıkanlar' })),
+        ...rows.map(([k, v]) => el('div', { className: 'ana-row' },
+          el('span', { className: 'grow', textContent: k }),
+          el('span', { textContent: typeof v === 'number' ? fmtVal(v) : String(v) })))));
+    }
+  }
+
+  if (conf) {
+    const sum = conf.alignmentSummary ?? {};
+    const counts = sum.counts && typeof sum.counts === 'object'
+      ? Object.entries(sum.counts).map(([k, v]) => `${k}: ${v}`).join(' · ') : '';
+    const strongest = conf.strongestCluster ?? null;
+    blocks.push(el('div', { className: 'set-card' },
+      el('div', { className: 'sc-title' }, el('span', { textContent: 'Çoklu Zaman Dilimi Kesişimi' }),
+        el('span', { className: 's-badge', textContent: `${conf.multiTfClusters ?? 0} küme` })),
+      counts ? el('p', { className: 'note', textContent: `Hizalama: ${counts}` }) : '',
+      ...(Array.isArray(conf.perTimeframe) ? conf.perTimeframe.map((p) => el('div', { className: 'ana-row' },
+        el('span', { className: 'grow', textContent: p.timeframe }),
+        el('span', { textContent: p.score == null ? '—' : `${p.score}/100 · ${p.scoreLabel ?? ''}` }),
+        el('small', { className: 'note', textContent: p.alignment ?? '' }))) : []),
+      strongest ? el('p', { className: 'note', textContent: `En güçlü kesişim: ${strongest.side ?? '?'} ${fmtVal(strongest.low)} – ${fmtVal(strongest.high)} (${strongest.tfCount ?? '?'} TF)` }) : ''));
+  }
+
+  if (series?.indicators && typeof series.indicators === 'object') {
+    const keys = Object.keys(series.indicators);
+    blocks.push(el('div', { className: 'set-card' },
+      el('div', { className: 'sc-title' }, el('span', { textContent: 'İndikatör Değerleri' })),
+      ...keys.map((k) => {
+        const s = series.indicators[k] ?? {};
+        const tailVals = Array.isArray(s.tail) ? s.tail.slice(-4).map((x) => fmtVal(x?.value)).join(' · ') : '';
+        return el('div', { className: 'ana-row' },
+          el('span', { className: 'grow', textContent: k }),
+          el('span', { textContent: `son ${fmtVal(s.last)}` }),
+          el('small', { className: 'note', textContent: `${fmtVal(s.min)} – ${fmtVal(s.max)}` }),
+          tailVals ? el('small', { className: 'note', textContent: tailVals }) : '');
+      })));
+  }
+
+  // test_signal (P1-8): şablon seç + ufuk → geçmiş istatistik.
+  if (cfg) {
+    const tpl = el('select', { className: 'ana-select', ariaLabel: 'Sinyal şablonu' },
+      ...SIGNAL_TEMPLATES.map((t) => el('option', { value: t, textContent: t })));
+    const hor = el('input', { type: 'number', min: '1', max: '120', value: '10', ariaLabel: 'Ufuk (bar)', className: 'ana-num' });
+    const out = el('div');
+    const run = el('button', { type: 'button', className: 'btn sm gold', textContent: 'Geçmiş Testi Çalıştır' });
+    run.onclick = async () => {
+      out.replaceChildren(el('p', { className: 'note', textContent: 'Test çalışıyor…' }));
+      run.disabled = true;
+      try {
+        const r = await restTool(cfg, 'test_signal', { symbol: a.id, timeframe: curTf, rule: tpl.value, horizonBars: Math.min(120, Math.max(1, Number(hor.value) || 10)), direction: 'long' });
+        const line = (lbl, v) => el('div', { className: 'ana-row' }, el('span', { className: 'grow', textContent: lbl }), el('span', { textContent: v }));
+        out.replaceChildren(
+          line('Sinyal sayısı', r.trades ?? '—'),
+          line('Kazanma %', r.winRatePct == null ? '—' : `%${fmtVal(r.winRatePct, 1)}`),
+          line('Ort. getiri %', r.avgReturnPct == null ? '—' : `%${fmtVal(r.avgReturnPct)}`),
+          line('Medyan %', r.medianReturnPct == null ? '—' : `%${fmtVal(r.medianReturnPct)}`),
+          line('Profit factor', fmtVal(r.profitFactor)),
+          line('Ort. MFE %', r.avgMfePct == null ? '—' : `%${fmtVal(r.avgMfePct)}`),
+          line('Ort. MAE %', r.avgMaePct == null ? '—' : `%${fmtVal(r.avgMaePct)}`),
+          r.note ? el('p', { className: 'note', textContent: r.note }) : '');
+      } catch (e) {
+        out.replaceChildren(el('p', { className: 'err', textContent: e.message }));
+      } finally { run.disabled = false; }
+    };
+    blocks.push(el('div', { className: 'set-card' },
+      el('div', { className: 'sc-title' }, el('span', { textContent: 'Kural Geçmiş Testi' })),
+      el('label', { textContent: 'Şablon' }), tpl,
+      el('label', { textContent: 'İleriye ufuk (bar)' }), hor,
+      el('div', { className: 'acts' }, run), out));
+  }
+
+  blocks.push(foot);
+  return el('div', {}, ...blocks);
+}
+
+async function showAnalysis() {
+  const a = asset();
+  if (!a) { showToast('Analiz için önce bir varlık açın.'); return; }
+  const curTf = tf();
+  const host = el('div');
+  const state = el('p', { className: 'note', role: 'status', textContent: 'Buluttan analiz çekiliyor…' });
+  host.append(state);
+  show('Analiz Kartı', host);
+  const cfg = cfgFrom(settings);
+  if (!cfg) {
+    state.textContent = 'Analiz kartı için Ayarlar → MCP Köprüsü bölümünden Worker adresi ve token girin. (Okuma için readonly token yeterlidir.)';
+    return;
+  }
+  let full, health;
+  try {
+    [full, health] = await Promise.all([
+      restTool(cfg, 'get_full_analysis', { symbol: a.id, timeframe: curTf }),
+      restTool(cfg, 'get_data_health', { symbol: a.id, timeframe: curTf }),
+    ]);
+  } catch (e) { state.className = 'err'; state.textContent = e.message; return; }
+  if (!sheet.open) return;
+  let conf = null, series = null;
+  try { conf = await restTool(cfg, 'get_confluence', { symbol: a.id, timeframes: [...new Set(['D', curTf, '60'])] }); } catch { /* kart yine de render */ }
+  try { series = await restTool(cfg, 'get_indicator_series', { symbol: a.id, timeframe: curTf, indicators: ['close', 'ema20', 'ema50', 'rsi14', 'macd', 'atr14'], tail: 12 }); } catch { /* kart yine de render */ }
+  if (!sheet.open) return;
+  host.replaceChildren(renderAnalysisCard({ asset: a, tf: curTf, full, health, conf, series, cfg }));
+}
+$('btn-hub-analysis')?.addEventListener('click', () => showAnalysis().catch((e) => showToast('Analiz hatası', e.message)));
+
 // ---------- Ajan Konsolu (v7.5.0) ----------
 // MCP'yi kullanan ajanın ne yaptığını şeffaf gösterir: bağlantı, RTT/saat sapması, izin profili,
 // araç çağrıları (süre + hata kodu + çizim doğrulaması), guardrail olayları ve oturum özeti.
@@ -2951,6 +3358,7 @@ function showAgentConsole() {
   const grid = el('div', { className: 'ac-grid' });
   const logHost = el('div', { className: 'ac-logs' });
   const footNote = el('p', { className: 'note ac-hint' });
+  const digestHost = el('div', { className: 'ac-digest' });
 
   const tile = (label, value, tone = '') => el('div', { className: `ac-tile ${tone}`.trim() },
     el('strong', { textContent: String(value) }),
@@ -2978,7 +3386,9 @@ function showAgentConsole() {
         el('span', { textContent: `İzin: ${permLabel}` }),
         el('span', { textContent: `RTT: ${rtt}` }),
         el('span', { textContent: `Saat sapması: ${skew}` }),
-        el('span', { textContent: `Sürüm: v${APP_VERSION} (${APP_BUILD})` })),
+        el('span', { textContent: `Sürüm: v${APP_VERSION} (${APP_BUILD})` }),
+        remoteInfoText() ? el('span', { textContent: remoteInfoText() }) : '',
+        lastBudget() ? el('span', { textContent: `Bütçe: ${JSON.stringify(lastBudget()).slice(0, 60)}` }) : ''),
       mcpBridge.lastError ? el('p', { className: 'err ac-err', textContent: mcpBridge.lastError }) : '');
 
     grid.replaceChildren(
@@ -3012,9 +3422,32 @@ function showAgentConsole() {
     paint();
   };
   const clearBtn = el('button', { type: 'button', className: 'btn sm', textContent: 'Günlüğü temizle', onclick: () => { mcpBridge.resetLogs(); paint(); } });
+  // v7.7 oturum özeti (P1-10): ajanın bu oturumda yaptıklarının worker defteri.
+  const digestBtn = el('button', {
+    type: 'button', className: 'btn sm', textContent: 'Oturum Özeti',
+    onclick: async () => {
+      const cfg = cfgFrom(settings);
+      if (!cfg) { digestHost.replaceChildren(el('p', { className: 'note', textContent: 'Özet için Worker yapılandırması gerekir (Ayarlar → MCP Köprüsü).' })); return; }
+      digestHost.replaceChildren(el('p', { className: 'note', textContent: 'Özet çekiliyor…' }));
+      try {
+        const d = await restTool(cfg, 'get_session_digest', { limit: 20 });
+        const rows = Array.isArray(d?.recent) ? d.recent : [];
+        const sug = Array.isArray(d?.suggestions) ? d.suggestions : [];
+        digestHost.replaceChildren(
+          el('p', { className: 'note', textContent: rows.length ? `Son ${rows.length} çağrı:` : 'Bu oturumda henüz araç çağrısı yok.' }),
+          ...rows.map((r) => el('div', { className: 'ac-row' },
+            el('code', { className: 'ac-tool', textContent: r.tool ?? r.name ?? '?' }),
+            el('span', { className: r.ok === false ? 'down' : 'up', textContent: r.ok === false ? 'hata' : 'ok' }),
+            el('small', { textContent: `${r.ms ?? r.durationMs ?? ''} ms · ${r.at ?? r.time ?? ''}` }))),
+          ...sug.map((s) => el('p', { className: 'note', textContent: `• ${s}` })));
+      } catch (e) {
+        digestHost.replaceChildren(el('p', { className: 'err', textContent: e.message }));
+      }
+    },
+  });
   const settingsBtn = el('button', { type: 'button', className: 'btn sm', textContent: 'Köprü ayarları', onclick: () => { stopAgentConsole(); showSettings(); } });
 
-  show('Ajan Konsolu', stateHost, grid, logHost, footNote, el('div', { className: 'acts' }, toggle, clearBtn, settingsBtn));
+  show('Ajan Konsolu', stateHost, grid, logHost, digestHost, footNote, el('div', { className: 'acts' }, toggle, clearBtn, digestBtn, settingsBtn));
 
   // Panel açıkken her 2 sn'de tazelenir; kapalıyken zamanlayıcı durur.
   agentConsoleTimer = setInterval(() => { if (!sheet.open) return stopAgentConsole(); paint(); }, 2_000);
@@ -3042,6 +3475,10 @@ refreshAiStatus();
 if (settings.mcp?.autoStart && settings.mcp?.url && settings.mcp?.token) {
   setTimeout(() => mcpBridge.connect(), 800);
 }
+// v7.7 açılış sağlık kontrolü (P0-2): zinciri kur + tek seferlik /health + /api/status.
+// REST yapılandırılmadıysa sıfır istek (açılışta sıfır istek ilkesi korunur).
+applyDataChain();
+if (cfgFrom(settings)) setTimeout(() => { refreshRemoteInfo(); }, 1200);
 setInterval(() => { if (!document.hidden) refreshTape(); }, 60_000);
 setInterval(() => { if (!document.hidden && currentView === 'chart' && hasChart()) header(); }, 30_000);
 

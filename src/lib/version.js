@@ -1,11 +1,12 @@
 // Borsam MCP Worker & Android App sürüm / şema / derleme meta verisi (P3).
-export const APP_VERSION = '7.6.1';
-export const WORKER_VERSION = '7.6.1';
-export const APP_BUILD = 17;
+export const APP_VERSION = '7.7.0';
+export const WORKER_VERSION = '7.7.0';
+export const APP_BUILD = 18;
 export const SCHEMA_VERSION = '2026-12-26.v7';
 export const MIN_COMPAT_APP_VERSION = '7.0';
 
 export const RELEASE_NOTES = {
+  v77: 'Veri zinciri + TV beslemesi: /api/candles ETag (304), /api/tv/quote (TradingView tarayıcı kotası) ve /api/tv/candles (TV_CHARTDATA_URL yapılandırmasıyla; yoksa 503 tv_not_configured). Kullanıcı durumu yedeği /api/user-state (PUT yalnız tam token, DO depolama) ve kaçırılmış alarmlar /api/alarms/events + ack; DO alarmı BIST seansında yedek alarmları tarar.',
   v76: 'MCP Özgürlük Paketi (39 araç): göz (get_chart_state/set_viewport), replay (manage_replay), indikatör yönetimi (manage_indicators), Pine koşumu (run_pine/get_pine_output), üç test yöntemi (Pine backtest / replay adım adım / test_signal), derin veri penceresi + asOf geçmişte analiz, measure/highlight sketch türleri ve get_confluence kesişim haritası. Ajan sözleşmesi 2026-12-26.a4; telefon bütçesi 90/dk. Ajan öğeleri kalıcı + "Ajan" rozetli, açılışta pasif.',
   v75p0: 'Ajan Sözleşmesi: her araçta MCP annotations (readOnly/destructive/idempotent/openWorld), title ve outputSchema; her tools/call sonucu structuredContent ile aynı zarfı taşır.',
   v75p1: 'Gereksiz iş ve manipülasyon engeli: aynı araç+girdi dedupe (okuma 2 sn / telefon komutu 8 sn), aynı hatalı çağrıda agent_loop_detected + stopRepeat, dakikalık bütçe (okuma 180 / telefon 45 / tarama 24 birim) ve meta.budget.',
@@ -19,6 +20,21 @@ export const RELEASE_NOTES = {
 };
 
 export const CHANGELOG = [
+  {
+    version: '7.7.0',
+    build: APP_BUILD,
+    schemaVersion: SCHEMA_VERSION,
+    date: '2026-12-26',
+    summary: 'Veri zinciri + TV beslemesi + uygulama-içi REST: Worker → TV → Yahoo → önbellek zinciri, ETag\'li mumlar, analiz kartı, bulut tarama, kullanıcı durumu yedeği ve kaçırılmış alarmlar.',
+    changes: [
+      'VERİ ZİNCİRİ: Uygulama mum/kota için önce Worker REST (/api/candles, /api/quote), sonra TV beslemesini (/api/tv/*, workerde TV_CHARTDATA_URL tanımlıysa), sonra Yahoo\'yu dener; hepsi düşerse son iyi önbellek devreye girer. Tek-uçan-istek kuralı aynı sembol+TF için yinelenen istekleri birleştirir.',
+      'TV BESLEMESİ: /api/tv/quote TradingView tarayıcı API\'sinden kota çeker (gram altında ons × kur bileşiği). /api/tv/candles env.TV_CHARTDATA_URL ile yapılandırılır; tanımsızsa 503 tv_not_configured döner ve istemci Yahoo halkasına düşer.',
+      'ETAG: /api/candles ve /api/tv/candles ETag taşır; If-None-Match eşleşirse 304 (gövde/bütçe tasarrufu). Açılış sağlık denetimi /health + /api/status (sürüm uyumu + BIST seans durumu) tek seferlik yapılır; REST yapılandırılmadıysa sıfır istek.',
+      'UYGULAMA İÇİ KARTLAR: Analiz kartı (get_full_analysis + get_data_health + get_confluence + get_indicator_series + test_signal), bulut tarama (scan_bist presetleri), canlı /api/search ve Ajan Konsolu\'nda get_session_digest.',
+      'KULLANICI DURUMU: /api/user-state (PUT yalnız tam token; GET her rol) izleme/alarmlar/son varlıklar/görünüm ayarları/Pine kütüphanesini DO\'da saklar; token/anahtar bloba ASLA girmez. /api/alarms/events + ack kaçırılmış alarm olaylarını taşır; DO alarmı seans açıkken alarmları tarar.',
+      'TEST: kök npm test + uygulama testleri (veri zinciri + v7.7 worker uçları) güncel. TV mum halkası TV_CHARTDATA_URL tanımlandıktan sonra canlıda doğrulanmalı.',
+    ],
+  },
   {
     version: '7.6.1',
     build: APP_BUILD,

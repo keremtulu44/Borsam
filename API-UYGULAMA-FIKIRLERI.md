@@ -96,3 +96,38 @@
   (6) için kullanılır.
 - **Her açılışta tarama/analiz çağrısı yok:** Bütçe (24/dk tarama) ve mevcut "açılışta sıfır istek"
   ilkesi korunur; yeni çağrılar kullanıcı eylemine veya seans-içi poll'a bağlıdır.
+
+## Uygulama durumu (v7.7.0, 2026-12-26)
+
+15 fikrin tamamı uygulandı; sürüm 7.7.0 / derleme 18.
+
+| # | Fikir | Durum | Not |
+|---|-------|-------|-----|
+| 1 | Veri zinciri Worker → Yahoo → önbellek | ✅ + TV halkası | Sıra: Worker REST → TV beslemesi → Yahoo → son iyi önbellek (`borsam/src/yahoo.js`, `borsam/src/rest.js`) |
+| 2 | Açılış sağlık kontrolü | ✅ | REST yapılandırıldıysa tek seferlik `/health` + `/api/status`; sürüm uyumu + BIST seans durumu Ajan Konsolu'nda |
+| 3 | Poll disiplini | ✅ | Tek-uçan-istek (dedupe), `meta.budget` Ajan Konsolu'nda izlenir, BIST alarm yoklaması seans kapalıyken atlanır |
+| 4 | Canlı `/api/search` | ✅ | Varlık seçicide yerel sonuçlar anında, bulut sonuçları geriden eklenir |
+| 5 | Analiz kartı | ✅ | Skor düğmesi / hub analizi: `get_full_analysis` + `get_data_health` (`analyzable:false` ise caveats, sayısal yorum yok) |
+| 6 | Tarama v2 | ✅ | Piyasalar'da "☁ Bulut Taraması" (worker presetleri), sonuç yerel önbelleğe yazılır |
+| 7 | `get_confluence` rozeti | ✅ | Analiz kartı içinde çoklu-TF kesişim bloğu |
+| 8 | `test_signal` uygulama içi | ✅ | Analiz kartında şablon + ufuk formuyla |
+| 9 | `get_indicator_series` tablosu | ✅ | Analiz kartında son/min/maks + kuyruk değerleri |
+| 10 | `get_session_digest` | ✅ | Ajan Konsolu'nda "Oturum Özeti" düğmesi |
+| 11 | Kullanıcı durumu yedeği | ✅ | `/api/user-state` (DO); izleme+alarmlar+son varlıklar+görünüm+Pine kütüphanesi. **Çizimler cihazda kalır** (Vela proje durumu tek blob'a sığmaz). PUT yalnız tam token |
+| 12 | Kaçırılmış alarmlar | ✅ | DO alarmı seans açıkken tarar; olaylar `/api/alarms/events`, Fiyat Alarmları sayfasında "Kaçırılmış Alarmlar (Bulut)" |
+| 13 | Pine senkronu + ETag | ✅ | Pine, kullanıcı durumu blob'unda. `/api/candles` ve `/api/tv/candles` ETag/304 |
+
+### TV data feed sağlayıcısı
+
+- **Kota:** `/api/tv/quote/{code}` — TradingView tarayıcı API'si worker üzerinden; uygulama
+  ayrıca doğrudan TV tarayıcı API'sini de dener (native HTTP'de CORS yok). Gram altında ons × kur.
+- **Mumlar:** `/api/tv/candles/{code}` — `TV_CHARTDATA_URL` env değişkeni tanımlıysa UDF grafik
+  verisini çeker; tanımsızsa `503 tv_not_configured` döner, zincir Yahoo'ya düşer.
+  Canlıda kullanmak için worker'a TV grafik verisi uç adresini tanımlayın.
+- Uygulama tarafı sağlayıcı sınıfı: `TvProvider` (`borsam/src/yahoo.js`).
+
+### Doğrulama
+
+- Kök test paketi: 105/105 yeşil (yeni: `test/v77.test.mjs`).
+- Uygulama test paketi: 125/125 yeşil, 13 atlanan (önceden mevcut) (yeni: `borsam/test/datachain.test.mjs`).
+- `borsam/www` yeniden derlendi (vite build).

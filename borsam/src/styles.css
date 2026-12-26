@@ -1445,6 +1445,24 @@ body:not([data-view="chart"]) #toast { bottom: calc(96px + var(--bottom)); }
 .ac-tag.up { background: var(--up-soft); color: var(--up); }
 .ac-row small { flex: none; margin-left: auto; color: var(--mute); font-variant-numeric: tabular-nums; }
 .ac-hint { margin: 10px 16px 0; }
+.ac-digest { margin: 4px 16px 0; display: grid; gap: 4px; }
+.ac-digest:empty { margin: 0; }
+
+/* v7.7 Analiz Kartı */
+.ana-row {
+  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+  padding: 5px 0; border-bottom: 1px solid var(--border, rgba(255,255,255,.06));
+  font-size: 13px;
+}
+.ana-row:last-child { border-bottom: 0; }
+.ana-row .grow { flex: 1; min-width: 90px; }
+.ana-row small { color: var(--mute); font-variant-numeric: tabular-nums; }
+.ana-warn { border: 1px solid var(--down, #e5534b); }
+.ana-select, .ana-num {
+  width: 100%; margin: 4px 0 10px; padding: 9px 10px; border-radius: 10px;
+  background: var(--surface-2, rgba(255,255,255,.05)); color: var(--text);
+  border: 1px solid var(--border, rgba(255,255,255,.1)); font-size: 14px;
+}
 @media (max-width: 420px) {
   .ac-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ac-meta { font-size: 11px; }
