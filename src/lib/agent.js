@@ -8,7 +8,7 @@
 // Durum (oturum defteri) Worker isolate belleğinde tutulur: en-iyi-çaba (best effort)
 // ve sessionKey ile izole edilir. Kalıcı denetim gerektiğinde relay DO'ya taşınabilir.
 
-export const CONTRACT_VERSION = '2026-12-25.a2';
+export const CONTRACT_VERSION = '2026-12-25.a3';
 
 /** Bütçe/eşik ayarları (test ve kurulum için dışarıdan geçersiz kılınabilir). */
 export const AGENT_LIMITS = {
@@ -20,6 +20,8 @@ export const AGENT_LIMITS = {
   readReuseMs: 2_000,
   // Telefonu değiştiren komutlar bu süre boyunca tekrar gönderilmez (çizim spam'i biter).
   mutationCooldownMs: 8_000,
+  // Çizim komutları daha uzun süre bastırılır: aynı çizim 20 sn içinde yeniden çizilmez.
+  drawCooldownMs: 20_000,
   // Aynı girdiyle üst üste bu kadar hata = döngü; ajan durdurulur.
   failureLoopThreshold: 3,
   failureLoopWindowMs: 120_000,
@@ -141,7 +143,7 @@ export function decorateTools(tools = []) {
  * uygunluğu ve analizin isabeti çizim araçlarıyla ÖLÇÜLMEZ.
  */
 export const TRUST_PROTOCOL = {
-  version: '2026-12-25.t1',
+  version: '2026-12-25.t2',
   principle: 'Bir sinyal, ölçtüğünden daha güçlü bir hüküm bildirmez.',
   claims: {
     analysis: {
@@ -157,11 +159,12 @@ export const TRUST_PROTOCOL = {
   },
   steps: [
     { id: 'S1', rule: 'Sayıyı analiz aracından al; çizimden ya da ekran görüntüsünden sayı üretme.' },
-    { id: 'S2', rule: 'Çizim yaptıysan yalnızca "çizildi/göründü" de; "doğrulandı" ya da "iyi bir yerde" deme.' },
+    { id: 'S2', rule: 'Çizim yaptıysan yalnızca "çizildi/göründü" de; "doğrulandı" ya da "iyi bir yerde" deme. Kaç nesnenin gerçekten göründüğünü söyle (render.status + render.rendered).' },
     { id: 'S3', rule: 'Ekran görüntüsü kayıttır: kare zamanına ve parmak izine bak; aynı kare tekrar alındıysa yeni kanıt sayma (redundant).' },
     { id: 'S4', rule: 'Kaynak yoksa veya veri bayatsa iddiayı yükseltme; durumu kullanıcıya söyle.' },
     { id: 'S5', rule: 'Emin değilsen "emin değilim" de; belirsizliği tahminle doldurma.' },
     { id: 'S6', rule: 'Çizimler zaman dilimine özeldir: 15dk çizimi günlük grafik için kanıt değildir. TF değişince çizimi yeniden yap ve yeniden doğrula.' },
+    { id: 'S7', rule: 'render.status: complete | rendered | partial | empty | cached. partial/empty ise "tamamı çizildi" deme; empty ise çizilemediğini söyle.' },
   ],
 };
 
@@ -172,6 +175,8 @@ const ANALYSIS_TOOLS = new Set([
   'get_full_analysis', 'get_scorecard', 'get_support_resistance', 'get_structure', 'get_fvg',
   'get_order_blocks', 'get_patterns', 'get_fibonacci', 'get_trendlines', 'get_quote', 'get_candles',
 ]);
+/** Anlık görüntü/seri araçları: sayı var, yorum yok. Zaman dilimi kavramı her zaman uygulanmaz. */
+const QUOTE_TOOLS = new Set(['get_quote', 'get_candles']);
 
 /** Her yanıtın hangi iddiayı taşıyabileceği: tüm araçlarda aynı biçim (hafif denetim). */
 export function claimPolicyFor(tool) {
@@ -190,6 +195,18 @@ export function claimPolicyFor(tool) {
   }
   if (tool === 'get_phone_status') {
     return { ...base, kind: 'device_state', authority: 'telemetry', canSay: ['bağlantı durumu', 'aktif sembol/zaman dilimi'], cannotSay: ['analiz', 'seviye'] };
+  }
+  if (QUOTE_TOOLS.has(tool)) {
+    return {
+      kind: 'quote',
+      authority: 'computed',
+      canSay: ['fiyat', 'değişim yüzdesi', 'bar zamanı', 'seri uzunluğu'],
+      cannotSay: ['fiyatın geleceği', 'kazanç teminatı', 'kesinlik', 'alım-satım yönlendirmesi', 'çizimden türetilmiş sayı'],
+      // Fiyatın zaman dilimi olmayabilir; sembol ve asOf ZORUNLU.
+      mustCite: ['symbol', 'asOf'],
+      freshnessRequired: true,
+      protocol: 'S1',
+    };
   }
   if (ANALYSIS_TOOLS.has(tool)) {
     return {
@@ -263,6 +280,18 @@ const stableValue = (v) => {
 };
 
 /** Girdi parmak izi: aynı araç + aynı argüman = aynı iş. */
+/** Defter anahtarı: 'BIST:THYAO' ≡ 'THYAO' (borsa öneki anahtara girmez). */
+export const symbolKey = (s) => String(s ?? '').trim().toUpperCase().replace(/^[A-Z]+:/, '');
+/** Defter anahtarı: '15m' / '15dk' ≡ '15'; '1D' ≡ 'D'; 'D'/'W'/'M' tek başına kalır. */
+export const timeframeKey = (tf) => {
+  const t = String(tf ?? '').trim().toUpperCase();
+  if (!t) return '';
+  if (/^1?D$/.test(t)) return 'D';
+  if (/^1?W$/.test(t)) return 'W';
+  if (/^1?M$/.test(t)) return 'M';
+  const m = t.match(/^(\d+)\s*(M|MIN|DK|H|SA)$/);
+  return m ? m[1] : t;
+};
 export function fingerprintOf(tool, args = {}) {
   const json = JSON.stringify(stableValue({ tool, args }));
   let h = 0x811c9dc5;
@@ -335,7 +364,7 @@ const rollWindow = (s, now) => {
  */
 export function planToolCall({
   sessionKey = 'local', tool, args = {}, mutating = false, cost = toolCost(tool),
-  reusable = true, now = Date.now(), limits = AGENT_LIMITS,
+  reusable = true, cooldownMs = null, now = Date.now(), limits = AGENT_LIMITS,
 } = {}) {
   const s = sessionOf(sessionKey, now, limits);
   rollWindow(s, now);
@@ -356,7 +385,8 @@ export function planToolCall({
   }
 
   // 2) Aynı girdiyle taze başarılı sonuç → yeni iş yapma, sonucu paylaş.
-  const reuseMs = mutating ? limits.mutationCooldownMs : limits.readReuseMs;
+  const reuseMs = Number.isFinite(cooldownMs) ? cooldownMs
+    : mutating ? limits.mutationCooldownMs : limits.readReuseMs;
   if (reusable && prev && prev.ok && prev.result && now - prev.at < reuseMs) {
     s.guardrails.deduplicated += 1;
     return {
@@ -433,10 +463,10 @@ export function recordToolCall({
   const fp = fingerprintOf(tool, args);
   s.counts[tool] = (s.counts[tool] ?? 0) + 1;
   if (symbol) s.symbols[symbol] = (s.symbols[symbol] ?? 0) + 1;
-  if (symbol && timeframe && ANALYSIS_TOOLS.has(tool)) s.analysis.set(`${symbol}|${timeframe}`, endedAt);
-  if (frameHash && ok) s.frames.set(`${symbol ?? '-'}|${timeframe ?? '-'}|${frameHash}`, endedAt);
+  if (symbol && timeframe && ANALYSIS_TOOLS.has(tool)) s.analysis.set(`${symbolKey(symbol)}|${timeframeKey(timeframe)}`, endedAt);
+  if (frameHash && ok) s.frames.set(`${symbolKey(symbol) || '-'}|${timeframeKey(timeframe) || '-'}|${frameHash}`, endedAt);
   if ((tool === 'draw_layer' || tool === 'draw_custom_sketch') && symbol && timeframe) {
-    const scope = `${symbol}|${timeframe}`;
+    const scope = `${symbolKey(symbol)}|${timeframeKey(timeframe)}`;
     const cur = s.drawsByTf.get(scope) ?? { calls: 0, verified: 0, rendered: 0, lastAt: 0 };
     cur.calls += 1;
     cur.lastAt = endedAt;
@@ -480,7 +510,7 @@ export function recordToolCall({
 export function analysisSeen({ sessionKey = 'local', symbol = null, timeframe = null, now = Date.now(), maxAgeMs = 30 * 60_000 } = {}) {
   const s = SESSIONS.get(sessionKey);
   if (!s || !symbol || !timeframe) return false;
-  const at = s.analysis.get(`${symbol}|${timeframe}`);
+  const at = s.analysis.get(`${symbolKey(symbol)}|${timeframeKey(timeframe)}`);
   return Boolean(at && now - at <= maxAgeMs);
 }
 
@@ -488,20 +518,36 @@ export function analysisSeen({ sessionKey = 'local', symbol = null, timeframe = 
 export function frameSeen({ sessionKey = 'local', frameHash = null, symbol = null, timeframe = null, now = Date.now(), maxAgeMs = 30 * 60_000 } = {}) {
   const s = SESSIONS.get(sessionKey);
   if (!s || !frameHash) return false;
-  const keyed = s.frames.get(`${symbol ?? '-'}|${timeframe ?? '-'}|${frameHash}`);
+  const keyed = s.frames.get(`${symbolKey(symbol) || '-'}|${timeframeKey(timeframe) || '-'}|${frameHash}`);
   const legacy = s.frames.get(String(frameHash));
   const at = keyed ?? legacy;
   return Boolean(at && now - at <= maxAgeMs);
 }
 
-/** v7.5.0 (S6): bu sembol+zaman dilimi için oturumda kaç çizim doğrulandı? Başka TF'ler sayılmaz. */
-export function tfScopeOf({ sessionKey = 'local', symbol = null, timeframe = null } = {}) {
+/**
+ * v7.5.0 (S6): bu sembol+zaman dilimi için oturumda kaç çizim doğrulandı? Başka TF'ler sayılmaz.
+ * `extra` ile bitmekte olan çağrı da sayıya katılır (aksi halde ilk çizim hep 0 görünür).
+ */
+export function tfScopeOf({ sessionKey = 'local', symbol = null, timeframe = null, extra = null } = {}) {
   const s = SESSIONS.get(sessionKey);
-  const empty = { scope: symbol && timeframe ? `${symbol}|${timeframe}` : null, calls: 0, verified: 0, rendered: 0, lastAt: null };
-  if (!s || !symbol || !timeframe) return empty;
-  const cur = s.drawsByTf.get(`${symbol}|${timeframe}`);
-  if (!cur) return empty;
-  return { scope: `${symbol}|${timeframe}`, ...cur, lastAt: cur.lastAt ? new Date(cur.lastAt).toISOString() : null };
+  const key = symbol && timeframe ? `${symbolKey(symbol)}|${timeframeKey(timeframe)}` : null;
+  const prev = s && key ? s.drawsByTf.get(key) : null;
+  const base = prev ?? { calls: 0, verified: 0, rendered: 0, lastAt: 0 };
+  const add = extra && typeof extra === 'object' ? extra : null;
+  const calls = base.calls + (add?.calls ?? 0);
+  const verified = base.verified + (add?.verified === true ? 1 : 0);
+  const rendered = base.rendered + (Number.isFinite(Number(add?.rendered)) ? Number(add.rendered) : 0);
+  const lastAt = add ? Date.now() : base.lastAt;
+  return {
+    scope: key,
+    calls,
+    verified,
+    rendered,
+    lastAt: lastAt ? new Date(lastAt).toISOString() : null,
+    // Dürüstlük: sayı bu çağrıyı içeriyor mu?
+    basis: add ? 'includes_this_call' : 'ledger_only',
+    ...(add ? { thisCall: { verified: add.verified === true, rendered: Number(add.rendered) || 0 } } : {}),
+  };
 }
 
 /** Başarılı sonucu "tekrar çalıştırma" önbelleğine koy. */
@@ -528,6 +574,14 @@ export function sessionDigest(sessionKey = 'local', { now = Date.now(), limits =
   return {
     sessionId: sessionKey,
     contractVersion: CONTRACT_VERSION,
+    // v7.5.1: defter Worker isolate belleğinde tutulur; istekler başka isolate'e düşerse
+    // sayaçlar sıfırdan başlar. Bunu saklamak yerine yanıtta söylüyoruz (S5 dürüstlük).
+    ledger: {
+      scope: 'worker_isolate',
+      persistent: false,
+      events: s.events.length,
+      note: 'Bu sayaçlar yalnız bu Worker isolate inde tutulur; boş görünmesi "hiç çağrı yapılmadı" demek DEĞİLDİR. Kalıcı denetim için Mcp-Session-Id başlığını koruyun.',
+    },
     startedAt: new Date(s.createdAt).toISOString(),
     lastActivityAt: new Date(s.lastAt).toISOString(),
     calls: s.events.length,
@@ -607,6 +661,9 @@ export function agentContract({ tools = [], origin = '' } = {}) {
       phone: 'Telefon araçları yalnız tam yetkili MCP_TOKEN ve bağlı cihazla çalışır; önce get_phone_status çağır.',
       verification: 'Çizimlerde ok = rendered > 0. verified YALNIZCA "nesne ekrana çizildi" demektir; seviyenin doğruluğunu ölçmez.',
       presentation: 'draw_layer / draw_custom_sketch / capture_chart_image sunum araçlarıdır (authority: presentation_only). Sayısal iddia taşımazlar; her yanıtta meta.claim.cannotSay listesi vardır.',
+      renderStatus: 'Çizim yanıtları render.status taşır: complete (hepsi göründü) | rendered (hepsi ekranda, tek tek doğrulanmadı) | partial (bir kısmı) | empty (hiçbiri) | cached (önbellekten; yeni çizim yapılmadı). partial/empty/cached iken "tamamı çizildi" denmez (S2/S7).',
+      newDraw: 'meta.newDraw:true yalnız gerçekten yeni bir çizim yapıldığında; önbellekten gelen yanıtta false. "Yeniden çizdim" demek için true olmalı.',
+      ledgerScope: 'Oturum defteri (çağrı sayısı, bütçe, dedupe) Worker isolate belleğindedir: ledger.persistent:false. Boş digest "hiç çağrı yapılmadı" demek değildir (S5).',
       citation: 'Analiz sayıları aktarılırken sembol + zaman dilimi + asOf birlikte söylenir (meta.claim.citation). asOf yoksa iddia "zamansız" sayılır ve uyarı üretilir.',
       timeframeIsolation: 'Çizimler sembol + zaman dilimine özeldir (S6). 15dk çizimi D grafiği için kanıt sayılmaz; TF değişince çizim yeniden yapılmalı ve yeniden doğrulanmalıdır. meta.evidence.scope alanı hangi kapsama ait olduğunu söyler.',
       trustProtocol: 'TRUST_PROTOCOL aşağıdadır: 6 adımlı güven sistemi. Çizimi kanıt saymak, ekran görüntüsünü doğrulama saymak protokole aykırıdır.',

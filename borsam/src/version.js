@@ -1,7 +1,7 @@
 // Borsam Android/Web istemci sürüm sabitleri (P3).
-export const APP_VERSION = '7.5.0';
-export const APP_BUILD = 13;
-export const SCHEMA_VERSION = '2026-12-25.v5';
+export const APP_VERSION = '7.5.1';
+export const APP_BUILD = 14;
+export const SCHEMA_VERSION = '2026-12-25.v6';
 export const RELEASE_NOTES = {
   v75p0: 'Ajan Konsolu: MCP bağlantısı, RTT/saat sapması, izin profili, son araç çağrıları (süre + çizim doğrulaması), guardrail olayları ve oturum özeti tek ekranda.',
   v75p1: 'Ajan Sözleşmesi v7.5.0: sunucu aynı çağrıyı tekrar çalıştırmaz (dedupe), kör hata döngüsünü keser (stopRepeat), dakikalık bütçe uygular; her yanıt meta.transparency ve meta.budget taşır.',

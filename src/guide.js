@@ -195,6 +195,15 @@ iddia "zamansız" sayılır (\`missing_asof\`) ve aktarılmamalıdır.
 \`verified: true\` yalnızca "nesne ekrana çizildi" demektir; seviyenin doğruluğunu **ölçmez**.
 Çizimler sembol + zaman dilimine özeldir; 15dk çizimi günlük grafik için kanıt sayılmaz.
 
+Çizim yanıtı **kaç nesnenin gerçekten göründüğünü** söyler (\`render.status\`):
+\`complete\` (hepsi) · \`rendered\` (ekranda, tek tek doğrulanmadı) · \`partial\` (bir kısmı) ·
+\`empty\` (hiçbiri) · \`cached\` (yeni çizim yapılmadı, \`meta.newDraw: false\`).
+\`partial\`/\`empty\`/\`cached\` iken "tamamı çizildi" denmez; \`empty\` ise kullanıcıya
+çizilemediği söylenir. Fiyat yanıtları da atıf taşır: \`claim.citation.symbol\` + \`asOf\`
+(zaman dilimi uygulanmıyorsa \`notApplicable: ["timeframe"]\`).
+Oturum defteri (çağrı sayısı, bütçe) Worker isolate belleğindedir: \`ledger.persistent: false\`.
+Boş \`get_session_digest\` "hiç çağrı yapılmadı" demek değildir.
+
 ## Tarifler
 1. **Tek hisse incelemesi**
    \`search_assets\` → \`get_quote\` → \`get_full_analysis\` → (istenirse) \`get_support_resistance\`

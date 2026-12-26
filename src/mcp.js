@@ -17,7 +17,7 @@ import { okEnvelope, failEnvelope } from './lib/envelope.js';
 import {
   AGENT_LIMITS, CONTRACT_VERSION, agentContract, annotationsFor, budgetSnapshot, decorateTools,
   errorContract, planToolCall, recordToolCall, rememberResult, sessionDigest, toolCost, transparencyOf,
-  claimPolicyFor, analysisSeen, frameSeen, tfScopeOf, TRUST_PROTOCOL,
+  claimPolicyFor, analysisSeen, frameSeen, tfScopeOf, TRUST_PROTOCOL, symbolKey, timeframeKey,
 } from './lib/agent.js';
 import { APP_VERSION, WORKER_VERSION, APP_BUILD, SCHEMA_VERSION, MIN_COMPAT_APP_VERSION, CHANGELOG, versionInfo } from './lib/version.js';
 
@@ -391,7 +391,15 @@ export const MCP_TOOLS = [
 export const MCP_TOOLS_PUBLIC = decorateTools(MCP_TOOLS);
 
 /** Aynı araç+girdi için sonucu yeniden kullanmayacak araçlar (canlı durum/her zaman taze). */
-const NO_REUSE = new Set(['get_session_digest', 'get_agent_contract', 'get_market_status', 'get_phone_status']);
+/** Sayı taşıyan, atıf zorunlu iddia türleri. */
+const NUMERIC_KINDS = new Set(['quote']);
+/** Aynı girdiyle tekrar edilirse yeniden çizilmemesi gereken komutlar. */
+const DRAW_TOOLS = new Set(['draw_layer', 'draw_custom_sketch']);
+const NO_REUSE = new Set([
+  'get_session_digest', 'get_agent_contract', 'get_market_status', 'get_phone_status',
+  // v7.5.1: çizim yaşam döngüsü araçları ASLA önbellekten yanıtlanmaz — liste/sayı her çağrıda taze olmalı.
+  'list_drawings', 'undo_drawing', 'delete_drawings', 'clear_drawings',
+]);
 
 const MCP_RESOURCES = [
   { uri: 'borsam://guide', name: 'Borsam MCP Kullanım Kılavuzu', mimeType: 'text/markdown', description: 'Tüm araçlar, iş akışları ve örnekler' },
@@ -941,7 +949,10 @@ async function executeToolRaw(name, args = {}, ctx = {}) {
       return okData({
         symbol: asset.id, timeframe: tf, timeframeRequested: tfRequested, barsAvailable: bars.length,
         zones: z.zones.map((x) => ({ side: x.side, low: x.low, high: x.high, touches: x.touches, zoneId: x.zoneId })),
-        zonesFrom: z.zonesFrom, barsUsed: z.barsUsed, asOf: z.asOf,
+        zonesFrom: z.zonesFrom, barsUsed: z.barsUsed,
+        // v7.5.1: asOf diğer analiz araçlarıyla aynı kaynaktan (son barın kapanışı) gelir.
+        asOf: bars.length ? new Date(barCloseEstimate(bars.at(-1).time, tf, asset.market === 'BIST')).toISOString() : z.asOf,
+        asOfConvention: asset.market === 'BIST' ? 'bist_session_close' : 'bar_close',
         meta: analysisMeta(bars, { tf, clean, rawBars, isBist: asset.market === 'BIST' }),
       }, {}, warnSynthetic(clean));
     }
@@ -981,6 +992,8 @@ async function executeToolRaw(name, args = {}, ctx = {}) {
         zones: z.zones.map((x) => ({ side: x.side, low: x.low, high: x.high, touches: x.touches, zoneId: x.zoneId })),
         supportResistance: z.zones.map((x) => ({ side: x.side, low: x.low, high: x.high, touches: x.touches, zoneId: x.zoneId })),
         zonesFrom: z.zonesFrom, barsUsed: z.barsUsed,
+        asOf: bars.length ? new Date(barCloseEstimate(bars.at(-1).time, tf, asset.market === 'BIST')).toISOString() : null,
+        asOfConvention: asset.market === 'BIST' ? 'bist_session_close' : 'bar_close',
         structure: structure(bars),
         fvg: fvg.map((x) => ({ up: x.up, low: round(x.low), high: round(x.high) })),
         fvgMeta: { limit: 4, returned: fvg.length },
@@ -1358,7 +1371,25 @@ function reuseEnvelope(stored, { ageMs, reason, sessionKey, tool, limits }) {
   // v7.5.0: önbellekten gelen yanıt da aynı iddia denetiminden geçer (hafif denetim her yanıtta).
   const rc = claimPolicyFor(tool);
   const rdata = obj.data ?? {};
-  obj.meta.claim = { ...rc, scope: { symbol: rdata.symbol ?? null, timeframe: rdata.timeframe ?? null } };
+  // v7.5.1: önbellekten gelen analiz yanıtı ATIF BLOĞUNU kaybetmez.
+  obj.meta.claim = {
+    ...rc,
+    ...(obj.meta.claim?.citation ? { citation: obj.meta.claim.citation } : {}),
+    ...(obj.meta.claim?.uncited ? { uncited: true } : {}),
+    scope: { symbol: rdata.symbol ?? rdata.id ?? null, timeframe: rdata.timeframe ?? null },
+  };
+  // Aynı çizim önbellekten geldiyse "yeniden çizildi" değildir.
+  if (rc.kind === 'render_record') {
+    // Önbellekten gelen çizim: sayılar korunur ama "yeni çizim" OLMADIĞI açıkça yazılır.
+    obj.render = {
+      ...(obj.render ?? {}),
+      status: 'cached',
+      means: 'önceki çizim yeniden kullanıldı; yeni bir çizim yapılmadı',
+    };
+    obj.meta.newDraw = false;
+    if (obj.evidence) obj.evidence.means = obj.render.means;
+    obj.meta.evidence = obj.evidence ?? obj.meta.evidence;
+  }
   obj.meta.trustProtocol = TRUST_PROTOCOL.version;
   if (rc.kind === 'frame_record' || rc.kind === 'render_record') {
     obj.evidence = obj.meta.evidence ?? {
@@ -1398,31 +1429,92 @@ function finalizeToolResult(raw, { name, sessionKey, args, startedAt, cost, limi
   const data = obj.data ?? {};
   const claim = claimPolicyFor(name);
   // v7.5.0 güven kalibrasyonu: her yanıt "ne söyleyebilir / ne söyleyemez" bilgisini taşır.
-  const symbolOf = data.symbol ?? obj.meta?.symbol ?? null;
-  const tfOf = data.timeframe ?? obj.meta?.timeframe ?? null;
+  // v7.5.1: get_quote/get_candles gibi bazı araçlar 'id' döndürür; atıf boş kalmasın.
+  const symbolOf = data.symbol ?? data.id ?? obj.meta?.symbol ?? args?.symbol ?? null;
+  const tfOf = data.timeframe ?? obj.meta?.timeframe ?? args?.timeframe ?? null;
   const frameHash = data.frameHash ?? obj.meta?.frameHash ?? null;
   if (claim.kind === 'render_record' || claim.kind === 'frame_record') {
     const redundant = claim.kind === 'frame_record' && frameHash
       ? frameSeen({ sessionKey, frameHash, symbol: symbolOf, timeframe: tfOf })
       : false;
+    // v7.5.1 (P0): "çizildi" sözü ÖLÇÜLEN nesne sayısına bağlanır.
+    // drawn = istenen/oluşturulan, rendered = tuvalde görünen, verified = hepsi göründü mü.
+    // Hata zarfında (failEnvelope) alanlar üst düzeyde durur; iki yeri birlikte oku.
+    const drawnN = Number(data.drawn ?? data.drawnNow ?? data.requested ?? obj.drawn ?? obj.drawnNow ?? 0);
+    const renderedN = Number(data.rendered ?? data.painted ?? obj.rendered ?? obj.painted ?? 0);
+    const verifiedFlag = data.verified === true || obj.verified === true;
+    // Çizim metası olmayan hata (ör. invalid_enum) "boş çizim" değildir; ayrı raporlanır.
+    const hasRenderData = ['rendered', 'drawn', 'drawnNow'].some((k) => (data && k in data) || (obj && k in obj));
+    const renderStatus = !hasRenderData ? 'failed'
+      : renderedN <= 0 ? 'empty'
+        : (drawnN > 0 && renderedN < drawnN) ? 'partial'
+          : verifiedFlag ? 'complete' : 'rendered';
+    const renderTfScope = claim.kind === 'render_record'
+      ? tfScopeOf({
+        sessionKey, symbol: symbolOf, timeframe: tfOf,
+        extra: { calls: 1, verified: verifiedFlag, rendered: renderedN },
+      })
+      : null;
+    obj.render = {
+      status: renderStatus,
+      drawn: Number.isFinite(drawnN) ? drawnN : null,
+      rendered: Number.isFinite(renderedN) ? renderedN : null,
+      failed: Number.isFinite(drawnN) && Number.isFinite(renderedN) ? Math.max(0, drawnN - renderedN) : null,
+      verifiedAll: verifiedFlag,
+      means: {
+        complete: drawnN > 0 ? `nesnelerin tamamı (${renderedN}/${drawnN}) ekrana çizildi` : 'nesneler ekrana çizildi',
+        rendered: 'nesneler ekrana çizildi; tek tek görünürlük doğrulanmadı',
+        partial: 'nesnelerin bir kısmı ekrana çizildi',
+        empty: 'hiçbir nesne ekrana çizilemedi',
+        failed: 'çizim komutu başarısız oldu',
+      }[renderStatus],
+    };
     obj.evidence = {
       kind: claim.kind,
       authority: 'presentation_only',
-      means: claim.kind === 'frame_record' ? 'kare kaydı alındı' : 'nesneler ekrana çizildi',
+      means: claim.kind === 'frame_record' ? 'kare kaydı alındı' : obj.render.means,
       notMeans: claim.cannotSay,
       // S6: kayıt yalnız bu sembol + zaman dilimi için geçerli.
       scope: { symbol: symbolOf, timeframe: tfOf, isolated: true },
-      ...(claim.kind === 'render_record' ? { tfScope: tfScopeOf({ sessionKey, symbol: symbolOf, timeframe: tfOf }) } : {}),
+      ...(claim.kind === 'render_record'
+        ? { render: obj.render, tfScope: renderTfScope }
+        : {}),
       ...(frameHash ? { frameHash } : {}),
       ...(claim.kind === 'frame_record' ? { redundant, newEvidence: !redundant } : {}),
     };
+    if (claim.kind === 'render_record') {
+      // Taze yanıt: bu çağrı gerçekten yeni bir çizim mi? (önbellek yolu newDraw:false yazar)
+      obj.meta = { ...(obj.meta ?? {}), newDraw: true };
+    }
+    if (claim.kind === 'render_record' && renderStatus !== 'complete') {
+      const code = { empty: 'render_empty', partial: 'render_partial', rendered: 'render_unverified', failed: 'render_failed' }[renderStatus];
+      obj.warnings = [...(Array.isArray(obj.warnings) ? obj.warnings : []), code];
+      obj.meta = { ...(obj.meta ?? {}) };
+      obj.meta.note = renderStatus === 'empty'
+        ? `Hiçbir nesne ekrana çizilemedi (0/${drawnN || '?'} görünür). "Çizildi" DEME; kullanıcıya çizilemediğini söyle (S2).`
+        : renderStatus === 'partial'
+          ? `Kısmi başarı: nesnelerin yalnız ${renderedN}/${drawnN} kadarı ekranda göründü; "tamamı çizildi" DEME (S2).`
+          : renderStatus === 'rendered'
+            ? `Nesneler ekrana çizildi (${renderedN} nesne) ama tek tek görünürlük doğrulanmadı; "doğrulandı" DEME (S2).`
+            : 'Çizim komutu başarısız oldu; "çizildi" DEME.';
+    }
     if (redundant) {
       obj.warnings = [...(Array.isArray(obj.warnings) ? obj.warnings : []), 'redundant_frame'];
       obj.meta.note = 'Aynı kare daha önce alındı: yeni kanıt yok (redundant:true). Kareyi "yeniden onay" sayma (S3).';
     }
     // Çizim, aynı sembol+zaman dilimi için oturumda analiz yapılmadan yapıldıysa yönlendir (bloklamaz).
-    if (claim.kind === 'render_record' && ok && symbolOf && tfOf && !analysisSeen({ sessionKey, symbol: symbolOf, timeframe: tfOf })) {
+    // Danışma uyarısı: yalnız bu TF'deki İLK çizimde. Defter isolate'te tutulduğu için
+    // her çağrıda tekrarlamak yanıltıcı olurdu (v7.5.1).
+    const firstDrawInScope = (renderTfScope?.calls ?? 0) <= 1;
+    if (claim.kind === 'render_record' && ok && firstDrawInScope
+      && symbolOf && tfOf && !analysisSeen({ sessionKey, symbol: symbolOf, timeframe: tfOf })) {
       obj.warnings = [...(Array.isArray(obj.warnings) ? obj.warnings : []), 'analysis_before_draw'];
+      obj.meta = { ...(obj.meta ?? {}) };
+      obj.meta.advisory = [...(obj.meta.advisory ?? []), {
+        code: 'analysis_before_draw',
+        blocking: false,
+        note: 'Bu zaman diliminde analiz çağrısı bu oturumda görülmedi; seviyelerin kaynağını analiz aracından doğrulayın (S1).',
+      }];
       obj.suggestedNext = {
         tool: 'get_support_resistance',
         args: { symbol: symbolOf, timeframe: tfOf },
@@ -1430,15 +1522,23 @@ function finalizeToolResult(raw, { name, sessionKey, args, startedAt, cost, limi
       };
     }
   }
-  // v7.5.0 (S1): analiz iddiası kaynağıyla anılır — sembol + zaman dilimi + asOf.
-  if (claim.kind === 'analysis') {
-    const asOf = data.asOf ?? data.meta?.asOf ?? obj.meta?.asOf ?? null;
+  // v7.5.0/v7.5.1 (S1): sayı taşıyan her yanıt kaynağıyla anılır — sembol + zaman dilimi + asOf.
+  if (claim.kind === 'analysis' || NUMERIC_KINDS.has(claim.kind)) {
+    const asOf = data.asOf ?? data.meta?.asOf ?? obj.meta?.asOf ?? data.closedAsOf ?? null;
+    const notApplicable = [];
+    // Fiyat anlık görüntüdür: zaman dilimi yokluğu eksiklik değil, "uygulanamaz"dır.
+    if (!tfOf) notApplicable.push('timeframe');
+    if (!symbolOf) notApplicable.push('symbol');
     obj.meta.claim = {
       ...claim,
-      citation: { symbol: symbolOf, timeframe: tfOf, asOf },
-      ...(asOf ? {} : { uncited: true }),
+      citation: {
+        symbol: symbolOf, timeframe: tfOf, asOf,
+        asOfConvention: obj.meta?.asOfConvention ?? data.asOfConvention ?? null,
+        ...(notApplicable.length ? { notApplicable } : {}),
+      },
+      ...(asOf && symbolOf ? {} : { uncited: true }),
     };
-    if (ok && !asOf && tfOf) {
+    if (ok && (!asOf || !symbolOf)) {
       obj.warnings = [...(Array.isArray(obj.warnings) ? obj.warnings : []), 'missing_asof'];
     }
   }
@@ -1509,9 +1609,11 @@ export async function runTool(name, args = {}, ctx = {}) {
   const mutating = Boolean(spec.mutating) || spec.group === 'phone';
   const cost = toolCost(name);
   const startedAt = Date.now();
+  // Çizim komutları daha uzun süre bastırılır (aynı çizim 20 sn içinde yeniden çizilmesin).
+  const cooldownMs = DRAW_TOOLS.has(name) ? limits.drawCooldownMs : null;
   const plan = planToolCall({
     sessionKey, tool: name, args, mutating, cost,
-    reusable: !noReuse(name), now: startedAt, limits,
+    reusable: !noReuse(name), cooldownMs, now: startedAt, limits,
   });
 
   if (plan.action === 'loop') {
@@ -1520,14 +1622,23 @@ export async function runTool(name, args = {}, ctx = {}) {
       attempts: plan.attempts, stopRepeat: true,
       errorInfo: errorContract('agent_loop_detected', { attempts: plan.attempts, retryAfterMs: plan.retryAfterMs }),
       hint: 'Argümanı değiştirin; değiştiremiyorsanız get_session_digest ile durumu raporlayıp durun.',
-    }, { tool: name, sessionId: sessionKey, guardrails: { loopDetected: true } });
+    }, {
+      tool: name, sessionId: sessionKey, guardrails: { loopDetected: true },
+      claim: { ...claimPolicyFor(name), scope: { symbol: args.symbol ?? null, timeframe: args.timeframe ?? null } },
+      trustProtocol: TRUST_PROTOCOL.version,
+      budget: budgetSnapshot(sessionKey, Date.now(), limits),
+    });
   }
   if (plan.action === 'budget') {
     return failEnvelope(`Dakikalık ${plan.bucket} bütçesi aşıldı (${plan.used}/${plan.limit} birim).`, {
       tool: name, code: 'budget_exceeded', reason: 'budget_exceeded',
       bucket: plan.bucket, used: plan.used, limit: plan.limit,
       errorInfo: errorContract('budget_exceeded', { retryAfterMs: plan.retryAfterMs }),
-    }, { tool: name, sessionId: sessionKey, budget: budgetSnapshot(sessionKey, Date.now(), limits), retryAfterMs: plan.retryAfterMs });
+    }, {
+      tool: name, sessionId: sessionKey, budget: budgetSnapshot(sessionKey, Date.now(), limits), retryAfterMs: plan.retryAfterMs,
+      claim: { ...claimPolicyFor(name), scope: { symbol: args.symbol ?? null, timeframe: args.timeframe ?? null } },
+      trustProtocol: TRUST_PROTOCOL.version,
+    });
   }
   if (plan.action === 'reuse') {
     return reuseEnvelope(plan.result, {
