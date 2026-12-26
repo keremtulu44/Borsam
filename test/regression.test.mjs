@@ -101,28 +101,28 @@ function makeEnv({ configured = true, capture = null } = {}) {
   return { env, fetchFn, phone };
 }
 
-async function rpc(env, method, params = {}, token = TOKEN) {
+async function rpc(env, method, params = {}, token = TOKEN, sessionId = null) {
   const res = await worker.fetch(new Request(`${BASE}/mcp`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}) },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
   }), env);
   return { status: res.status, json: await res.json() };
 }
-async function tool(env, name, args = {}, token = TOKEN) {
-  const r = await rpc(env, 'tools/call', { name, arguments: args }, token);
+async function tool(env, name, args = {}, token = TOKEN, sessionId = null) {
+  const r = await rpc(env, 'tools/call', { name, arguments: args }, token, sessionId);
   const text = r.json?.result?.content?.find((x) => x.type === 'text')?.text ?? '{}';
   return { status: r.status, isError: r.json?.result?.isError === true, data: JSON.parse(text), content: r.json?.result?.content };
 }
 
-test('F1: initialize + tools/list = 29 araç, HTTP 200', async () => {
+test('F1: initialize + tools/list = 39 araç, HTTP 200', async () => {
   const { env } = makeEnv();
   const init = await rpc(env, 'initialize', { protocolVersion: '2025-06-18' });
   const list = await rpc(env, 'tools/list');
   assert.equal(init.status, 200);
   assert.equal(list.status, 200);
-  assert.equal(list.json.result.tools.length, 29);
-  assert.equal(MCP_TOOLS.length, 29);
+  assert.equal(list.json.result.tools.length, 39);
+  assert.equal(MCP_TOOLS.length, 39);
 });
 
 test('F2: /health configured:true + doğru kod; configured:false ise 503', async () => {
@@ -264,7 +264,7 @@ test('F11: skor bileşenlerinde negatif değer yok, penalty ayrı raporlanır', 
   assert.ok(sc.score >= 0 && sc.score <= 100);
 });
 
-test('F12: tüm 29 araç ok:true yanıtında meta alanı taşır', async () => {
+test('F12: tüm 39 araç ok:true yanıtında meta alanı taşır', async () => {
   const { env } = makeEnv();
   for (const spec of MCP_TOOLS) {
     const args = spec.name === 'search_assets' ? { query: 'THYAO' }
@@ -273,9 +273,13 @@ test('F12: tüm 29 araç ok:true yanıtında meta alanı taşır', async () => {
           : spec.name === 'draw_layer' ? { layer: 'destek' }
             : spec.name === 'manage_alerts' ? { action: 'list' }
               : spec.name === 'get_data_health' ? { symbol: 'THYAO' }
-              : ['get_full_analysis', 'get_scorecard', 'get_support_resistance', 'get_structure', 'get_fvg', 'get_order_blocks', 'get_patterns', 'get_fibonacci', 'get_trendlines', 'get_quote', 'get_candles', 'open_asset'].includes(spec.name) ? { symbol: 'THYAO' }
+              : ['get_full_analysis', 'get_scorecard', 'get_support_resistance', 'get_structure', 'get_fvg', 'get_order_blocks', 'get_patterns', 'get_fibonacci', 'get_trendlines', 'get_quote', 'get_candles', 'open_asset', 'get_indicator_series', 'get_confluence', 'test_signal'].includes(spec.name) ? { symbol: 'THYAO', rule: 'rsi_oversold_bounce', timeframes: ['D'] }
+                : spec.name === 'measure' ? { symbol: 'THYAO', from: { bar: 10 }, to: { bar: 40 } }
+                : spec.name === 'run_pine' ? { code: 'indicator("x")\nplot(close)' }
+                : spec.name === 'manage_replay' ? { action: 'state' }
+                : spec.name === 'manage_indicators' ? { action: 'list' }
                 : {};
-    const r = await tool(env, spec.name, args);
+    const r = await tool(env, spec.name, args, TOKEN, `f12-${spec.name}`);
     assert.equal(r.isError, false, `${spec.name}: ${JSON.stringify(r.data).slice(0, 300)}`);
     assert.equal(r.data.ok, true, spec.name);
     assert.ok(r.data.meta && typeof r.data.meta === 'object', `${spec.name} meta eksik`);

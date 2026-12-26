@@ -263,23 +263,32 @@ async function fetchYahooJson(path, phoneCall = null, state = null) {
   }
 }
 
-export async function getBars(query, tf = 'D', limit = 180, { phoneCall = null, fetchFn = null } = {}) {
+// v7.6: derin veri tavanları. Günlük/haftalık/aylıkta Yahoo tarihi (2000'den) çeker;
+// 1dk'da Yahoo penceresi zaten 6 günle sınırlı. Limit aşımı sessizce tavana kelepçelenir.
+export const BARS_CAP_DEFAULT = 2500;
+export const barsCapFor = (tf) => (normTf(tf) === '1' ? 800 : BARS_CAP_DEFAULT);
+
+export async function getBars(query, tf = 'D', limit = 180, { phoneCall = null, fetchFn = null, fromMs = null, toMs = null } = {}) {
   const asset = typeof query === 'object' ? query : findAsset(query);
   if (!asset) throw new Error(`Varlık bulunamadı: ${query}`);
   const f = normTf(tf);
-  const lim = Math.min(800, Math.max(30, Number(limit) || 180));
-  const cKey = `${asset.id}:${f}:${lim}`;
+  const lim = Math.min(barsCapFor(f), Math.max(30, Number(limit) || 180));
+  const winFrom = Number.isFinite(Number(fromMs)) && fromMs != null ? Number(fromMs) : null;
+  const winTo = Number.isFinite(Number(toMs)) && toMs != null ? Number(toMs) : null;
+  if (winFrom != null && winTo != null && winFrom >= winTo) throw new Error('fromMs, toMs alanından küçük olmalı.');
+  const hasWindow = winFrom != null || winTo != null;
+  const cKey = `${asset.id}:${f}:${lim}:${winFrom ?? ''}:${winTo ?? ''}`;
   const hit = cache.get(cKey);
   if (hit && Date.now() - hit.at < CACHE_TTL && !fetchFn) {
-    return { asset, tf: f, bars: hit.bars, source: 'cache', cacheHit: true, cacheAgeMs: Date.now() - hit.at };
+    return { asset, tf: f, bars: hit.bars, source: 'cache', cacheHit: true, cacheAgeMs: Date.now() - hit.at, window: hasWindow ? { fromMs: winFrom, toMs: winTo } : null };
   }
 
   const [interval, span, days] = FRAMES[f];
   const now = Date.now();
   const oldest = days > 5000 ? Date.UTC(2000, 0, 1) : now - days * DAY;
   const stretch = f === 'D' ? 1.6 : f === 'W' || f === 'M' ? 1.25 : 2.5;
-  const from = Math.max(oldest, now - lim * span * stretch - 4 * DAY);
-  const to = now + MIN;
+  const from = Math.max(oldest, winFrom ?? (now - lim * span * stretch - 4 * DAY));
+  const to = Math.min(now + MIN, winTo ?? (now + MIN));
   const mkPath = (sym) => `/v8/finance/chart/${encodeURIComponent(sym)}?interval=${interval}&period1=${Math.floor(from / 1000)}&period2=${Math.ceil(to / 1000)}&includePrePost=false`;
   const state = { via: null };
   const grab = fetchFn ?? ((p) => fetchYahooJson(p, phoneCall, state));
@@ -292,7 +301,10 @@ export async function getBars(query, tf = 'D', limit = 180, { phoneCall = null, 
     const json = await grab(mkPath(asset.yahoo));
     bars = toBars(json, f, asset.market === 'BIST');
   }
-  const finalBars = bars.slice(-lim);
+  const inWindow = hasWindow
+    ? bars.filter((b) => b.time >= from && b.time <= to)
+    : bars;
+  const finalBars = inWindow.slice(-lim);
   if (!fetchFn && finalBars.length) cacheSet(cKey, { at: Date.now(), bars: finalBars });
   // v7.5.0: veri kaynağı şeffaflığı (get_data_health + meta.source için).
   return {
@@ -300,6 +312,7 @@ export async function getBars(query, tf = 'D', limit = 180, { phoneCall = null, 
     source: fetchFn ? 'injected' : (state.via ?? 'yahoo'),
     cacheHit: false,
     cacheAgeMs: 0,
+    window: hasWindow ? { fromMs: from, toMs: to } : null,
   };
 }
 

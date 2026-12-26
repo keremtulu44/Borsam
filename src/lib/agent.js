@@ -8,13 +8,13 @@
 // Durum (oturum defteri) Worker isolate belleğinde tutulur: en-iyi-çaba (best effort)
 // ve sessionKey ile izole edilir. Kalıcı denetim gerektiğinde relay DO'ya taşınabilir.
 
-export const CONTRACT_VERSION = '2026-12-25.a3';
+export const CONTRACT_VERSION = '2026-12-26.a4';
 
 /** Bütçe/eşik ayarları (test ve kurulum için dışarıdan geçersiz kılınabilir). */
 export const AGENT_LIMITS = {
   // 1 dakikalık kayan pencere, maliyet birimi cinsinden.
   readCostPerMinute: 180,
-  phoneCostPerMinute: 45,
+  phoneCostPerMinute: 90, // v7.6: 45 -> 90 (güçlü ajan iş akışı: Pine turları/capture/replay adımları)
   scanCostPerMinute: 24,
   // Aynı girdiyle yapılan okuma çağrısı bu süre içinde yeniden çalıştırılmaz.
   readReuseMs: 2_000,
@@ -63,6 +63,17 @@ export const TOOL_CONTRACT = {
   get_watchlist: { title: 'Takip listesi', cost: 1, bucket: 'phone' },
   toggle_watchlist: { title: 'Takibe al/çıkar', cost: 2, bucket: 'phone' },
   manage_alerts: { title: 'Alarm yönetimi', cost: 2, bucket: 'phone' },
+  // v7.6 — özgürlük paketi: göz (durum/görünüm), replay, indikatör ve Pine kontrolü.
+  get_chart_state: { title: 'Grafik durumu', cost: 1, bucket: 'phone' },
+  set_viewport: { title: 'Görünüm ayarla', cost: 1, bucket: 'phone' },
+  manage_replay: { title: 'Replay kontrolü', cost: 1, bucket: 'phone' },
+  manage_indicators: { title: 'İndikatör yönetimi', cost: 2, bucket: 'phone' },
+  run_pine: { title: 'Pine çalıştır', cost: 6, bucket: 'phone' },
+  get_pine_output: { title: 'Pine çıktısı', cost: 2, bucket: 'phone' },
+  test_signal: { title: 'Sinyal geçmiş testi', cost: 4 },
+  get_indicator_series: { title: 'İndikatör serileri', cost: 3 },
+  measure: { title: 'İki nokta ölçümü', cost: 2 },
+  get_confluence: { title: 'TF kesişim haritası', cost: 6 },
 };
 
 /** Açıkça işaretlenmesi gereken yıkıcı/etkileşimli araçlar (MCP annotations). */
@@ -76,6 +87,8 @@ const ANNOTATION_OVERRIDES = {
   draw_layer: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
   draw_custom_sketch: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
   get_session_digest: { readOnlyHint: true },
+  get_chart_state: { readOnlyHint: true, destructiveHint: false },
+  get_pine_output: { readOnlyHint: true, destructiveHint: false },
 };
 
 export const toolCost = (name) => TOOL_CONTRACT[name]?.cost ?? 2;
@@ -170,10 +183,14 @@ export const TRUST_PROTOCOL = {
 
 /** Sunum (render/kare) araçları: iddia taşımaz, yalnızca ne olduğunu kaydeder. */
 const PRESENTATION_TOOLS = new Set(['draw_layer', 'draw_custom_sketch', 'capture_chart_image', 'list_drawings']);
+// v7.6: grafik durumu salt-okunur telemetridir (get_phone_status ile aynı iddia sınıfı).
+const DEVICE_STATE_TOOLS = new Set(['get_phone_status', 'get_chart_state']);
 /** Sayı üreten analiz araçları (çizim öncesi kaynak kontrolü için). */
 const ANALYSIS_TOOLS = new Set([
   'get_full_analysis', 'get_scorecard', 'get_support_resistance', 'get_structure', 'get_fvg',
   'get_order_blocks', 'get_patterns', 'get_fibonacci', 'get_trendlines', 'get_quote', 'get_candles',
+  // v7.6: geçmiş test ve ölçüm de sayı üretir — atıf (symbol+timeframe+asOf) zorunlu.
+  'test_signal', 'get_indicator_series', 'measure', 'get_confluence',
 ]);
 /** Anlık görüntü/seri araçları: sayı var, yorum yok. Zaman dilimi kavramı her zaman uygulanmaz. */
 const QUOTE_TOOLS = new Set(['get_quote', 'get_candles']);
@@ -193,7 +210,7 @@ export function claimPolicyFor(tool) {
       protocol: 'S2',
     };
   }
-  if (tool === 'get_phone_status') {
+  if (DEVICE_STATE_TOOLS.has(tool)) {
     return { ...base, kind: 'device_state', authority: 'telemetry', canSay: ['bağlantı durumu', 'aktif sembol/zaman dilimi'], cannotSay: ['analiz', 'seviye'] };
   }
   if (QUOTE_TOOLS.has(tool)) {
@@ -251,6 +268,9 @@ export const ERROR_CODES = {
   agent_loop_detected: { retryable: false, stopRepeat: true, guidance: 'Aynı hatalı çağrı tekrarlandı. Argümanı değiştir ya da kullanıcıya durumu bildir.' },
   duplicate_call_suppressed: { retryable: false, guidance: 'Aynı çağrı az önce yapıldı; önceki sonucu kullan (meta.deduplicated).' },
   unknown_tool: { retryable: false, guidance: 'get_agent_contract ile araç listesini oku.' },
+  pine_failed: { retryable: false, guidance: 'Hata mesajını okuyup kodu düzeltin; aynı kodu aynen tekrarlamayın.' },
+  pine_busy: { retryable: true, guidance: 'Önceki Pine koşumu bitmedi; birkaç saniye bekleyip tekrar deneyin.' },
+  signal_rule_invalid: { retryable: false, guidance: 'Kuralı variables/templates listesinden geçerli bir ifadeye çevirin.' },
   internal_error: { retryable: true, guidance: 'Geçici hata; bir kez sonra tekrar dene.' },
 };
 

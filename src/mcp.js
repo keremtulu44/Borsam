@@ -3,9 +3,13 @@
 // + 4 Resource + 2 Prompt.
 import {
   getBars, getQuote, searchAssets, scanBist, ANALYSIS_LIMIT, normTf, resolveTf,
-  closedBars, seriesMeta, barCloseAt, barCloseEstimate, spanFromTf,
+  closedBars, seriesMeta, barCloseAt, barCloseEstimate, spanFromTf, barsCapFor,
   validateScanRequest, SCAN_PRESETS, PRESET_CONFIG, SCAN_FILTER_BOUNDS,
 } from './market.js';
+import {
+  buildSeries, runSignalTest, measureMove as signalMeasureMove, confluenceClusters,
+  divergenceOf, SIGNAL_VARIABLES, SIGNAL_TEMPLATES,
+} from './lib/signal.js';
 import {
   facts, supportResistance, zoneSet, trendLines, channel, fibonacci,
   structure, patterns, fairValueGaps, orderBlocks, round, cleanTail, isSyntheticBar, tradePlan, barSpanMs,
@@ -57,7 +61,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'get_candles',
-    description: 'Belirli zaman dilimi için OHLCV mum verilerini döndürür.',
+    description: 'Belirli zaman dilimi için OHLCV mum verilerini döndürür. from/to ile tarih penceresi isteyebilirsiniz (ISO tarih veya epoch ms); limit tavanı zaman dilimine göre 2500 bardır (1dk: 800). Pencere Yahoo sınırlarına göre kırpılmışsa (15/30dk son 59 gün; 60dk+ 729 gün) window alanı bunu söyler.',
     group: 'cloud',
     mutating: false,
     inputSchema: {
@@ -65,7 +69,9 @@ export const MCP_TOOLS = [
       properties: {
         symbol: { type: 'string' },
         timeframe: { type: 'string', enum: ['1', '5', '15', '30', '60', '120', '240', 'D', 'W', 'M'], default: 'D' },
-        limit: { type: 'integer', minimum: 30, maximum: 500, default: 220 },
+        limit: { type: 'integer', minimum: 30, maximum: 2500, default: 220 },
+        from: { type: 'string', description: 'Pencere başı (ISO tarih veya epoch ms)' },
+        to: { type: 'string', description: 'Pencere sonu (ISO tarih veya epoch ms)' },
       },
       required: ['symbol'],
     },
@@ -82,6 +88,8 @@ export const MCP_TOOLS = [
       properties: {
         symbol: { type: 'string' },
         timeframe: { type: 'string', default: 'D' },
+        asOfBar: { type: 'integer', minimum: 0, description: 'v7.6: analizi bu temiz kapanmış bar indeksinde durdur (gelecek bar yok).' },
+        asOfTime: { type: 'string', description: 'v7.6: analizi bu zamandaki son barda durdur (ISO tarih veya epoch ms).' },
       },
       required: ['symbol'],
     },
@@ -175,6 +183,74 @@ export const MCP_TOOLS = [
     },
   },
 
+  // ---------- v7.6: Derin Veri + Geçmiş Testi (Bulut) ----------
+  {
+    name: 'test_signal',
+    description: 'Kuralı geçmişe dönük test eder (test yöntemi C): hazır şablon adı veya güvenli ifade diliyle kural verin; tetiklerin ileriye horizonBars bar getirisinin win%, ortalama/medyan %, profit factor, MFE/MAE istatistiğini döner. Değişkenler: close, volume, ema20/50/200, sma20/50, rsi14, macd, macdSignal, macdHist, bbUpper/bbMid/bbLower, atr14. Operatörler: > < >= <= == !=, cross(a,b), crossDown(a,b), AND/OR/NOT, parantez. eval yoktur; bilinmeyen değişken reddedilir.',
+    group: 'cloud',
+    mutating: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        symbol: { type: 'string' },
+        timeframe: { type: 'string', enum: ['1', '5', '15', '30', '60', '120', '240', 'D', 'W', 'M'], default: 'D' },
+        rule: { type: 'string', description: 'Şablon (ema_cross_up, ema_cross_down, rsi_oversold_bounce, rsi_overbought_fade, macd_cross_up, macd_cross_down, bb_breakout_up, bb_breakdown, close_above_ema200, close_below_ema200) veya ifade (ör. "rsi14 < 30 AND close > ema50")' },
+        horizonBars: { type: 'integer', minimum: 1, maximum: 120, default: 10 },
+        direction: { type: 'string', enum: ['long', 'short'], default: 'long' },
+        limit: { type: 'integer', minimum: 30, maximum: 2500, default: 800, description: 'Test edilecek bar sayısı (tavan TFye göre)' },
+      },
+      required: ['symbol', 'rule'],
+    },
+  },
+  {
+    name: 'get_indicator_series',
+    description: 'İndikatörlerin SAYISAL serisini döndürür: son değer, son tail değer + zaman, min/maks ve fiyat uyumsuzluğu (divergence) özeti. Native grafik indikatörlerinin değeri okunamadığı için sayı bu araçtan gelir.',
+    group: 'cloud',
+    mutating: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        symbol: { type: 'string' },
+        timeframe: { type: 'string', enum: ['1', '5', '15', '30', '60', '120', '240', 'D', 'W', 'M'], default: 'D' },
+        indicators: { type: 'array', items: { type: 'string' }, description: 'close, ema20, ema50, ema200, sma20, sma50, rsi14, macd, macdSignal, macdHist, bbUpper, bbMid, bbLower, atr14, volume' },
+        tail: { type: 'integer', minimum: 5, maximum: 250, default: 50 },
+        limit: { type: 'integer', minimum: 30, maximum: 2500, default: 500 },
+      },
+      required: ['symbol'],
+    },
+  },
+  {
+    name: 'measure',
+    description: 'İki nokta arası mesafeyi ölçer: % değişim, bar sayısı, yön, ATR katı (from anındaki atr14 değeriyle), bar başına ortalama %. Nokta biçimi {bar, price?} veya {time, price?}; price verilmezse o barın kapanışı kullanılır.',
+    group: 'cloud',
+    mutating: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        symbol: { type: 'string' },
+        timeframe: { type: 'string', enum: ['1', '5', '15', '30', '60', '120', '240', 'D', 'W', 'M'], default: 'D' },
+        from: { type: 'object', description: '{bar|time, price?}' },
+        to: { type: 'object', description: '{bar|time, price?}' },
+        limit: { type: 'integer', minimum: 30, maximum: 2500, default: 800 },
+      },
+      required: ['symbol', 'from', 'to'],
+    },
+  },
+  {
+    name: 'get_confluence',
+    description: 'Zaman dilimleri arası kesişim haritası: birden çok TFde çakışan destek/direnç bölgelerini kümeler (her kümede TF zoneId leri, taraf ve güç) ve skor yönü uyumunu özetler. Hesaplayıcıdır; yorum ajanda kalır.',
+    group: 'cloud',
+    mutating: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        symbol: { type: 'string' },
+        timeframes: { type: 'array', items: { type: 'string' }, default: ['D', '60', '15'], description: 'Karşılaştırılacak zaman dilimleri (en fazla 5)' },
+      },
+      required: ['symbol'],
+    },
+  },
+
   // ---------- BIST Tarayıcı (Bulut 7/24) ----------
   {
     name: 'scan_bist',
@@ -243,7 +319,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'draw_custom_sketch',
-    description: 'Telefondaki grafikte özel zone/line/level/arrow/note/path/channel/fib/scenario çizer (mum üstü zIndex:10000 + ekran koordinatlı vektörel tuval + nesne görünürlüğü ölçümü). Bu bir SUNUM aracıdır: koordinatları sen verirsin, hesap yapmaz; verified yalnızca "çizildi" demektir. Aktif zaman dilimindeki barsAvailable döner. channel için from/to/through (veya 3 elemanlı points) zorunludur; eksikse error:"needs_from_to_through", hint ve example döner. phoneRenderConfirmed yalnızca verified:true iken true olur.',
+    description: 'Telefondaki grafikte özel zone/line/level/arrow/note/path/channel/fib/scenario/measure/highlight çizer (measure: iki nokta arası %/bar etiketi telefonca hesaplanır; highlight: bar aralığı vurgulama) (mum üstü zIndex:10000 + ekran koordinatlı vektörel tuval + nesne görünürlüğü ölçümü). Bu bir SUNUM aracıdır: koordinatları sen verirsin, hesap yapmaz; verified yalnızca "çizildi" demektir. Aktif zaman dilimindeki barsAvailable döner. channel için from/to/through (veya 3 elemanlı points) zorunludur; eksikse error:"needs_from_to_through", hint ve example döner. phoneRenderConfirmed yalnızca verified:true iken true olur.',
     group: 'phone',
     mutating: true,
     inputSchema: {
@@ -308,10 +384,107 @@ export const MCP_TOOLS = [
   },
   {
     name: 'capture_chart_image',
-    description: 'Telefondaki aktif grafiğin güncel ekran görüntüsünü (JPEG base64, <4 MiB) MCP image content olarak döndürür. Bu bir KARE KAYDIDIR: ne olduğunu gösterir, doğru olduğunu göstermez. ageMs/stale + frameHash döner; aynı kare tekrar alınırsa redundant:true (yeni kanıt yok).',
+    description: 'Telefondaki aktif grafiğin güncel ekran görüntüsünü (JPEG base64, <4 MiB) MCP image content olarak döndürür. Bu bir KARE KAYDIDIR: ne olduğunu gösterir, doğru olduğunu göstermez. ageMs/stale + frameHash döner; aynı kare tekrar alınırsa redundant:true (yeni kanıt yok). size:"thumb" hızlı ön kontrol içindir; applyViewport verilirse önce görünüm ayarlanır sonra kare çekilir.',
+    group: 'phone',
+    mutating: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        size: { type: 'string', enum: ['full', 'thumb'], default: 'full', description: 'thumb = küçük boyut' },
+        applyViewport: { type: 'object', description: 'Çekim öncesi görünüm: {lastN} | {fromBar,toBar} | {fromTime,toTime} | {preset}' },
+      },
+    },
+  },
+
+  // ---------- v7.6: Göz + Replay + İndikatör/Pine (Telefon) ----------
+  {
+    name: 'get_chart_state',
+    description: 'Grafikte ŞU AN ne olduğunu okur: görünür aralık (bar indeksi + zaman), son bar, replay durumu (aktif mi, imleç barı/zamanı, sınırlar), açık indikatörler (id, tip, başlık, kaynak: agent|user, girdiler, görünürlük) ve Pine scriptleri. Ekran görüntüsünden ucuzdur; görüntüden önce bunu çağırın.',
     group: 'phone',
     mutating: false,
     inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'set_viewport',
+    description: 'Görünür aralığı ayarlar: {lastN} son N bar, {fromBar,toBar} telefon bar indeksleriyle, {fromTime,toTime} zamanla, veya {preset:"1D"|"1W"|"1M"|"3M"|"6M"|"1Y"|"5Y"|"ALL"}. Uygulanmış görünür aralığı döner; replay sürüyorsa görünüm imleçte kalır.',
+    group: 'phone',
+    mutating: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        lastN: { type: 'integer', minimum: 5, maximum: 500 },
+        fromBar: { type: 'integer', minimum: 0 },
+        toBar: { type: 'integer', minimum: 0 },
+        fromTime: { type: 'string', description: 'ISO tarih veya epoch ms' },
+        toTime: { type: 'string', description: 'ISO tarih veya epoch ms' },
+        preset: { type: 'string', enum: ['1D', '1W', '1M', '3M', '6M', '1Y', '5Y', 'ALL'] },
+      },
+    },
+  },
+  {
+    name: 'manage_replay',
+    description: 'Bar replay kontrolü (test yöntemi B): grafiği geçmişe sarıp mumları tek tek (step) veya oynatarak (play) açar. Aksiyonlar: start{fromBar|fromTime}, step{count}, play{intervalMs}, pause, stop, state. Replay sürerken canlı akış durur; stop tam geçmişi ve canlı akışı geri getirir. İndikatörler replay barlarını canlı gibi görür; amaç geçmiş davranışın adım adım izlenmesidir.',
+    group: 'phone',
+    mutating: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['start', 'step', 'play', 'pause', 'stop', 'state'] },
+        fromBar: { type: 'integer', minimum: 0, description: 'start için telefon bar indeksi' },
+        fromTime: { type: 'string', description: 'start için ISO tarih veya epoch ms' },
+        count: { type: 'integer', minimum: 1, maximum: 200, default: 1 },
+        intervalMs: { type: 'integer', minimum: 50, maximum: 10000, description: 'play aralığı (varsayılan 1000)' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'manage_indicators',
+    description: 'Grafikteki indikatörleri yönetir. list: katalog (tip, başlık, destek, açık mı) + açık örnekler (kaynak: agent|user). add{type,inputs?}: native indikatör ekler, kaynak "agent" olur. remove{indicatorId|type}: YALNIZCA ajanın eklediklerini kaldırır; kullanıcının indikatörüne dokunulmaz. set_visible{indicatorId,visible} / set_inputs{indicatorId,inputs}: yine yalnız agent kaynaklılara. Native indikatörlerin sayı değeri okunamaz; sayı için get_indicator_series çağırın.',
+    group: 'phone',
+    mutating: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'add', 'remove', 'set_visible', 'set_inputs'] },
+        type: { type: 'string', description: 'add/remove için native tip (ör. rsi, macd, moving-average)' },
+        indicatorId: { type: 'string' },
+        inputs: { type: 'object', description: 'add/set_inputs girdileri (ör. {"length":50,"maType":"EMA"})' },
+        visible: { type: 'boolean' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'run_pine',
+    description: 'Kendi Pine Script indikatör/stratejini grafikte koşturur (test yöntemi A). Başarıda plots (son değerler), vars (kendi değişkenlerin), uyarılar; strateji ise trades özeti (işlem sayısı, win/loss, net PnL, profit factor) döner. Hata olursa script grafikten temizlenir ve hata mesajı döner; kodu düzeltip tekrar çağırın. Aynı anda tek koşum çalışır (busy). Script kaynak "agent" olarak saklanır ama uygulama açılışında kendiliğinden koşmaz.',
+    group: 'phone',
+    mutating: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        code: { type: 'string', description: 'Tam Pine Script kodu' },
+        capture: { type: 'boolean', default: true, description: 'Başarıda ekran görüntüsü de ekle (doğrulama)' },
+        seriesKeys: { type: 'array', items: { type: 'string' }, description: 'Çıktısı özetlenecek plot anahtarları (varsayılan: ilk 3 plot, son 10 değer)' },
+      },
+      required: ['code'],
+    },
+  },
+  {
+    name: 'get_pine_output',
+    description: 'Daha önce koşulmuş bir Pine scriptinin çıktısını okur: son plots/vars; istenirse bir plotun serisi (seriesKey + tail) veya strateji işlem özeti (trades:true). scriptId, run_pine yanıtındaki id alanıdır.',
+    group: 'phone',
+    mutating: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scriptId: { type: 'string' },
+        seriesKey: { type: 'string' },
+        tail: { type: 'integer', minimum: 1, maximum: 500, default: 50 },
+        trades: { type: 'boolean', default: false },
+      },
+      required: ['scriptId'],
+    },
   },
 
   // ---------- Takip Listesi & Alarm (Telefon) ----------
@@ -362,6 +535,22 @@ export const MCP_TOOLS = [
       properties: {
         symbol: { type: 'string', description: 'Ör: THYAO, BIST:AKBNK, GRAMALTIN' },
         timeframe: { type: 'string', default: 'D' },
+        asOfBar: { type: 'integer', minimum: 0, description: 'v7.6: analizi bu temiz kapanmış bar indeksinde durdur (gelecek bar yok).' },
+        asOfTime: { type: 'string', description: 'v7.6: analizi bu zamandaki son barda durdur (ISO tarih veya epoch ms).' },
+        asOfBar: { type: 'integer', minimum: 0, description: 'v7.6: analizi bu temiz kapanmış bar indeksinde durdur (gelecek bar yok).' },
+        asOfTime: { type: 'string', description: 'v7.6: analizi bu zamandaki son barda durdur (ISO tarih veya epoch ms).' },
+        asOfBar: { type: 'integer', minimum: 0, description: 'v7.6: analizi bu temiz kapanmış bar indeksinde durdur (gelecek bar yok).' },
+        asOfTime: { type: 'string', description: 'v7.6: analizi bu zamandaki son barda durdur (ISO tarih veya epoch ms).' },
+        asOfBar: { type: 'integer', minimum: 0, description: 'v7.6: analizi bu temiz kapanmış bar indeksinde durdur (gelecek bar yok).' },
+        asOfTime: { type: 'string', description: 'v7.6: analizi bu zamandaki son barda durdur (ISO tarih veya epoch ms).' },
+        asOfBar: { type: 'integer', minimum: 0, description: 'v7.6: analizi bu temiz kapanmış bar indeksinde durdur (gelecek bar yok).' },
+        asOfTime: { type: 'string', description: 'v7.6: analizi bu zamandaki son barda durdur (ISO tarih veya epoch ms).' },
+        asOfBar: { type: 'integer', minimum: 0, description: 'v7.6: analizi bu temiz kapanmış bar indeksinde durdur (gelecek bar yok).' },
+        asOfTime: { type: 'string', description: 'v7.6: analizi bu zamandaki son barda durdur (ISO tarih veya epoch ms).' },
+        asOfBar: { type: 'integer', minimum: 0, description: 'v7.6: analizi bu temiz kapanmış bar indeksinde durdur (gelecek bar yok).' },
+        asOfTime: { type: 'string', description: 'v7.6: analizi bu zamandaki son barda durdur (ISO tarih veya epoch ms).' },
+        asOfBar: { type: 'integer', minimum: 0, description: 'v7.6: analizi bu temiz kapanmış bar indeksinde durdur (gelecek bar yok).' },
+        asOfTime: { type: 'string', description: 'v7.6: analizi bu zamandaki son barda durdur (ISO tarih veya epoch ms).' },
       },
       required: ['symbol'],
     },
@@ -399,6 +588,8 @@ const NO_REUSE = new Set([
   'get_session_digest', 'get_agent_contract', 'get_market_status', 'get_phone_status',
   // v7.5.1: çizim yaşam döngüsü araçları ASLA önbellekten yanıtlanmaz — liste/sayı her çağrıda taze olmalı.
   'list_drawings', 'undo_drawing', 'delete_drawings', 'clear_drawings',
+  // v7.6: canlı durum araçları asla önbelleklenmez (durum her çağrıda taze).
+  'get_chart_state', 'manage_replay', 'set_viewport', 'run_pine', 'manage_indicators', 'get_pine_output',
 ]);
 
 const MCP_RESOURCES = [
@@ -431,6 +622,14 @@ const analysisMeta = (bars, { tf = 'D', clean, scorecard: sc, isBist = true, raw
     extra: {
       syntheticBarsExcluded: (rawBars ?? bars).filter(isSyntheticBar).length,
       barsAvailable: c.bars.length,
+      // v7.6: asOf uygulandıysa kesim noktası meta'da görünür (sayılar bu ana kadardır).
+      ...(c.asOfInfo ? {
+        asOfApplied: true,
+        asOfBarIndex: c.asOfInfo.barIndex,
+        asOfBarTime: c.asOfInfo.barTime,
+        asOfCloseTime: c.asOfInfo.closeTime,
+        barsExcludedAfterAsOf: c.asOfInfo.barsExcludedAfter,
+      } : {}),
       ...extra,
     },
   });
@@ -442,6 +641,8 @@ const TF_TOOLS = new Set([
   'get_candles', 'get_full_analysis', 'get_scorecard', 'get_support_resistance', 'get_structure',
   'get_fvg', 'get_order_blocks', 'get_patterns', 'get_fibonacci', 'get_trendlines',
   'open_asset', 'draw_layer', 'draw_custom_sketch', 'scan_bist', 'get_data_health',
+  // v7.6: derin veri + geçmiş testi araçları da sıkı timeframe denetiminden geçer.
+  'test_signal', 'get_indicator_series', 'measure',
 ]);
 
 /**
@@ -473,8 +674,8 @@ function timeframeGuard(args = {}) {
 const okData = (data, meta = {}, warnings = []) => okEnvelope(data, meta, warnings);
 const failData = (error, extra = {}, meta = {}, warnings = []) => failEnvelope(error, extra, meta, warnings);
 
-const SKETCH_KINDS = new Set(['zone', 'line', 'level', 'arrow', 'note', 'path', 'channel', 'fib', 'scenario']);
-const KIND_ALIAS = { box: 'zone', rect: 'zone', trend: 'line', hline: 'level', hray: 'level', polyline: 'path', fibonacci: 'fib' };
+const SKETCH_KINDS = new Set(['zone', 'line', 'level', 'arrow', 'note', 'path', 'channel', 'fib', 'scenario', 'measure', 'highlight']);
+const KIND_ALIAS = { box: 'zone', rect: 'zone', trend: 'line', hline: 'level', hray: 'level', polyline: 'path', fibonacci: 'fib', range: 'highlight', measurement: 'measure' };
 
 const activeAssetOf = (st) => {
   const raw = st?.activeAsset;
@@ -600,6 +801,33 @@ function validateSketch(args, bars = null, tf = 'D', phoneBarsAvailable = null) 
         });
         return;
       }
+    }
+    // v7.6: measure iki nokta ister; highlight bir aralık ister.
+    if (kind === 'measure') {
+      const pts = [it?.from, it?.to, ...(Array.isArray(it?.points) ? it.points : [])].filter(Boolean);
+      if (pts.length < 2) {
+        failures.push({
+          index, kind, field: `items[${index}]`, reason: 'measure_needs_two_points', code: 'measure_needs_two_points',
+          barsAvailable: n, timeframe: tf,
+          hint: 'Ölçüm için from ve to noktaları (veya 2 elemanlı points) verin; etiket (% ve bar) telefonda otomatik hesaplanır.',
+          example: { kind: 'measure', from: { bar: 120, price: 300 }, to: { bar: 160, price: 330 }, label: 'Hareket' },
+        });
+        return;
+      }
+    }
+    if (kind === 'highlight') {
+      const hasRange = (it?.from != null && it?.to != null) || (it?.fromBar != null && it?.toBar != null) || (it?.fromTime != null && it?.toTime != null);
+      if (!hasRange) {
+        failures.push({
+          index, kind, field: `items[${index}]`, reason: 'highlight_needs_range', code: 'highlight_needs_range',
+          barsAvailable: n, timeframe: tf,
+          hint: 'Vurgulama için from/to (bar veya time nesnesi) ya da fromBar/toBar verin.',
+          example: { kind: 'highlight', fromBar: 140, toBar: 165, label: 'Kırılım bölgesi' },
+        });
+        return;
+      }
+      if (it?.fromBar != null) checkBar({ bar: it.fromBar }, `items[${index}].fromBar`, index, kind);
+      if (it?.toBar != null) checkBar({ bar: it.toBar }, `items[${index}].toBar`, index, kind);
     }
     processed++;
     const copy = { ...it, kind };
@@ -766,10 +994,48 @@ async function executeToolRaw(name, args = {}, ctx = {}) {
     tfRequested = g.requested;
     args = { ...args, timeframe: g.tf };
   }
-  const analyzeFor = async (symbol, timeframe) => {
-    const { asset, tf, bars } = await getBars(symbol, timeframe, ANALYSIS_LIMIT, mOpts);
-    const clean = cleanTail(analysisBars(bars, tf));
-    return { asset, tf, bars: clean.bars, clean, rawBars: bars };
+  // v7.6: geçmişte analiz (asOf). Kesme TEMİZ KAPANMIŞ seride yapılır — gelecek bar motora girmez (look-ahead yok).
+  const asOfError = (msg) => { const e = new Error(msg); e.code = 'invalid_value'; return e; };
+  const resolveAsOfIndex = (cleanBars, args) => {
+    if (!cleanBars.length) return null;
+    if (args?.asOfTime != null) {
+      const t = typeof args.asOfTime === 'number' ? args.asOfTime : Date.parse(args.asOfTime);
+      if (!Number.isFinite(t)) throw asOfError('asOfTime geçersiz (ISO tarih veya epoch ms verin).');
+      let idx = -1;
+      for (let i = 0; i < cleanBars.length; i++) { if (cleanBars[i].time <= t) idx = i; else break; }
+      if (idx < 0) throw asOfError('asOfTime, çekilen serinin ilk barından eski.');
+      return idx;
+    }
+    if (args?.asOfBar != null) {
+      const bi = Number(args.asOfBar);
+      if (!Number.isInteger(bi) || bi < 0) throw asOfError('asOfBar negatif olmayan tam sayı olmalı.');
+      if (bi >= cleanBars.length) throw asOfError(`asOfBar ${bi}, temiz bar sayısını (${cleanBars.length}) aşıyor; asOfTime ile veya daha derin istekle deneyin.`);
+      return bi;
+    }
+    return null;
+  };
+  const analyzeFor = async (symbol, timeframe, args = {}) => {
+    const hasAsOf = args?.asOfBar != null || args?.asOfTime != null;
+    let fetchLimit = ANALYSIS_LIMIT;
+    if (args?.asOfTime != null) fetchLimit = barsCapFor(timeframe);
+    else if (Number.isFinite(Number(args?.asOfBar))) {
+      fetchLimit = Math.min(barsCapFor(timeframe), Math.max(ANALYSIS_LIMIT, Math.round(Number(args.asOfBar)) + 30));
+    }
+    const { asset, tf, bars } = await getBars(symbol, timeframe, fetchLimit, mOpts);
+    const fullClean = cleanTail(analysisBars(bars, tf));
+    const idx = hasAsOf ? resolveAsOfIndex(fullClean.bars, args) : null;
+    if (idx == null) return { asset, tf, bars: fullClean.bars, clean: fullClean, rawBars: bars, asOfInfo: null };
+    const sliced = fullClean.bars.slice(0, idx + 1);
+    const clean = { ...fullClean, bars: sliced };
+    const asOfInfo = {
+      barIndex: idx,
+      barTime: new Date(sliced.at(-1).time).toISOString(),
+      closeTime: new Date(barCloseEstimate(sliced.at(-1).time, tf, asset.market === 'BIST')).toISOString(),
+      barsExcludedAfter: fullClean.bars.length - sliced.length,
+      requested: { asOfBar: args.asOfBar ?? null, asOfTime: args.asOfTime ?? null },
+    };
+    clean.asOfInfo = asOfInfo;
+    return { asset, tf, bars: sliced, clean, rawBars: bars, asOfInfo };
   };
   const warnSynthetic = (clean) => clean.syntheticBarsExcluded
     ? [`${clean.syntheticBarsExcluded} adet sıfır hacimli yer tutucu bar göstergelerden çıkarıldı.`] : [];
@@ -915,7 +1181,19 @@ async function executeToolRaw(name, args = {}, ctx = {}) {
     }
     if (name === 'get_quote') return okData(await getQuote(args.symbol, mOpts));
     if (name === 'get_candles') {
-      const { asset, tf, bars } = await getBars(args.symbol, args.timeframe, args.limit, mOpts);
+      const parseWin = (v) => {
+        if (v == null || v === '') return null;
+        const t = typeof v === 'number' ? v : Date.parse(v);
+        return Number.isFinite(t) ? t : Number.NaN;
+      };
+      const winFrom = parseWin(args.from), winTo = parseWin(args.to);
+      if (Number.isNaN(winFrom) || Number.isNaN(winTo)) {
+        return failData('from/to geçersiz (ISO tarih veya epoch ms verin).', { tool: name, code: 'invalid_value', reason: 'bad_window' });
+      }
+      if (winFrom != null && winTo != null && winFrom >= winTo) {
+        return failData('from, to alanından küçük olmalı.', { tool: name, code: 'invalid_value', reason: 'bad_window' });
+      }
+      const { asset, tf, bars, window } = await getBars(args.symbol, args.timeframe, args.limit, { ...mOpts, fromMs: winFrom, toMs: winTo });
       const clean = cleanTail(bars);
       return okData({
         symbol: asset.id, timeframe: tf, timeframeRequested: tfRequested,
@@ -927,6 +1205,14 @@ async function executeToolRaw(name, args = {}, ctx = {}) {
         seriesLength: bars.length,
         loadedBars: null,
         candles: bars,
+        // v7.6: istenen pencere ve Yahoo kırpması (varsa) dürüstçe bildirilir.
+        window: window ? {
+          from: new Date(window.fromMs).toISOString(),
+          to: new Date(window.toMs).toISOString(),
+          requestedFrom: winFrom != null ? new Date(winFrom).toISOString() : null,
+          requestedTo: winTo != null ? new Date(winTo).toISOString() : null,
+        } : null,
+        windowClamped: Boolean(window && winFrom != null && bars.length && bars[0].time > winFrom),
         // BOR-24: bulut serisinin sınırları (telefon bar indeksiyle karıştırılmasın).
         series: {
           source: 'cloud', barIndexBase: 'cloud', timeframe: tf,
@@ -938,7 +1224,7 @@ async function executeToolRaw(name, args = {}, ctx = {}) {
       }, {}, clean.syntheticBarsExcluded ? [`${clean.syntheticBarsExcluded} adet sıfır hacimli yer tutucu bar tespit edildi; göstergeler bunları kullanmaz.`] : []);
     }
     // Tüm teknik analiz araçları aynı kapanmış, yer tutuculardan arındırılmış 220 mumluk seriyi kullanır.
-    const analyze = () => analyzeFor(args.symbol, args.timeframe);
+    const analyze = () => analyzeFor(args.symbol, args.timeframe, args);
     if (name === 'get_scorecard') {
       const { asset, tf, bars, clean, rawBars } = await analyze();
       const sc = scorecard(bars);
@@ -1007,6 +1293,161 @@ async function executeToolRaw(name, args = {}, ctx = {}) {
         meta: analysisMeta(bars, { tf, clean, rawBars, scorecard: sc, isBist: asset.market === 'BIST' }),
       }, {}, warnSynthetic(clean));
     }
+    // ---------- v7.6: geçmiş testi + ölçüm + kesişim ----------
+    if (name === 'test_signal' || name === 'get_indicator_series' || name === 'measure' || name === 'get_confluence') {
+      if (!String(args.symbol ?? '').trim()) {
+        return failData('symbol gerekli.', {
+          tool: name, code: 'invalid_value', reason: 'missing_symbol',
+          errorInfo: errorContract('invalid_value'),
+          hint: 'Ör: {"symbol":"THYAO","timeframe":"D"}',
+        });
+      }
+    }
+    if (name === 'test_signal') {
+      const { asset, tf, bars: raw } = await getBars(args.symbol, args.timeframe, args.limit ?? 800, mOpts);
+      const clean = cleanTail(closedBars(raw, tf));
+      let result;
+      try {
+        result = runSignalTest(clean.bars, { rule: args.rule, horizonBars: args.horizonBars, direction: args.direction });
+      } catch (e) {
+        return failData(e?.message || 'Kural geçersiz.', {
+          tool: name, code: 'signal_rule_invalid', reason: 'signal_rule_invalid',
+          errorInfo: errorContract('signal_rule_invalid'),
+          variables: SIGNAL_VARIABLES, templates: Object.keys(SIGNAL_TEMPLATES),
+          hint: 'Şablon adı verin ya da değişkenler içinden ifade yazın (ör. \"cross(close, ema50) AND rsi14 < 70\").',
+        }, { symbol: asset.id, timeframe: tf });
+      }
+      const sc = scorecard(clean.bars);
+      return okData({
+        symbol: asset.id, name: asset.name, timeframe: tf, timeframeRequested: tfRequested,
+        barsAvailable: clean.bars.length,
+        ...result,
+        asOf: clean.bars.length ? new Date(barCloseEstimate(clean.bars.at(-1).time, tf, asset.market === 'BIST')).toISOString() : null,
+        asOfConvention: asset.market === 'BIST' ? 'bist_session_close' : 'bar_close',
+        meta: analysisMeta(clean.bars, { tf, clean, scorecard: sc, isBist: asset.market === 'BIST' }),
+      }, {}, warnSynthetic(clean));
+    }
+    if (name === 'get_indicator_series') {
+      const requested = (Array.isArray(args.indicators) && args.indicators.length ? args.indicators : ['rsi14', 'ema50', 'macd', 'atr14']).map(String);
+      const invalid = requested.filter((x) => !SIGNAL_VARIABLES.includes(x));
+      if (invalid.length) {
+        return failData(`Bilinmeyen indikatör: ${invalid.join(', ')}.`, {
+          tool: name, code: 'invalid_value', reason: 'unknown_indicator', allowed: SIGNAL_VARIABLES,
+          hint: 'indicators listesinden seçin.',
+        });
+      }
+      const { asset, tf, bars: raw } = await getBars(args.symbol, args.timeframe, args.limit ?? 500, mOpts);
+      const clean = cleanTail(closedBars(raw, tf));
+      const bars = clean.bars;
+      const series = buildSeries(bars);
+      const tailN = Math.min(250, Math.max(5, Math.round(Number(args.tail) || 50)));
+      const out = {};
+      for (const key of requested) {
+        const vals = series[key] ?? [];
+        const finite = vals.filter((v) => v != null && Number.isFinite(v));
+        const tailIdx = [];
+        for (let i = vals.length - 1; i >= 0 && tailIdx.length < tailN; i--) {
+          if (vals[i] != null && Number.isFinite(vals[i])) tailIdx.push(i);
+        }
+        tailIdx.reverse();
+        out[key] = {
+          last: vals.at(-1) != null && Number.isFinite(vals.at(-1)) ? round(vals.at(-1)) : null,
+          min: finite.length ? round(Math.min(...finite)) : null,
+          max: finite.length ? round(Math.max(...finite)) : null,
+          tail: tailIdx.map((i) => ({ time: new Date(bars[i].time).toISOString(), value: round(vals[i]) })),
+          divergence: divergenceOf(bars, vals),
+        };
+      }
+      return okData({
+        symbol: asset.id, name: asset.name, timeframe: tf, timeframeRequested: tfRequested,
+        barsAvailable: bars.length, tail: tailN, indicators: out,
+        asOf: bars.length ? new Date(barCloseEstimate(bars.at(-1).time, tf, asset.market === 'BIST')).toISOString() : null,
+        asOfConvention: asset.market === 'BIST' ? 'bist_session_close' : 'bar_close',
+        note: 'Değerler bulut motorundan hesaplanır; native grafik indikatörünün sayı değeri okunamaz.',
+        meta: analysisMeta(bars, { tf, clean, isBist: asset.market === 'BIST' }),
+      }, {}, warnSynthetic(clean));
+    }
+    if (name === 'measure') {
+      const needBar = Math.max(Number(args.from?.bar ?? args.from?.index ?? 0) || 0, Number(args.to?.bar ?? args.to?.index ?? 0) || 0);
+      const lim = Math.min(barsCapFor(args.timeframe), Math.max(Number(args.limit) || 800, needBar + 30));
+      const { asset, tf, bars: raw } = await getBars(args.symbol, args.timeframe, lim, mOpts);
+      const clean = cleanTail(closedBars(raw, tf));
+      let m;
+      try {
+        m = signalMeasureMove(clean.bars, { from: args.from, to: args.to });
+      } catch (e) {
+        return failData(e?.message || 'Ölçüm yapılamadı.', {
+          tool: name, code: 'invalid_value', reason: 'measure_failed',
+          errorInfo: errorContract('invalid_value'),
+          barsAvailable: clean.bars.length,
+          hint: 'from/to için {bar, price?} veya {time, price?} verin; bar indeksi bu seridedir (seriesBase sınırlarına bakın).',
+        }, { symbol: asset.id, timeframe: tf });
+      }
+      return okData({
+        symbol: asset.id, name: asset.name, timeframe: tf, timeframeRequested: tfRequested,
+        barsAvailable: clean.bars.length,
+        seriesBase: {
+          barIndexBase: 'cloud-clean',
+          firstBarTime: clean.bars.length ? new Date(clean.bars[0].time).toISOString() : null,
+          lastBarTime: clean.bars.length ? new Date(clean.bars.at(-1).time).toISOString() : null,
+        },
+        ...m,
+        asOf: clean.bars.length ? new Date(barCloseEstimate(clean.bars.at(-1).time, tf, asset.market === 'BIST')).toISOString() : null,
+        asOfConvention: asset.market === 'BIST' ? 'bist_session_close' : 'bar_close',
+        meta: analysisMeta(clean.bars, { tf, clean, isBist: asset.market === 'BIST' }),
+      }, {}, warnSynthetic(clean));
+    }
+    if (name === 'get_confluence') {
+      const rawTfs = Array.isArray(args.timeframes) && args.timeframes.length ? args.timeframes : ['D', '60', '15'];
+      const tfs = [];
+      for (const x of rawTfs.slice(0, 5)) {
+        const r = resolveTf(x);
+        if (!r) {
+          return failData(`Geçersiz zaman dilimi: ${x}`, {
+            tool: name, code: 'invalid_timeframe', reason: 'invalid_enum', field: 'timeframes',
+            value: String(x), allowed: ALLOWED_TIMEFRAMES,
+          }, { symbol: String(args.symbol ?? '').toUpperCase() });
+        }
+        if (!tfs.includes(r)) tfs.push(r);
+      }
+      const perTimeframe = [];
+      const zonesByTf = [];
+      let mainAsset = null;
+      let firstAn = null;
+      for (const tf of tfs) {
+        const an = await analyzeFor(args.symbol, tf);
+        if (!firstAn) firstAn = an;
+        mainAsset = an.asset;
+        const z = zoneSet(an.bars, { tf });
+        const sc = scorecard(an.bars);
+        const alignment = sc && sc.score >= 55 ? 'bullish' : sc && sc.score <= 45 ? 'bearish' : 'neutral';
+        perTimeframe.push({
+          timeframe: tf, barsAvailable: an.bars.length,
+          score: sc?.score ?? null, scoreLabel: sc?.label ?? null, alignment,
+          zones: z.zones.map((x) => ({ side: x.side, low: x.low, high: x.high, touches: x.touches, zoneId: x.zoneId })),
+        });
+        zonesByTf.push({ tf, zones: z.zones });
+      }
+      const clusters = confluenceClusters(zonesByTf);
+      const counts = {};
+      for (const p of perTimeframe) counts[p.alignment] = (counts[p.alignment] ?? 0) + 1;
+      const dominant = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+      const multi = clusters.filter((c) => c.tfCount > 1);
+      return okData({
+        symbol: mainAsset?.id ?? String(args.symbol ?? '').toUpperCase(),
+        name: mainAsset?.name ?? null,
+        timeframes: tfs,
+        perTimeframe,
+        clusters,
+        multiTfClusters: multi.length,
+        strongestCluster: multi[0] ?? null,
+        alignmentSummary: { counts, dominant, note: 'Skor >=55 bullish, <=45 bearish sayılır; bu bir hesaplayıcı özetidir, yatırım tavsiyesi değildir.' },
+        asOf: firstAn?.bars.length ? new Date(barCloseEstimate(firstAn.bars.at(-1).time, firstAn.tf, mainAsset?.market === 'BIST')).toISOString() : null,
+        asOfConvention: mainAsset?.market === 'BIST' ? 'bist_session_close' : 'bar_close',
+        meta: firstAn ? analysisMeta(firstAn.bars, { tf: firstAn.tf, clean: firstAn.clean, rawBars: firstAn.rawBars, isBist: mainAsset?.market === 'BIST' }) : {},
+      }, { source: 'Borsam çoklu-TF bölge motoru' });
+    }
+
     if (name === 'scan_bist') {
       // BOR-02/BOR-03/BOR-31: universe + preset + filtreler sıkı doğrulanır (sessiz varsayılan yok).
       const req = validateScanRequest({ universe: args.universe, preset: args.preset, filters: args });
@@ -1336,10 +1777,76 @@ async function executeToolRaw(name, args = {}, ctx = {}) {
       }, { source: 'Borsam Telefon Grafik Köprüsü', barsAvailable: effBars ?? null }, warnings);
     }
 
+    // ---------- v7.6: göz / görünüm / replay / indikatör / Pine ----------
+    if (name === 'get_chart_state' || name === 'set_viewport' || name === 'manage_replay') {
+      const res = await phoneCall(name, args, 20_000);
+      if (res?.ok === false) {
+        return failData(res.error || `${name} başarısız.`, {
+          ...res, tool: name, ...(res.code ? { code: res.code } : {}),
+        }, { source: 'Borsam Telefon Grafik Köprüsü', symbol: res?.symbol ?? null, timeframe: res?.timeframe ?? null });
+      }
+      return okData(res, {
+        source: 'Borsam Telefon Grafik Köprüsü', symbol: res?.symbol ?? null,
+        timeframe: res?.timeframe ?? null,
+        barsAvailable: Number.isFinite(Number(res?.barsAvailable)) ? Number(res.barsAvailable) : null,
+      });
+    }
+    if (name === 'manage_indicators') {
+      const res = await phoneCall('manage_indicators', args, 20_000);
+      if (res?.ok === false) {
+        return failData(res.error || 'İndikatör işlemi reddedildi.', {
+          ...res, tool: name, code: res.code ?? 'invalid_value',
+          errorInfo: errorContract(res.code ?? 'invalid_value'),
+        }, { source: 'Borsam Telefon Grafik Köprüsü', symbol: res?.symbol ?? null, timeframe: res?.timeframe ?? null });
+      }
+      return okData(res, { source: 'Borsam Telefon Grafik Köprüsü', symbol: res?.symbol ?? null, timeframe: res?.timeframe ?? null, barsAvailable: Number.isFinite(Number(res?.barsAvailable)) ? Number(res.barsAvailable) : null });
+    }
+    if (name === 'run_pine') {
+      if (!String(args.code ?? '').trim()) {
+        return failData('code gerekli.', { tool: name, code: 'invalid_value', reason: 'missing_code', errorInfo: errorContract('invalid_value') });
+      }
+      const res = await phoneCall('run_pine', { code: args.code, capture: args.capture !== false, seriesKeys: args.seriesKeys ?? null }, 45_000);
+      if (res?.ok === false) {
+        return failData(res.error || 'Pine koşumu başarısız.', {
+          tool: name,
+          code: res.code ?? 'pine_failed', reason: res.reason ?? 'pine_failed',
+          errorInfo: errorContract(res.code ?? 'pine_failed'),
+          ...(res.context ? { context: res.context } : {}),
+          ...(res.scriptId ? { scriptId: res.scriptId } : {}),
+          hint: 'Hata mesajını okuyup kodu düzeltin; aynı kodu aynen tekrarlamayın (döngü koruması devreye girer).',
+        }, { source: 'Borsam Telefon Grafik Köprüsü', symbol: res?.symbol ?? null, timeframe: res?.timeframe ?? null });
+      }
+      const { capture: capImg, ...rest } = res ?? {};
+      const env = okData(rest, {
+        source: 'Borsam Telefon Grafik Köprüsü', symbol: res?.symbol ?? null,
+        timeframe: res?.timeframe ?? null,
+        barsAvailable: Number.isFinite(Number(res?.barsAvailable)) ? Number(res.barsAvailable) : null,
+      });
+      if (capImg && typeof capImg.base64 === 'string' && capImg.base64.length > 0) {
+        return {
+          content: [
+            { type: 'image', data: capImg.base64, mimeType: capImg.mimeType || 'image/jpeg' },
+            ...env.content,
+          ],
+        };
+      }
+      return env;
+    }
+    if (name === 'get_pine_output') {
+      const res = await phoneCall('get_pine_output', args, 20_000);
+      if (res?.ok === false) {
+        return failData(res.error || 'Pine çıktısı alınamadı.', {
+          ...res, tool: name, code: res.code ?? 'pine_failed',
+          errorInfo: errorContract(res.code ?? 'pine_failed'),
+        }, { source: 'Borsam Telefon Grafik Köprüsü', symbol: res?.symbol ?? null, timeframe: res?.timeframe ?? null });
+      }
+      return okData(res, { source: 'Borsam Telefon Grafik Köprüsü', symbol: res?.symbol ?? null, timeframe: res?.timeframe ?? null });
+    }
+
     const res = await phoneCall(name, args, 18_000);
     return okData(res, { source: 'Borsam Telefon Grafik Köprüsü' });
   } catch (e) {
-    return failEnvelope(e.message || String(e), { tool: name });
+    return failEnvelope(e.message || String(e), { tool: name, ...(e?.code ? { code: e.code } : {}) });
   }
 }
 

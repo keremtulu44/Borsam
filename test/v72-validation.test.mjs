@@ -389,7 +389,7 @@ test('P2: barsAvailable aktif timeframe\'e göre doğrulanır; eksik channel nee
 
 test('P3: sürüm ve gözlemlenebilirlik alanları tüm uçlarda ayrı ve tutarlı (v7.3.0 / build 14 / schema 2026-12-25.v6)', async () => {
   const env = makeEnv();
-  assert.equal(MCP_TOOLS.length, 29);
+  assert.equal(MCP_TOOLS.length, 39);
   const h = await worker.fetch(new Request(`${BASE}/health`), env);
   const hj = await h.json();
   assert.equal(hj.version, WORKER_VERSION);

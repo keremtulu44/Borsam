@@ -45,11 +45,11 @@ function phoneStub({ drawResult = null } = {}) {
 const parse = (res) => JSON.parse(res.content.find((c) => c.type === 'text').text);
 
 test('AGENT-C1: tools/list her araçta title + annotations + outputSchema taşır', async () => {
-  assert.equal(MCP_TOOLS.length, 29);
+  assert.equal(MCP_TOOLS.length, 39);
   assert.equal(MCP_TOOLS_PUBLIC.length, MCP_TOOLS.length);
   const rpc = await handleMcpJsonRpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { role: 'readonly' });
   const tools = rpc.result.tools;
-  assert.equal(tools.length, 29);
+  assert.equal(tools.length, 39);
   for (const t of tools) {
     assert.ok(t.title && typeof t.title === 'string', `${t.name}: title yok`);
     assert.ok(t.annotations, `${t.name}: annotations yok`);
