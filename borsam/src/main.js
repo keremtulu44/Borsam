@@ -361,11 +361,17 @@ async function ensureChart(targetId = activeAssetId) {
       watermark: false,
       topbar: { left: ['timeframes', 'style', 'undo-redo'], right: ['screenshot'] },
       drawings: { clearOnSymbolChange: true },
+      // v7.6.1: son fiyat çizgisi canlı-bar easing'i yüzünden mum kapanışından ayrılıyordu — easing kapalı.
+      animations: { liveBar: 0 },
     });
     keepEditorOpen($('chart'));
     loadedScope = storeKey();
     auto = new AutoDraw(chart, load(`auto.${storeKey()}`, {}));
     cursor = new DrawCursor(chart, $('chart'), { calm });
+    // v7.6.1: kayıtlı grafik ayarlarındaki "son fiyatı canlandır" (animLiveBar) açılışta
+    // fiyat çizgisini mum kapanışından ayırıyordu (çizgi yumuşatılmış, mum gerçek değerden
+    // çizilir; animator durunca fark kalıcılaşır). Açılışta deterministik kapat.
+    try { chart()?.renderer?.set?.('animLiveBar', 0); } catch { /* renderer hazır değilse forceFramePaint koruması var */ }
 
     for (const ev of ['drawing:created', 'drawing:edited', 'drawing:removed', 'drawing:history']) {
       chart().on(ev, keep);

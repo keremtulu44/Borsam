@@ -6,7 +6,7 @@ on:
       surum:
         description: 'Sürüm kodu (SURUM)'
         required: true
-        default: '15'
+        default: '16'
   push:
     paths:
       - 'borsam/**'
@@ -25,7 +25,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'  # Capacitor CLI 9 Node >=24 istiyor (22'de cap sync fatal veriyordu)
 
       - name: Android SDK (cmdline-tools) kur
         run: |
@@ -63,7 +63,7 @@ jobs:
       - name: Gradle debug APK
         working-directory: borsam/android
         env:
-          SURUM: ${{ inputs.surum || '15' }}
+          SURUM: ${{ inputs.surum || '16' }}
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --stacktrace
@@ -71,6 +71,6 @@ jobs:
       - name: APK artifact yükle
         uses: actions/upload-artifact@v4
         with:
-          name: borsam-apk-surum${{ inputs.surum || '15' }}
+          name: borsam-apk-surum${{ inputs.surum || '16' }}
           path: borsam/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

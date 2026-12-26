@@ -1,7 +1,7 @@
 // Borsam MCP Worker & Android App sürüm / şema / derleme meta verisi (P3).
-export const APP_VERSION = '7.6.0';
-export const WORKER_VERSION = '7.6.0';
-export const APP_BUILD = 15;
+export const APP_VERSION = '7.6.1';
+export const WORKER_VERSION = '7.6.1';
+export const APP_BUILD = 16;
 export const SCHEMA_VERSION = '2026-12-26.v7';
 export const MIN_COMPAT_APP_VERSION = '7.0';
 
@@ -19,6 +19,16 @@ export const RELEASE_NOTES = {
 };
 
 export const CHANGELOG = [
+  {
+    version: '7.6.1',
+    build: APP_BUILD,
+    schemaVersion: SCHEMA_VERSION,
+    date: '2026-12-26',
+    summary: 'Düzeltme: son fiyat çizgisi artık mum kapanışından ayrılmıyor (canlı-bar easing kapatıldı; kayıtlı ayarlarda açıksa açılışta ve her boyamada eşitleniyor).',
+    changes: [
+      'FIX: Vela "son fiyatı canlandır" (animLiveBar) kayıtlı grafik ayarlarından açılabiliyordu; boyama anında son bar yumuşatılmış değerlerle değiştiği için fiyat çizgisi mum kapanışından kopuyordu (çizgi eski/yumuşatılmış kapanışta, mum gerçek değerde duruyordu). Artık açılışta ve her forceFramePaint boyamasında devre dışı bırakılıp eşitleniyor; animator boyama sonrası yeniden başlatılıyor.',
+    ],
+  },
   {
     version: '7.6.0',
     build: APP_BUILD,

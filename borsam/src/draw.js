@@ -1430,10 +1430,20 @@ export class AutoDraw {
     try {
       const rr = this.getChart()?.renderer?.renderer;
       if (!rr) return false;
-      if (rr.animator?.active) rr.animator.stop?.();
+      const wasActive = !!rr.animator?.active;
+      if (wasActive) rr.animator.stop?.();
+      // v7.6.1: canlı-bar easing'i (animLiveBar) açıkken boyama anında son bar "yumuşatılmış"
+      // değerlerle değiştirilir; mumlar gerçek değerlerden, fiyat çizgisi yumuşatılmış
+      // değerden çizildiği için çizgi mum kapanışından ayrılıyordu. Easing'i kapatıp eşitliyoruz.
+      try {
+        rr.animLiveBar?.set?.(0);
+        const lb = rr.bars?.at?.(-1);
+        if (lb) rr.syncLiveEase?.(lb);
+      } catch { /* yoksay */ }
       rr.computeScales?.();
       rr.paintData?.();
       rr.userDrawings?.render?.();
+      if (wasActive) rr.animator.start?.();
       return true;
     } catch { return false; }
   }
