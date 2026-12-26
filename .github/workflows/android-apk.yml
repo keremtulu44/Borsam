@@ -42,16 +42,14 @@ jobs:
         continue-on-error: true
         run: yes | sdkmanager --licenses > /dev/null 2>&1 || true
 
-      - name: Platform + build-tools kur (android-36 stable)
+      - name: Platform + build-tools kur (android-37; androidx 2026 compileSdk 37 istiyor)
         run: |
-          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          sdkmanager "platform-tools" || true
+          sdkmanager "platforms;android-37" "build-tools;37.0.0" \
+            || sdkmanager --channel=3 "platforms;android-37" "build-tools;37.0.0" \
+            || sdkmanager --channel=2 "platforms;android-37" "build-tools;37.0.0"
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" || true
           sdkmanager --list_installed | grep -E "platforms|build-tools" || true
-
-      - name: CI kopyasında SDK 37 -> 36 (preview SDK CI'da yok; minSdk aynı)
-        working-directory: borsam
-        run: |
-          sed -i 's/compileSdkVersion = 37/compileSdkVersion = 36/; s/targetSdkVersion = 37/targetSdkVersion = 36/' android/variables.gradle
-          grep -E "compileSdkVersion|targetSdkVersion" android/variables.gradle
 
       - name: Web derle + Capacitor sync
         working-directory: borsam
@@ -66,8 +64,6 @@ jobs:
           SURUM: ${{ inputs.surum || '16' }}
         run: |
           chmod +x gradlew
-          # cap sync variables.gradle'i 37'ye geri alıyorsa diye sed'i burada da uygula
-          sed -i 's/compileSdkVersion = 37/compileSdkVersion = 36/; s/targetSdkVersion = 37/targetSdkVersion = 36/' variables.gradle
           grep -E "compileSdkVersion|targetSdkVersion" variables.gradle
           set -o pipefail
           ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/gradle.log"
