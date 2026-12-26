@@ -2,18 +2,20 @@
 // Açık: /health, /llms.txt, /llms-full.txt, /guide, /openapi.json
 // Korumalı (Bearer Token): POST /mcp, /api/*, WSS /ws/phone
 import { PhoneRelay } from './relay-do.js';
-import { handleMcpJsonRpc, runTool } from './mcp.js';
-import { buildLlmsTxt, buildLlmsFull, buildGuideHtml, buildOpenApi } from './guide.js';
+import { handleMcpJsonRpc, runTool, MCP_TOOLS } from './mcp.js';
+import { AGENT_LIMITS, CONTRACT_VERSION, agentContract } from './lib/agent.js';
+import { buildLlmsTxt, buildLlmsFull, buildGuideHtml, buildOpenApi, buildSkillMd } from './guide.js';
 import { scanBist, validateScanRequest, resolveTf } from './market.js';
 import { bistStatus } from './lib/market-status.js';
-import { versionInfo } from './lib/version.js';
+import { versionInfo, CHANGELOG, WORKER_VERSION, APP_VERSION, APP_BUILD, SCHEMA_VERSION } from './lib/version.js';
 
 export { PhoneRelay };
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, Accept, Mcp-Session-Id',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, Accept, Mcp-Session-Id, MCP-Protocol-Version',
+  'Access-Control-Expose-Headers': 'Mcp-Session-Id, MCP-Protocol-Version',
 };
 
 const withCors = (res) => {
@@ -57,6 +59,26 @@ async function authRole(request, env, allowQueryToken = false) {
   if (isFull) return 'full';
   if (isRo) return 'readonly';
   return null;
+}
+
+/**
+ * v7.5.0: oturum defteri anahtarı. İstemci Mcp-Session-Id gönderirse o (sanitize edilmiş),
+ * yoksa Authorization başlığının SHA-256 öneki kullanılır — ham token hiçbir yerde tutulmaz.
+ */
+async function sessionKeyFor(request) {
+  const raw = (request.headers.get('Mcp-Session-Id') || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 48);
+  const auth = request.headers.get('Authorization') || '';
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(auth));
+  const tok = [...new Uint8Array(digest).slice(0, 8)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return `${raw ? `h-${raw}` : 's'}-${tok}`;
+}
+
+/** MCP Streamable HTTP oturum başlıkları (istemci aynı oturumu sürdürebilsin). */
+function withSession(res, sessionId) {
+  const h = new Headers(res.headers);
+  if (sessionId) h.set('Mcp-Session-Id', sessionId);
+  h.set('MCP-Protocol-Version', '2025-06-18');
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
 }
 
 function getRelayStub(env) {
@@ -117,7 +139,28 @@ export default {
         fetchedAt: new Date().toISOString(),
         bist: bistStatus(),
         phone: ps,
+        agent: {
+          contractVersion: CONTRACT_VERSION,
+          tools: MCP_TOOLS.length,
+          readOnlyTools: MCP_TOOLS.filter((t) => !t.mutating && t.group !== 'phone').length,
+          phoneTools: MCP_TOOLS.filter((t) => t.group === 'phone').length,
+          budgetsPerMinute: {
+            read: AGENT_LIMITS.readCostPerMinute,
+            phone: AGENT_LIMITS.phoneCostPerMinute,
+            scan: AGENT_LIMITS.scanCostPerMinute,
+          },
+          dedupe: { readReuseMs: AGENT_LIMITS.readReuseMs, mutationCooldownMs: AGENT_LIMITS.mutationCooldownMs },
+          loopGuard: { threshold: AGENT_LIMITS.failureLoopThreshold, windowMs: AGENT_LIMITS.failureLoopWindowMs },
+          contractUrl: `${origin}/contract.json`,
+        },
       });
+    }
+    // v7.5.0: dışarıdaki ajanların tek istekle alabileceği skill belgesi (yeni yetki vermez).
+    if (p === '/skill.md' || p === '/skill') {
+      return withCors(new Response(buildSkillMd(origin), {
+        status: 200,
+        headers: { 'Content-Type': 'text/markdown; charset=utf-8', 'Cache-Control': 'public, max-age=300' },
+      }));
     }
     if (p === '/llms.txt') {
       return withCors(new Response(buildLlmsTxt(origin), { headers: { 'Content-Type': 'text/plain; charset=utf-8' } }));
@@ -129,6 +172,10 @@ export default {
       return withCors(new Response(buildGuideHtml(origin), { headers: { 'Content-Type': 'text/html; charset=utf-8' } }));
     }
     if (p === '/openapi.json') return json(buildOpenApi(origin));
+    // v7.5.0: makine-okur ajan sözleşmesi (token gerekmez; gizli veri içermez).
+    if (p === '/contract.json') return json(agentContract({ tools: MCP_TOOLS, origin }), 200);
+    // v7.5.0: sürüm geçmişi artık araç yanıtlarında değil, burada (ajan bağlamı şişmesin).
+    if (p === '/changelog') return json({ ok: true, version: WORKER_VERSION, appVersion: APP_VERSION, build: APP_BUILD, schemaVersion: SCHEMA_VERSION, changelog: CHANGELOG }, 200);
 
     // ---------- Telefon WebSocket Köprüsü (yalnız tam MCP_TOKEN) ----------
     if (p === '/ws/phone') {
@@ -149,7 +196,8 @@ export default {
       return withCors(Response.json(body, { status: 401, headers: { 'WWW-Authenticate': 'Bearer realm="borsam"' } }));
     }
 
-    const ctx = { origin, role, phoneCall, phoneStatus, fetchFn: env?.FETCH_FN ?? null };
+    const sessionId = await sessionKeyFor(request);
+    const ctx = { origin, role, sessionId, phoneCall, phoneStatus, fetchFn: env?.FETCH_FN ?? null };
 
     // MCP Streamable HTTP (JSON-RPC 2.0, tekil + batch istekler)
     if (p === '/mcp') {
@@ -159,12 +207,12 @@ export default {
       if (Array.isArray(body)) {
         if (!body.length) return json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Boş batch isteği.' } }, 400);
         const results = (await Promise.all(body.map((item) => handleMcpJsonRpc(item, ctx)))).filter((r) => r !== null);
-        if (!results.length) return withCors(new Response(null, { status: 202 }));
-        return json(results);
+        if (!results.length) return withSession(withCors(new Response(null, { status: 202 })), sessionId);
+        return withSession(json(results), sessionId);
       }
       const resp = await handleMcpJsonRpc(body, ctx);
-      if (resp === null) return withCors(new Response(null, { status: 202 }));
-      return json(resp);
+      if (resp === null) return withSession(withCors(new Response(null, { status: 202 })), sessionId);
+      return withSession(json(resp), sessionId);
     }
 
     // Sade REST Uçları (/api/*)

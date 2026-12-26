@@ -1,8 +1,30 @@
-# Borsam v7.4.0 / APK 12.0 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
+# Borsam v7.5.0 / APK 13.0 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
 
-Bu klasör, **Borsam v7.4.0** (build 12, şema `2026-12-25.v4`) için **7/24 çalışan ücretsiz bulut MCP sunucusu + telefon WebSocket köprüsüdür**.
+Bu klasör, **Borsam v7.5.0** (build 13, şema `2026-12-25.v5`) için **7/24 çalışan ücretsiz bulut MCP sunucusu + telefon WebSocket köprüsüdür**. Sürümün ana hedefi: **güçlü bir ajana güvenli, öngörülebilir ve manipülasyonsuz bir araç yüzeyi** vermek (ajan sözleşmesi + bütçe/tekrar/döngü korumaları) ve **Ajan Konsolu** ile telefonda şeffaf denetim.
 
 > **Dağıtım kuralı (yeni sistem):** Her sürümün çıktısı **iki yerde birden** durur — **GitHub Releases** (APK + kaynak zip + worker zip, sha256 listesiyle) ve **Google Drive** (aynı dosyalar). Drive tek başına yeterli sayılmaz; GitHub'da sürüm etiketi + asset yoksa sürüm "yayınlanmış" kabul edilmez.
+
+## 25.12.2026 v7.5.0 Sürümü (Ajan Sözleşmesi + Manipülasyon Koruması + Ajan Konsolu)
+- **AGENT-C1 (makine-okunur sözleşme):** `get_agent_contract` aracı, `borsam://contract` MCP resource'u ve kimlik gerektirmeyen `GET /contract.json` ucu **tek kaynaktan** aynı sözleşmeyi verir: `CONTRACT_VERSION = 2026-12-25.a1`, 29 aracın adı/parametreleri, bütçe limitleri, hata kodları, zarf şeması. Ajan kural uydurmak zorunda kalmaz.
+- **AGENT-C2 (zarf ve şema tutarlılığı):** `tools/list` her araçta `title`, `annotations` (`readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`) ve `outputSchema` taşır; her yanıtta `ok`, `data`, `meta`, `warnings`, `error` alanları bulunur ve `structuredContent` zod ile doğrulanır.
+- **AGENT-C3 (yanıltıcılık yasağı):** her yanıtta `meta.transparency = {adviceGiven:false, disclaimer, evidence[]}` gelir. Sözleşme seviyesinde yatırım yönlendirmesi yasaktır; `test/v75.test.mjs` (AGENT-C11) tüm yanıt metinlerini tarayıp "al/sat tut tavsiyesi" ve "kazanç garantisi" kalıplarını reddeder.
+- **AGENT-C4 (maliyet bütçesi):** dakikalık kayan pencere — okuma `180`, telefon `45`, tarama `24` maliyet birimi. Aşılırsa iş **başlatılmaz**, `budget_exceeded` + `errorInfo.retryAfterMs` döner; `meta.budget` her yanıtta kalan bütçeyi gösterir.
+- **AGENT-C5 (tekrar koruması):** aynı araç + aynı girdi 2 s içinde tekrarlanırsa yeni iş yapılmaz, `meta.deduplicated:true` + `dedupeReason:"recent_identical_call"` ve önbellekteki sonuç döner. Telefonu değiştiren komutlar 8 s cooldown ile korunur (`"mutation_cooldown"`) — ekranda çizim spam'i oluşmaz.
+- **AGENT-C6 (kör döngü koruması):** aynı hatalı çağrı 120 s içinde 3 kez tekrarlanırsa `agent_loop_detected` üretilir ve `stopRepeat:true` ile ajan aynı hatayı sürmeye devam edemez.
+- **AGENT-C7 (dürüst veri sağlığı + denetim izi):** `get_data_health` verinin analiz edilebilirliğini/eksiklerini (`analyzable`, `level`, `issues[]`) abartmadan raporlar; `get_session_digest` son çağrıları, maliyetleri ve tekrarları özetler (asla dedupe edilmez). Oturum defteri 6 saat TTL, en çok 300 oturum / 60 olay.
+- **AGENT-C8 (yeniden kullanılabilir oturum başlığı):** `/mcp` yanıtları `Mcp-Session-Id` başlığı döndürür (`Access-Control-Expose-Headers` ile tarayıcıya açık); `/health` içinde `agent{}` bloğu (sözleşme sürümü, limitler, oturum sayısı) bulunur.
+- **AGENT-C9 (tarama bütçesi kalibrasyonu):** `scanCostPerMinute` 12 → 24; BIST taraması artık dakikada 24 birim maliyetle sınırlandığı için ajan 20 taramayı tek dakikada tetikleyemez.
+- **AGENT-C10 (bağlam şişmesi yok):** sürüm geçmişi tam `CHANGELOG` olarak her yanıta gömülmez; `meta.changelog` tek sürüm + `changelogUrl:"/changelog"` taşır. Tam geçmiş `GET /changelog` ucundan okunur (önceden her yanıt ~9 KB fazla bağlam harcıyordu).
+- **GUI-01 (Ajan Konsolu):** Ayarlar → **Ajanlar için → Ajan Konsolu**: bağlantı durumu, sunucu adresi, izin profili, RTT ve saat sapması, 4 sayaç (istek/hata/doğrulanmış çizim/ortalama süre) ve son 20 aracın günlüğü (`araç · süre · ✓ nesne · hata kodu`). Günlük temizlenebilir, "Bağlan" ve "Köprü ayarları" kısayolları vardır; panel kapanınca 2 s'lik tazeleme zamanlayıcısı durur (boşa iş yapmaz).
+- **GUI-02 (görsel/erişilebilirlik düzeltmeleri):** ikincil metin `--mute #8a93a6` (surface-2 üzerinde **5.65:1**, WCAG AA üstü), yatay `safe-area` payı, grafik ekranında klavye `:focus-visible` halkası, alarm rozeti 10.5 px, `.mcp-log-row` taşma koruması, `#toast` dokunuşu engellemiyor, dokunmatikte `.icon`/`.mini-ic` 38 px hedef, `prefers-reduced-motion` desteği, ilk açılışta sistem teması.
+- **GUI-03 (ajan etkisi görünür):** ajan grafikte bir şey değiştirdiğinde (`draw_layer`, `draw_custom_sketch`, `clear/delete/undo_drawing`, `open_asset`, `manage_alerts`, `toggle_watchlist`) kullanıcıya kısa bildirim çıkar: "Ajan katman çizdi · doğrulandı · 3 nesne · 412 ms". Kullanıcı neyin ne zaman değiştiğini her zaman görür.
+- **PKG-01 (paketleme aracı):** `borsam/tools/apk_imzala.py` artık gömülü sürüm/yol taşımıyor: `--surum 13` (versionCode = 13, versionName = `13.0`), `--taban/--www/--imza/--cikti` ile yollar, taban APK otomatik bulma ve **imza sonrası otomatik doğrulama** (v1 digest sayımı + v2 blok + manifest sürümü). Üretim deterministik: aynı girdi → aynı sha256.
+- **GUI-04 (güven kalibrasyonu, S1–S6):** `verified` artık yalnızca **"nesne ekrana çizildi"** demek; yanıtın kendisi bunu söylüyor (`meta.claim.verifiedMeans`, `meta.claim.cannotSay`). Her yanıt `meta.claim` bloğu taşır: bu yanıt hangi iddiayı taşıyabilir, hangisini taşıyamaz. Çizim/ekran görüntüsü yanıtlarına `meta.evidence` eklenir (`authority: presentation_only`, `means`, `notMeans`, `scope`, `frameHash`).
+- **GUI-05 (yeni kanıt kuralı):** aynı kare ikinci kez alınırsa `meta.evidence.redundant:true` + `newEvidence:false` + `redundant_frame` uyarısı; önbellekten gelen tekrar da aynı denetimden geçer. "Aynı kareyi tekrar aldım, teyit ettim" yanılsaması biter.
+- **GUI-06 (zaman dilimi izolasyonu, S6):** çizimler **sembol + zaman dilimine özeldir**. Uygulama deposu `sembol#TF` anahtarıyla ayrılır (`restoreScope`), TF değişince önceki TF'nin çizimleri kaydedilir ve yeni TF'nin kendi kümesi yüklenir; eski sürümün sembol-bazlı kayıtları tek seferlik taşınır. Worker tarafında `meta.evidence.scope {symbol,timeframe,isolated:true}`, `evidence.tfScope`, `get_session_digest.drawingsByTf` ve `frameSeen`/`analysisSeen` kayıtları TF'ye göre tutulur — 15dk çizimi günlük grafik için kanıt sayılmaz.
+- **GUI-07 (analiz önkoşulu):** aynı sembol+TF için oturumda analiz çağrısı yapılmadan çizim yapılırsa `analysis_before_draw` uyarısı + `suggestedNext` (`get_support_resistance`) döner; çizim **engellenmez**, yönlendirilir.
+- **SKILL-01 (`/skill.md`):** dışarıdaki bir ajan tek HTTP isteğiyle skill paketini alır: ne zaman kullanılır / kullanılmaz, bağlantı, güven protokolü (S1–S6), 3 tarif, 29 araç grubu, limitler ve çıktı sözleşmesi. Yeni yetki vermez; `/contract.json` ile aynı protokol sürümünü taşır (`2026-12-25.t1`).
+- **Test kapısı:** kök `npm test` → **80/80** (`test/v75.test.mjs`: AGENT-C1…C16). Uygulama `borsam npm test` → **115 test (113 pass + 2 skip)** (`test/v75.test.mjs`: AJAN-UI-1…7 + AJAN-PKG-1/2).
 
 ## 25.12.2026 v7.4.0 Sürümü (Sessiz Varsayılan Yok + Çizimde Piksel/Kontrast Doğrulaması)
 - **P0 (BOR-01/02/03):** Geçersiz `timeframe` artık sessizce `D`'ye düşmez: `{ok:false, reason:"invalid_enum", code:"invalid_timeframe", allowed:[10 değer]}`; `timeframeRequested` ham girdiyi taşır. `universe`/`preset` için `allowed` listesi, taşan filtreler için `filter_out_of_range` uyarısı ve `filtersApplied` içinde uygulanan değer.
@@ -40,10 +62,11 @@ Bu klasör, **Borsam v7.4.0** (build 12, şema `2026-12-25.v4`) için **7/24 ça
 > **Not:** `borsam-v7.apk` değiştirilmedi; telefon tarafı düzeltmeleri yeni APK derlenip yüklendiğinde etkinleşir. Temiz kaynak paketi Google Drive'da (`borsam-v7-kaynak.zip`) güncellendi.
 
 ## Özellikler
-- **7/24 Bulut Araçları:** `search_assets`, `get_market_status`, `get_quote`, `get_candles`, `get_full_analysis`, `get_scorecard`, `get_support_resistance`, `get_structure`, `get_fvg`, `get_order_blocks`, `get_patterns`, `get_fibonacci`, `get_trendlines`, `scan_bist` (`BIST 30` / `BIST 50`).
+- **7/24 Bulut Araçları:** `search_assets`, `get_market_status`, `get_quote`, `get_candles`, `get_full_analysis`, `get_scorecard`, `get_support_resistance`, `get_structure`, `get_fvg`, `get_order_blocks`, `get_patterns`, `get_fibonacci`, `get_trendlines`, `scan_bist` (`BIST 30` / `BIST 50`), `get_data_health`, `get_session_digest`, `get_agent_contract` — toplam **29 araç**.
 - **Telefon Canlı Kontrol Araçları (`wss://.../ws/phone`):** `open_asset`, `draw_layer`, `draw_custom_sketch`, `clear_drawings`, `capture_chart_image`, `get_watchlist`, `toggle_watchlist`, `manage_alerts`.
 - **Otomatik Yahoo Yedeği:** Cloudflare IP'si Yahoo'da kısıtlanırsa istek otomatik olarak bağlı telefon üzerinden geçirilir.
-- **Kendinden Açıklamalı Kılavuzlar:** `/llms.txt`, `/llms-full.txt`, `/guide`, `/openapi.json`, `/health`.
+- **Kendinden Açıklamalı Kılavuzlar:** `/llms.txt`, `/llms-full.txt`, `/guide`, `/openapi.json`, `/contract.json`, `/skill.md`, `/changelog`, `/health`.
+- **Ajan Korumaları:** dakikalık bütçe, aynı çağrı tekrarı engeli, çizim cooldown'ı, kör döngü tespiti, `meta.transparency` ile tavsiye yasağı ve kanıt listesi.
 - **Güvenlik:** `MCP_TOKEN` (tam yetki + telefon köprüsü) ve isteğe bağlı `READONLY_TOKEN` (yalnızca okuma/analiz).
 
 ## Sürüm Dağıtımı — GitHub + Drive (zorunlu çift kayıt)
@@ -51,9 +74,11 @@ Her sürümde aşağıdaki üç dosya **hem GitHub Releases** etiketine **hem Go
 
 | Dosya | GitHub | Drive |
 |---|---|---|
-| `borsam-v12.apk` (imzalı, versionCode 12) | Release + `dagitim/v7.4.0/` | Drive dosyası |
-| `borsam-v7.4.0-kaynak.zip` | Release + `dagitim/v7.4.0/` | Drive dosyası |
-| `borsam-worker-7.4.0.zip` | Release + `dagitim/v7.4.0/` | Drive dosyası |
+| `borsam-v13.apk` (imzalı, versionCode 13) | Release + `dagitim/v7.5.0/` | Drive dosyası |
+| `borsam-v7.5.0-kaynak.zip` | Release + `dagitim/v7.5.0/` | Drive dosyası |
+| `borsam-worker-7.5.0.zip` | Release + `dagitim/v7.5.0/` | Drive dosyası |
+
+**v7.5.0 APK:** `borsam-v13.apk` · 5.279.059 bayt · sha256 `e1acc3a8a0d3366fb6659054c95b5621f3b630520fdf9901837d06f507bbb0c8` · paket `tr.borsam.app` · versionCode 13 / versionName 13.0 · v1+v2+v3 imza doğrulandı.
 
 - **GitHub Releases:** <https://github.com/keremtulu44/Borsam/releases>
 - **Drive klasörü:** `1IQvj9xqXtWKfWemKOa9aspiw0DklaPpR`
@@ -84,9 +109,14 @@ npx wrangler deploy
 3. **MCP Token:** `MCP_TOKEN` değerin
 4. **İzin Profili:** `Grafik & Alarm` (önerilen)
 5. **Bağlan**'a dokun — bildirim çubuğunda **"Borsam MCP · Bağlı · Durdur"** görünür.
+6. **Ayarlar → Ajanlar için → Ajan Konsolu**'ndan ajanın ne yaptığını canlı izle (araç günlüğü, doğrulanmış çizim sayısı, RTT).
 
 ## Test
 ```bash
 curl https://borsam-mcp.SENINADIN.workers.dev/health
 curl https://borsam-mcp.SENINADIN.workers.dev/llms.txt
+curl https://borsam-mcp.SENINADIN.workers.dev/contract.json   # ajan sözleşmesi (kimlik gerekmez)
+curl https://borsam-mcp.SENINADIN.workers.dev/skill.md        # skill paketi (ne zaman + protokol + tarifler)
 ```
+
+Yerel testler: kök `npm test` (75 test), uygulama `cd borsam && npm test` (115 test).

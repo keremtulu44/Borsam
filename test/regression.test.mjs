@@ -115,14 +115,14 @@ async function tool(env, name, args = {}, token = TOKEN) {
   return { status: r.status, isError: r.json?.result?.isError === true, data: JSON.parse(text), content: r.json?.result?.content };
 }
 
-test('F1: initialize + tools/list = 26 araç, HTTP 200', async () => {
+test('F1: initialize + tools/list = 29 araç, HTTP 200', async () => {
   const { env } = makeEnv();
   const init = await rpc(env, 'initialize', { protocolVersion: '2025-06-18' });
   const list = await rpc(env, 'tools/list');
   assert.equal(init.status, 200);
   assert.equal(list.status, 200);
-  assert.equal(list.json.result.tools.length, 26);
-  assert.equal(MCP_TOOLS.length, 26);
+  assert.equal(list.json.result.tools.length, 29);
+  assert.equal(MCP_TOOLS.length, 29);
 });
 
 test('F2: /health configured:true + doğru kod; configured:false ise 503', async () => {
@@ -132,9 +132,9 @@ test('F2: /health configured:true + doğru kod; configured:false ise 503', async
   const d = await ok.json();
   assert.equal(d.ok, true);
   assert.equal(d.configured, true);
-  assert.equal(d.version, '7.4.0');
-  assert.equal(d.appVersion, '7.4.0');
-  assert.equal(d.build, 12);
+  assert.equal(d.version, '7.5.0');
+  assert.equal(d.appVersion, '7.5.0');
+  assert.equal(d.build, 13);
   assert.ok(d.schemaVersion && d.changelog);
 
   const noCfg = makeEnv({ configured: false });
@@ -264,7 +264,7 @@ test('F11: skor bileşenlerinde negatif değer yok, penalty ayrı raporlanır', 
   assert.ok(sc.score >= 0 && sc.score <= 100);
 });
 
-test('F12: tüm 23 araç ok:true yanıtında meta alanı taşır', async () => {
+test('F12: tüm 29 araç ok:true yanıtında meta alanı taşır', async () => {
   const { env } = makeEnv();
   for (const spec of MCP_TOOLS) {
     const args = spec.name === 'search_assets' ? { query: 'THYAO' }
@@ -272,6 +272,7 @@ test('F12: tüm 23 araç ok:true yanıtında meta alanı taşır', async () => {
         : spec.name === 'draw_custom_sketch' ? { items: [{ kind: 'level', points: [{ bar: 100, price: 300 }] }] }
           : spec.name === 'draw_layer' ? { layer: 'destek' }
             : spec.name === 'manage_alerts' ? { action: 'list' }
+              : spec.name === 'get_data_health' ? { symbol: 'THYAO' }
               : ['get_full_analysis', 'get_scorecard', 'get_support_resistance', 'get_structure', 'get_fvg', 'get_order_blocks', 'get_patterns', 'get_fibonacci', 'get_trendlines', 'get_quote', 'get_candles', 'open_asset'].includes(spec.name) ? { symbol: 'THYAO' }
                 : {};
     const r = await tool(env, spec.name, args);
