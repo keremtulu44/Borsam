@@ -27,15 +27,22 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Android SDK kur
-        uses: android-actions/setup-android@v3
-
-      - name: Android 37 platform + build-tools (compileSdk 37)
-        continue-on-error: true
+      - name: Android SDK (cmdline-tools) kur
         run: |
-          sdkmanager "platforms;android-37" "build-tools;37.0.0" \
-            || sdkmanager --channel=3 "platforms;android-37" "build-tools;37.0.0" \
-            || true
+          mkdir -p "$HOME/android-sdk/cmdline-tools"
+          cd /tmp
+          curl -sSL -o cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q cmdline-tools.zip -d "$HOME/android-sdk/cmdline-tools"
+          mv "$HOME/android-sdk/cmdline-tools/cmdline-tools" "$HOME/android-sdk/cmdline-tools/latest"
+          echo "$HOME/android-sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "ANDROID_SDK_ROOT=$HOME/android-sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$HOME/android-sdk" >> "$GITHUB_ENV"
+
+      - name: Lisanslar + platform/build-tools (android-37)
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platform-tools" "platforms;android-37" "build-tools;37.0.0" \
+            || sdkmanager --channel=3 "platform-tools" "platforms;android-37" "build-tools;37.0.0"
           sdkmanager --list_installed | grep -E "platforms|build-tools" || true
 
       - name: Web derle + Capacitor sync
