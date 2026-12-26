@@ -128,3 +128,12 @@ curl https://borsam-mcp.SENINADIN.workers.dev/skill.md        # skill paketi (ne
 ```
 
 Yerel testler: kök `npm test` (75 test), uygulama `cd borsam && npm test` (115 test).
+
+## APK İmza Kimliği (Signing) — KALICI KURAL
+
+- **Kalıcı imza build 17'den (2026-12-26) itibaren geçerlidir; bundan sonraki tüm APK'lar bu imzayla derlenir ve güncellenir. İmza bir daha değiştirilmez** (değişirse telefonda kaldır/kur gerekir).
+- Sertifika SHA-256: `DC:FA:74:86:D2:91:70:17:AE:B5:52:D2:C3:70:BA:7A:65:A3:B0:D3:05:FA:7C:44:C6:5F:24:4D:21:5B:8C:D7` (alias `borsam`, RSA-4096, geçerlilik 2026–2054).
+- Anahtar repoda **yoktur** (repo herkese açık; `borsam/imza/` .gitignore'dadır). Anahtar GitHub Actions **secret**'larında saklanır: `KEYSTORE_B64` (borsam.jks, PKCS12) ve `KEYSTORE_PROPS_B64` (imza.properties). Yedeği ayrıca Drive'da **özel** dosya olarak durur.
+- İmzalı derleme: Actions → **Android APK (debug)** workflow → Run workflow → `release=true`, `surum=<kod>`. Workflow secret'ları `borsam/imza/` altına açar ve `assembleRelease` derler (`borsam/android/app/build.gradle` içindeki `borsam` signingConfig).
+- Eski durum: build ≤16 CI *debug* APK'ları geçici debug anahtarıyla imzalıydı — o anahtar her CI koşusunda yenilenir ve **artık kullanılmayacak**; imzalı build-17'ye geçişte tek seferlik kaldır/kur gerekir, sonrası hep bu imzayla güncellenir.
+- Kural: Anahtar ve parola kimseyle paylaşılmaz. Anahtar kaybolursa uygulama kimliği kalıcı olarak değişir — yedeği koru.

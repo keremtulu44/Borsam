@@ -7,6 +7,11 @@ on:
         description: 'Sürüm kodu (SURUM)'
         required: true
         default: '16'
+      release:
+        description: 'İmzalı release derle (KEYSTORE_B64 / KEYSTORE_PROPS_B64 secretları gerekli)'
+        type: boolean
+        required: false
+        default: false
   push:
     paths:
       - 'borsam/**'
@@ -61,15 +66,35 @@ jobs:
           npm run build
           npx cap sync android
 
-      - name: Gradle debug APK
+      - name: İmza anahtarını secret'lardan hazırla (sadece release)
+        if: ${{ inputs.release }}
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PROPS_B64: ${{ secrets.KEYSTORE_PROPS_B64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PROPS_B64" ]; then echo "::error::KEYSTORE_B64 / KEYSTORE_PROPS_B64 secret'lari yok"; exit 1; fi
+          mkdir -p borsam/imza
+          printf '%s' "$KEYSTORE_B64" | base64 -d > borsam/imza/borsam.jks
+          printf '%s' "$KEYSTORE_PROPS_B64" | base64 -d > borsam/imza/imza.properties
+          ls -la borsam/imza/
+          # CI kopyasinda PKCS12 storeType zorla (sigorta; DualFormat her durumda okur)
+          sed -i "/^        borsam {/a\\            storeType = 'PKCS12'" borsam/android/app/build.gradle
+          grep -A 2 "borsam {" borsam/android/app/build.gradle | head -n 4
+
+      - name: Gradle APK derle (debug/release)
         working-directory: borsam/android
         env:
           SURUM: ${{ inputs.surum || '16' }}
+          RELEASE_BUILD: ${{ inputs.release }}
         run: |
           chmod +x gradlew
           grep -E "compileSdkVersion|targetSdkVersion" variables.gradle
           set -o pipefail
-          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/gradle.log"
+          if [ "$RELEASE_BUILD" = "true" ]; then
+            ./gradlew assembleRelease --no-daemon --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/gradle.log"
+          else
+            ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/gradle.log"
+          fi
 
       - name: Gradle hatasını annotation'a bas
         if: failure()
@@ -95,7 +120,8 @@ jobs:
         env:
           SURUM_RUN: ${{ inputs.surum || '16' }}
         run: |
-          cp borsam/android/app/build/outputs/apk/debug/app-debug.apk "Borsam-surum${SURUM_RUN}.apk"
+          if [ "${{ inputs.release }}" = "true" ]; then SRC=borsam/android/app/build/outputs/apk/release/app-release.apk; else SRC=borsam/android/app/build/outputs/apk/debug/app-debug.apk; fi
+          cp "$SRC" "Borsam-surum${SURUM_RUN}.apk"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git checkout -b "apk-surum${SURUM_RUN}"
@@ -107,5 +133,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: borsam-apk-surum${{ inputs.surum || '16' }}
-          path: borsam/android/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ inputs.release && 'borsam/android/app/build/outputs/apk/release/app-release.apk' || 'borsam/android/app/build/outputs/apk/debug/app-debug.apk' }}
           if-no-files-found: error
