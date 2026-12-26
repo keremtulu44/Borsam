@@ -1533,7 +1533,9 @@ function finalizeToolResult(raw, { name, sessionKey, args, startedAt, cost, limi
       ...claim,
       citation: {
         symbol: symbolOf, timeframe: tfOf, asOf,
-        asOfConvention: obj.meta?.asOfConvention ?? data.asOfConvention ?? null,
+        // Öncelik üst düzey alanda: seri meta'sı genel konvansiyonu taşır, araç kendi konvansiyonunu söyler.
+        asOfConvention: data.asOfConvention ?? obj.asOfConvention ?? obj.meta?.asOfConvention ?? null,
+        asOfSource: data.asOfSource ?? obj.asOfSource ?? null,
         ...(notApplicable.length ? { notApplicable } : {}),
       },
       ...(asOf && symbolOf ? {} : { uncited: true }),

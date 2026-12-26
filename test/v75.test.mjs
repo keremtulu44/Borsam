@@ -461,6 +461,9 @@ test('AGENT-C18: fiyat yanıtı da atıf taşır (symbol + asOf, timeframe uygul
   assert.ok(q.meta.claim.citation.asOf, 'fiyatın asOf değeri olmalı');
   assert.equal(q.meta.claim.citation.timeframe, null);
   assert.deepEqual(q.meta.claim.citation.notApplicable, ['timeframe']);
+  // Atıf konvansiyonu, asOf'un NE olduğunu söylemeli (canlı bar açılışı vs seans kapanışı).
+  assert.ok(['live_bar_open', 'bist_session_close', 'bar_close'].includes(q.meta.claim.citation.asOfConvention));
+  assert.equal(q.asOfConvention, 'live_bar_open', 'quote asOf = canlı bar açılışı olarak etiketlenmeli');
   assert.equal(q.meta.claim.uncited, undefined, 'sembol+asOf varken uncited olmamalı');
   assert.ok(q.meta.claim.mustCite.includes('symbol') && q.meta.claim.mustCite.includes('asOf'));
 });
