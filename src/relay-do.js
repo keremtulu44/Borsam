@@ -1,10 +1,18 @@
 // SQLite Durable Object — Telefon Relay (Cloudflare WebSocket Hibernation API).
 // Soket boşta beklerken işlem süresi harcamaz; istek gelince milisaniyede uyanır.
 // Bekleyen RPC komutları SQLite + Alarm ile korunur: hibernasyon olsa bile güvenli zaman aşımı çalışır.
+import { getQuote } from './market.js';
+import { bistStatus } from './lib/market-status.js';
+
 const DEFAULT_TIMEOUT_MS = 15_000;
 const MIN_TIMEOUT_MS = 2_000;
 const MAX_TIMEOUT_MS = 30_000;
 const PENDING_KEY = 'pendingCalls';
+// v7.7 (P2-11/P2-12): kullanıcı durumu yedeği + kaçırılmış alarm olayları.
+const USER_STATE_KEY = 'userState';
+const ALARM_EVENTS_KEY = 'alarmEvents';
+const SWEEP_OPEN_MS = 120_000; // seans açıkken alarm tarama aralığı
+const SWEEP_CLOSED_MS = 600_000; // seans kapalıyken yeniden denetleme aralığı
 
 export class PhoneRelay {
   constructor(ctx, env) {
@@ -62,10 +70,56 @@ export class PhoneRelay {
       }
     }
     await this.persistPending();
+    // v7.7 (P2-12): yedeklenmiş alarmlar için tarama da bu alarm zemininde koşar.
+    try { await this.sweepAlarms(); } catch { /* tarama hatası bekleyen komutları etkilemez */ }
+    const candidates = [];
     if (this.pending.size) {
-      const next = Math.min(...[...this.pending.values()].map((p) => p.expiresAt));
-      await this.ctx.storage.setAlarm(Math.max(now + 1000, next));
+      candidates.push(Math.min(...[...this.pending.values()].map((p) => p.expiresAt)));
     }
+    const state = await this.ctx.storage.get(USER_STATE_KEY).catch(() => null);
+    if (Array.isArray(state?.blob?.alerts) && state.blob.alerts.length) {
+      candidates.push(now + (bistStatus().open ? SWEEP_OPEN_MS : SWEEP_CLOSED_MS));
+    }
+    if (candidates.length) {
+      await this.ctx.storage.setAlarm(Math.max(now + 1000, Math.min(...candidates)));
+    }
+  }
+
+  /**
+   * Kaçırılmış alarm taraması (P2-12): yedeklenmiş alarmları BIST şu anki
+   * kotayla karşılaştırır; tetiklenenleri alarmEvents'e yazar ve kaldırır.
+   * Seans kapalıyken kota çekmez (bütçe disiplini). Hata sessizce yutulur.
+   */
+  async sweepAlarms() {
+    if (!bistStatus().open) return;
+    const state = await this.ctx.storage.get(USER_STATE_KEY);
+    const alarms = Array.isArray(state?.blob?.alerts) ? state.blob.alerts : [];
+    if (!alarms.length) return;
+    const ids = [...new Set(alarms.map((a) => a?.assetId).filter(Boolean))];
+    const prices = {};
+    await Promise.all(ids.map(async (id) => {
+      try { const q = await getQuote(id); if (q?.price != null) prices[id] = q.price; } catch { /* kota atlanır */ }
+    }));
+    const fired = [];
+    const remaining = alarms.filter((a) => {
+      const seen = prices[a?.assetId];
+      if (seen == null || !(a?.price > 0)) return true;
+      const hit = a.condition === 'above' ? seen >= a.price : seen <= a.price;
+      if (hit) {
+        fired.push({
+          id: a.id ?? `${a.assetId}:${a.condition}:${a.price}`,
+          assetId: a.assetId, condition: a.condition, price: a.price, seenPrice: seen,
+          at: new Date().toISOString(),
+        });
+      }
+      return !hit;
+    });
+    if (!fired.length) return;
+    const prev = await this.ctx.storage.get(ALARM_EVENTS_KEY).catch(() => null);
+    const events = [...(Array.isArray(prev) ? prev : []), ...fired].slice(-50);
+    await this.ctx.storage.put(ALARM_EVENTS_KEY, events);
+    state.blob.alerts = remaining;
+    await this.ctx.storage.put(USER_STATE_KEY, state);
   }
 
   async fetch(request) {
@@ -166,6 +220,37 @@ export class PhoneRelay {
           await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, next));
         }
       }
+    }
+
+    // 4) Kullanıcı durumu yedeği (v7.7, P2-11): blob DO depolamasında saklanır.
+    if (url.pathname === '/internal/user-state') {
+      if (request.method === 'PUT') {
+        const body = await request.json().catch(() => null);
+        if (!body?.blob || typeof body.blob !== 'object') {
+          return Response.json({ ok: false, error: 'blob gerekli.' }, { status: 400 });
+        }
+        const state = { blob: body.blob, updatedAt: new Date().toISOString() };
+        await this.ctx.storage.put(USER_STATE_KEY, state);
+        const alertCount = Array.isArray(body.blob.alerts) ? body.blob.alerts.length : 0;
+        if (alertCount) {
+          const existing = await this.ctx.storage.getAlarm().catch(() => null);
+          const next = Date.now() + 60_000;
+          if (!existing || next < existing) await this.ctx.storage.setAlarm(next);
+        }
+        return Response.json({ ok: true, updatedAt: state.updatedAt, alerts: alertCount });
+      }
+      const state = await this.ctx.storage.get(USER_STATE_KEY);
+      return Response.json({ ok: true, state: state ?? null });
+    }
+
+    // 5) Kaçırılmış alarm olayları (v7.7, P2-12)
+    if (url.pathname === '/internal/alarm-events') {
+      const events = await this.ctx.storage.get(ALARM_EVENTS_KEY);
+      return Response.json({ ok: true, events: Array.isArray(events) ? events : [] });
+    }
+    if (url.pathname === '/internal/alarm-events/ack' && request.method === 'POST') {
+      await this.ctx.storage.delete(ALARM_EVENTS_KEY);
+      return Response.json({ ok: true });
     }
 
     return new Response('Not Found', { status: 404 });

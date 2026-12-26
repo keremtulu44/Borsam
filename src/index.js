@@ -6,6 +6,7 @@ import { handleMcpJsonRpc, runTool, MCP_TOOLS } from './mcp.js';
 import { AGENT_LIMITS, CONTRACT_VERSION, agentContract } from './lib/agent.js';
 import { buildLlmsTxt, buildLlmsFull, buildGuideHtml, buildOpenApi, buildSkillMd } from './guide.js';
 import { scanBist, validateScanRequest, resolveTf } from './market.js';
+import { findAsset, ONS_GRAM } from './lib/assets.js';
 import { bistStatus } from './lib/market-status.js';
 import { versionInfo, CHANGELOG, WORKER_VERSION, APP_VERSION, APP_BUILD, SCHEMA_VERSION } from './lib/version.js';
 
@@ -84,6 +85,109 @@ function withSession(res, sessionId) {
 function getRelayStub(env) {
   const id = env.PHONE_RELAY.idFromName('primary-phone');
   return env.PHONE_RELAY.get(id);
+}
+
+// ---------- TV (TradingView) beslemesi (v7.7) ----------
+// Kota: TV tarayıcı API'si (scanner) sunucu tarafından çekilir (CORS yok).
+// Mumlar: env.TV_CHARTDATA_URL tanımlıysa TV grafik verisi (UDF biçimi) çekilir;
+// tanımlı değilse 503 tv_not_configured döner ve istemci zinciri Yahoo'ya düşer.
+const TV_SCAN_URL = 'https://scanner.tradingview.com/global/scan';
+const TV_RESOLUTION = { 1: '1', 5: '5', 15: '15', 30: '30', 60: '60', 120: '120', 240: '240', D: 'D', W: 'W', M: 'M' };
+const TV_SPAN_SEC = { 1: 60, 5: 300, 15: 900, 30: 1800, 60: 3600, 120: 7200, 240: 14400, D: 86400, W: 604800, M: 2592000 };
+
+function tvSymbolOf(asset) {
+  if (!asset) return null;
+  if (asset.tv) return asset.tv;
+  if (asset.market === 'BIST') return `BIST:${asset.code}`;
+  if (asset.id === 'EMTIA:ONSALTIN') return 'TVC:GOLD';
+  if (asset.id === 'FX:USDTRY') return 'FX_IDC:USDTRY';
+  return null; // gram sentezi her yerde ons × kur ile hesaplanır
+}
+
+const withEtag = (res, etag) => {
+  const h = new Headers(res.headers);
+  h.set('ETag', etag);
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
+};
+
+async function tvScanQuote(asset) {
+  if (asset.synthetic === 'gram') {
+    const [ons, fx] = await Promise.all([
+      tvScanQuote(findAsset('EMTIA:ONSALTIN')),
+      tvScanQuote(findAsset('FX:USDTRY')),
+    ]);
+    if (ons?.price == null || fx?.price == null) return null;
+    return {
+      symbol: asset.id,
+      price: (ons.price * fx.price) / ONS_GRAM,
+      changePct: ons.changePct != null && fx.changePct != null
+        ? ((1 + ons.changePct / 100) * (1 + fx.changePct / 100) - 1) * 100 : null,
+      source: 'tradingview', asOf: new Date().toISOString(),
+    };
+  }
+  const sym = tvSymbolOf(asset);
+  if (!sym) return null;
+  const r = await fetch(TV_SCAN_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'User-Agent': 'Borsam/1.0' },
+    body: JSON.stringify({ symbols: { tickers: [sym] }, columns: ['close', 'change', 'open', 'high', 'low', 'volume'] }),
+  });
+  if (!r.ok) return null;
+  const j = await r.json().catch(() => null);
+  const row = j?.data?.[0]?.d;
+  if (!Array.isArray(row) || row[0] == null) return null;
+  return {
+    symbol: asset.id, price: row[0], changePct: row[1] ?? null,
+    open: row[2] ?? null, high: row[3] ?? null, low: row[4] ?? null, volume: row[5] ?? null,
+    source: 'tradingview', asOf: new Date().toISOString(),
+  };
+}
+
+async function tvQuoteRoute(assetId) {
+  const asset = findAsset(assetId);
+  if (!asset) return json({ ok: false, error: 'Varlık bulunamadı.', code: 'unknown_asset' }, 400);
+  const q = await tvScanQuote(asset).catch(() => null);
+  if (!q) return json({ ok: false, error: 'TV kotası alınamadı.', code: 'tv_unavailable' }, 502);
+  return json({ ok: true, data: q, meta: { source: 'TradingView', delayed: false }, warnings: [] });
+}
+
+async function tvCandlesRoute(request, env, assetId, url) {
+  const asset = findAsset(assetId);
+  if (!asset) return json({ ok: false, error: 'Varlık bulunamadı.', code: 'unknown_asset' }, 400);
+  const feedUrl = env?.TV_CHARTDATA_URL;
+  if (!feedUrl) {
+    return json({ ok: false, error: 'TV grafik beslemesi bu dağıtımda yapılandırılmadı (TV_CHARTDATA_URL).', code: 'tv_not_configured' }, 503);
+  }
+  const sym = tvSymbolOf(asset);
+  if (!sym) return json({ ok: false, error: 'TV sembolü bilinmiyor.', code: 'tv_symbol_unknown' }, 400);
+  const tf = TV_RESOLUTION[url.searchParams.get('tf') || 'D'] ? (url.searchParams.get('tf') || 'D') : 'D';
+  const limit = Math.min(2500, Math.max(1, Number(url.searchParams.get('limit') || 80) || 80));
+  const now = Math.floor(Date.now() / 1000);
+  const span = TV_SPAN_SEC[tf] ?? 86400;
+  const r = await fetch(feedUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'User-Agent': 'Borsam/1.0' },
+    body: JSON.stringify({ symbol: sym, resolution: tf, from: now - span * (limit + 5), to: now, countback: limit }),
+  }).catch(() => null);
+  if (!r?.ok) return json({ ok: false, error: 'TV mumları alınamadı.', code: 'tv_unavailable' }, 502);
+  const udf = await r.json().catch(() => null);
+  const t = Array.isArray(udf?.t) ? udf.t : [];
+  const candles = t.map((sec, i) => ({
+    time: sec * 1000,
+    open: udf.o?.[i] ?? null, high: udf.h?.[i] ?? null, low: udf.l?.[i] ?? null,
+    close: udf.c?.[i] ?? null, volume: udf.v?.[i] ?? 0,
+  })).filter((b) => b.open != null && b.close != null);
+  if (!candles.length) return json({ ok: false, error: 'TV mumları boş döndü.', code: 'tv_unavailable' }, 502);
+  const etag = `W/"tv-${asset.id}-${tf}-${limit}-${candles.at(-1).time}-${candles.length}"`;
+  if ((request.headers.get('If-None-Match') || '') === etag) {
+    return withCors(new Response(null, { status: 304, headers: { ETag: etag } }));
+  }
+  return withEtag(json({
+    ok: true,
+    data: { symbol: asset.id, timeframe: tf, candles, count: candles.length, source: 'tradingview' },
+    meta: { source: 'TradingView', delayed: false },
+    warnings: [],
+  }), etag);
 }
 
 export default {
@@ -225,11 +329,20 @@ export default {
       if (p === '/api/search') return restTool('search_assets', { query: url.searchParams.get('q') || '', limit: url.searchParams.get('limit') || 20 });
       if (p.startsWith('/api/quote/')) return restTool('get_quote', { symbol: decodeURIComponent(p.slice('/api/quote/'.length)) });
       if (p.startsWith('/api/candles/')) {
-        return restTool('get_candles', {
-          symbol: decodeURIComponent(p.slice('/api/candles/'.length)),
-          timeframe: url.searchParams.get('tf') || 'D',
-          limit: Number(url.searchParams.get('limit') || 80),
-        });
+        // ETag'li mumlar (v7.7, P2-13): seri değişmediyse 304 → gövde/bütçe tasarrufu.
+        const symbol = decodeURIComponent(p.slice('/api/candles/'.length));
+        const tf = url.searchParams.get('tf') || 'D';
+        const limit = Number(url.searchParams.get('limit') || 80);
+        const r = await runTool('get_candles', { symbol, timeframe: tf, limit }, ctx);
+        let envObj = {};
+        try { envObj = JSON.parse(r.content?.[0]?.text || '{}'); } catch { /* boş zarf */ }
+        if (r.isError) return json(envObj, 400);
+        const candles = envObj.data?.candles ?? envObj.candles ?? [];
+        const etag = `W/"c-${symbol}-${tf}-${limit}-${candles.at(-1)?.time ?? 0}-${candles.length}"`;
+        if ((request.headers.get('If-None-Match') || '') === etag) {
+          return withCors(new Response(null, { status: 304, headers: { ETag: etag } }));
+        }
+        return withEtag(json(envObj, 200), etag);
       }
       if (p.startsWith('/api/analyze/')) {
         const code = decodeURIComponent(p.slice('/api/analyze/'.length));
@@ -256,6 +369,45 @@ export default {
         if (!tfResolved) return json({ ok: false, reason: 'invalid_enum', code: 'invalid_timeframe', field: 'timeframe', value: String(filters.timeframe), allowed: ['1', '5', '15', '30', '60', '120', '240', 'D', 'W', 'M'] }, 400);
         const scanRes = await scanBist(req.universe.id, { ...filters, preset: req.preset, timeframe: tfResolved }, { phoneCall });
         return json(scanRes, scanRes?.ok === false ? 400 : 200);
+      }
+      // TV beslemesi (v7.7): kota her rolde, mumlar env.TV_CHARTDATA_URL ile.
+      if (p.startsWith('/api/tv/quote/')) {
+        return tvQuoteRoute(decodeURIComponent(p.slice('/api/tv/quote/'.length)));
+      }
+      if (p.startsWith('/api/tv/candles/')) {
+        return tvCandlesRoute(request, env, decodeURIComponent(p.slice('/api/tv/candles/'.length)), url);
+      }
+      // Kullanıcı durumu yedeği (v7.7, P2-11): okuma her rolde, yazma yalnız tam token.
+      if (p === '/api/user-state') {
+        if (!relayStub) return json({ error: 'Telefon Relay Durable Object yapılandırılmamış.' }, 503);
+        if (request.method === 'GET') {
+          const r = await relayStub.fetch('https://relay.internal/internal/user-state');
+          return json(await r.json().catch(() => ({ ok: false, error: 'Durum okunamadı.' })), r.ok ? 200 : 502);
+        }
+        if (request.method === 'PUT') {
+          if (role !== 'full') return json({ error: 'Kullanıcı durumu yalnızca tam yetkili MCP_TOKEN ile yazılabilir.' }, 403);
+          const body = await request.json().catch(() => null);
+          if (!body?.blob || typeof body.blob !== 'object') return json({ error: 'blob nesnesi gerekli.' }, 400);
+          if (JSON.stringify(body.blob).length > 512_000) return json({ error: 'blob çok büyük (en fazla ~512 KB).' }, 413);
+          const r = await relayStub.fetch('https://relay.internal/internal/user-state', {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ blob: body.blob }),
+          });
+          return json(await r.json().catch(() => ({ ok: false, error: 'Durum kaydedilemedi.' })), r.ok ? 200 : 502);
+        }
+        return json({ error: 'GET veya PUT bekleniyor.' }, 405);
+      }
+      // Kaçırılmış alarmlar (v7.7, P2-12): olay listesi her rolde, onay yalnız tam token.
+      if (p === '/api/alarms/events') {
+        if (!relayStub) return json({ ok: true, events: [] });
+        const r = await relayStub.fetch('https://relay.internal/internal/alarm-events');
+        return json(await r.json().catch(() => ({ ok: true, events: [] })));
+      }
+      if (p === '/api/alarms/ack') {
+        if (request.method !== 'POST') return json({ error: 'POST bekleniyor.' }, 405);
+        if (role !== 'full') return json({ error: 'Alarm onayı tam token ister.' }, 403);
+        if (!relayStub) return json({ error: 'Telefon Relay Durable Object yapılandırılmamış.' }, 503);
+        const r = await relayStub.fetch('https://relay.internal/internal/alarm-events/ack', { method: 'POST', body: '{}' });
+        return json(await r.json().catch(() => ({ ok: false } )), r.ok ? 200 : 502);
       }
       if (p === '/api/phone/command' && request.method === 'POST') {
         if (role !== 'full') return json({ error: 'Telefon komutu için tam yetkili MCP_TOKEN gerekir.' }, 403);

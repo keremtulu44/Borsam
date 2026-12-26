@@ -22,6 +22,7 @@
   <div class="top-acts">
     <button type="button" class="icon" id="btn-theme" aria-label="Temayı değiştir" title="Tema"><svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button>
     <button type="button" class="icon" id="btn-hub-alarm" aria-label="Fiyat alarmları"><svg viewBox="0 0 24 24"><path d="M18 9.2a6 6 0 1 0-12 0c0 5.6-2.3 6.8-2.3 6.8h16.6S18 14.8 18 9.2"/><path d="M10.2 19.5a2 2 0 0 0 3.6 0"/></svg><span id="hub-alarm-badge" class="badge" hidden></span></button>
+    <button type="button" class="icon" id="btn-hub-analysis" aria-label="Analiz kartı"><svg viewBox="0 0 24 24"><polyline points="3 12 7.5 12 10 5 13.5 19 16 12 21 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <button type="button" class="icon" id="btn-hub-settings" aria-label="Ayarlar"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
   </div>
 </header>
@@ -80,6 +81,7 @@
       <div id="radar-presets" class="cat-pills" role="tablist" aria-label="Tarayıcı filtreleri"></div>
       <div class="radar-filter-row">
         <span id="scan-meta" class="hub-meta">Hazır · önbellekli istek üzerine tarama</span>
+        <button type="button" id="btn-scan-cloud" class="link-btn" aria-label="Bulut taraması (worker)">☁ Bulut Taraması</button>
         <button type="button" id="btn-custom-filter" class="link-btn" aria-expanded="false" aria-label="Özel indikatör filtresi">Özel Filtre ▾</button>
       </div>
       <div id="custom-filter-panel" class="cf-panel" hidden>
