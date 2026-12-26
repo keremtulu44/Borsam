@@ -6,7 +6,7 @@ on:
       surum:
         description: 'Sürüm kodu (SURUM)'
         required: true
-        default: '16'
+        default: '17'
       release:
         description: 'İmzalı release derle (KEYSTORE_B64 / KEYSTORE_PROPS_B64 secretları gerekli)'
         type: boolean
@@ -84,7 +84,7 @@ jobs:
       - name: Gradle APK derle (debug/release)
         working-directory: borsam/android
         env:
-          SURUM: ${{ inputs.surum || '16' }}
+          SURUM: ${{ inputs.surum || '17' }}
           RELEASE_BUILD: ${{ inputs.release }}
         run: |
           chmod +x gradlew
@@ -112,26 +112,26 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: gradle-log-surum${{ inputs.surum || '16' }}
+          name: gradle-log-surum${{ inputs.surum || '17' }}
           path: gradle.log
           if-no-files-found: ignore
 
       - name: APK'yi köprü dalına gönder (Drive aktarımı için)
         env:
-          SURUM_RUN: ${{ inputs.surum || '16' }}
+          SURUM_RUN: ${{ inputs.surum || '17' }}
         run: |
           if [ "${{ inputs.release }}" = "true" ]; then SRC=borsam/android/app/build/outputs/apk/release/app-release.apk; else SRC=borsam/android/app/build/outputs/apk/debug/app-debug.apk; fi
           cp "$SRC" "Borsam-surum${SURUM_RUN}.apk"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git checkout -b "apk-surum${SURUM_RUN}"
+          git checkout -B "apk-surum${SURUM_RUN}"
           git add -f "Borsam-surum${SURUM_RUN}.apk"  # -f: *.apk gitignore'da
           git commit -m "APK surum${SURUM_RUN} (CI derlemesi, Drive koprusu)"
-          git push origin "apk-surum${SURUM_RUN}"
+          git push -f origin "apk-surum${SURUM_RUN}"  # -f: köprü dalı disposable, aynı sürüm yeniden derlenebilir
 
       - name: APK artifact yükle
         uses: actions/upload-artifact@v4
         with:
-          name: borsam-apk-surum${{ inputs.surum || '16' }}
+          name: borsam-apk-surum${{ inputs.surum || '17' }}
           path: ${{ inputs.release && 'borsam/android/app/build/outputs/apk/release/app-release.apk' || 'borsam/android/app/build/outputs/apk/debug/app-debug.apk' }}
           if-no-files-found: error
