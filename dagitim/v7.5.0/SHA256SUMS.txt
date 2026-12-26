@@ -1,6 +1,6 @@
-cea1cb0ddb855896fd5ed3e3f7005823cd6d2e1b555ffb8fccd289b039fb3c41  borsam-v7.5.0-kaynak.zip
-7cc640065bde6654a19da281b2e3d48bd8e73b04f2952948ae46424b577d4983  borsam-worker-7.5.0.zip
-e1acc3a8a0d3366fb6659054c95b5621f3b630520fdf9901837d06f507bbb0c8  borsam-v13.apk
-00fa0d99334c6e2c910ef61d878d9969  borsam-v7.5.0-kaynak.zip
-acc1e5d0b0c2f080d8df16d643d5ad00  borsam-worker-7.5.0.zip
-a29f141f6a5a13336f1f3582acc0a6ca  borsam-v13.apk
+6c85ea870fb2b88c4425e76f8840f64da367ad95c5b1cc76486d6b8392fce2f2  borsam-v7.5.0-kaynak.zip
+8e8196c009cc82eb520e90cf4e3dfe59d906f7310848ed1c41d67fe39ffb3546  borsam-worker-7.5.0.zip
+4a4eca81c759aa3c9172bbdbd3a32b88983d7d67254386af3ed7d9c29e582a42  borsam-v13.apk
+2555ecad0faa02cf92aaad032b3845f6  borsam-v7.5.0-kaynak.zip
+ef219da18618323a2f07b744d22d9dbf  borsam-worker-7.5.0.zip
+0beaa1ca0d045a9a69eb609c7499b657  borsam-v13.apk
