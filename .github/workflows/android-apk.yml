@@ -8,7 +8,7 @@ on:
         required: true
         default: '17'
       release:
-        description: 'İmzalı release derle (KEYSTORE_B64 / KEYSTORE_PROPS_B64 secretları gerekli)'
+        description: 'İmzalı release derle (repodaki borsam/imza anahtarı; KEYSTORE_B64 secretları varsa öncelikli)'
         type: boolean
         required: false
         default: false
@@ -66,16 +66,21 @@ jobs:
           npm run build
           npx cap sync android
 
-      - name: İmza anahtarını secret'lardan hazırla (sadece release)
+      - name: İmza anahtarını hazırla (secret varsa secret, yoksa repodaki kopya)
         if: ${{ inputs.release }}
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
           KEYSTORE_PROPS_B64: ${{ secrets.KEYSTORE_PROPS_B64 }}
         run: |
-          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PROPS_B64" ]; then echo "::error::KEYSTORE_B64 / KEYSTORE_PROPS_B64 secret'lari yok"; exit 1; fi
           mkdir -p borsam/imza
-          printf '%s' "$KEYSTORE_B64" | base64 -d > borsam/imza/borsam.jks
-          printf '%s' "$KEYSTORE_PROPS_B64" | base64 -d > borsam/imza/imza.properties
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PROPS_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > borsam/imza/borsam.jks
+            printf '%s' "$KEYSTORE_PROPS_B64" | base64 -d > borsam/imza/imza.properties
+            echo "İmza anahtarı secret'lardan hazırlandı."
+          else
+            echo "Secret yok; repodaki borsam/imza/ anahtarı kullanılıyor."
+          fi
+          if [ ! -f borsam/imza/borsam.jks ] || [ ! -f borsam/imza/imza.properties ]; then echo "::error::borsam/imza/borsam.jks veya imza.properties eksik"; exit 1; fi
           ls -la borsam/imza/
           # CI kopyasinda PKCS12 storeType zorla (sigorta; DualFormat her durumda okur)
           sed -i "/^        borsam {/a\\            storeType = 'PKCS12'" borsam/android/app/build.gradle
