@@ -220,3 +220,32 @@ gerekir), çizim yaşam döngüsünün Worker isolate belleğinde olması, REST 
 - **Sıralama:** Önce bu temizlik tamamlandı. Sonraki faz önerisi: (1) MCP grafik durumu + hafif
   capture, (2) uygulama içi hızlı hisse seçimi için REST paritesi + tipli istemci,
   (3) MCP Analiz Sahnesi, (4) cihazda yapi-metni doğrulaması.
+
+
+## 9. MCP — dış ajan perspektifi taraması (26.12.2026 tartışması)
+
+Kullanıcı yönü: B fikri (kesişim/confluence) onaylandı; D fikri (çizim setleri) düştü;
+hazır tarif/şablon yerine **ajanın kendisinin yönetmesi** tercih ediliyor.
+Bu yüzden öneriler "sihirli makro" değil, ajanın birleştirebileceği ilkel + hesaplayıcı araçlar.
+
+### Dışarıdan gelen bir MCP yapay zekâsı olsam eksiklerim
+
+1. **Gözüm yok:** Grafiğin durumunu (görünür aralık, aktif indikatörler, Pine scriptleri,
+   kalem/kilit) okuyamıyorum; sadece pahalı tam ekran görüntüsüyle tahmin ediyorum.
+   → `get_chart_state`, hafif capture (thumb/chart/full), `set_viewport`.
+2. **Elim yok (indikatör):** Uygulamada 14 Vela indikatörü + MA hazır seçimleri var ama MCP'de
+   indikatör aracı hiç yok. → `manage_indicators` (add/remove/list, inputs ile).
+   Buluttan da seri alamıyorum (RSI/EMA/MACD sadece anlık özet) → indikatör serisi + divergence özeti.
+3. **Kendi aletimi yapamıyorum (Pine):** Uygulamanın `addPine` yolu hazır; ajan kendi özel
+   indikatörünü yazıp çalıştıramıyor. → `run_pine` / `list_pine` / `remove_pine`
+   (tam yetki + hata geri bildirimiyle; Pine çıktı değerleri okunamadığı için doğrulama capture ile).
+4. **Çizimde mesafe/ölçü yok:** İki nokta arası %/bar/R ölçümü, aralığı vurgulama,
+   kullanıcının elle çizdiklerini okuma yok. → `measure`, `highlight_bars`, `get_user_drawings`.
+5. **Karşılaştırma ve toplu seçim zayıf:** 20 hisse için 20 çağrı; iki sembolün göreli gücü yok;
+   tarama filtreleri sadece preset + RSI/hacim/skor. → batch analiz, `compare_assets`
+   (hisse vs XU100 göreli güç), yapısal filtreler (zona uzaklık, EMA200 üstü, FVG/OB varlığı,
+   formasyon, TF uyumu, ATR%).
+6. **B onayı — kesişim hesaplayıcı:** `get_confluence(symbol, tfs)` TF'ler arası zone kesişimlerini
+   ve skor bileşen uyumunu hesaplar; ajan yorumlar. Hazır tarif değil, hesaplayıcı.
+7. **Verim:** 220 bar tam JSON bağlamı şişiriyor → kompakt/downsample mum seçeneği;
+   uzun taramalarda job deseni; her yanıtta `suggestedNext` önerisi (şu an sadece çizimde var).
