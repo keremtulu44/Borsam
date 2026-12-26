@@ -308,6 +308,17 @@ def load_key():
         for line in fh:
             if line.strip().startswith('parola='):
                 password = line.split('=', 1)[1].strip()
+    if not password:
+        raise SystemExit('imza.properties içinde parola= bulunamadı')
+    with open(KEYSTORE, 'rb') as fh:
+        magic = fh.read(4)
+    # Kalıcı keystore PKCS12'dir (ilk byte 0x30, DER SEQUENCE): keytool'a gerek
+    # olmadan doğrudan yükle. JKS (0xFEEDFEED) ise keytool ile geçici .p12'ye çevir.
+    if magic[:1] == b'\x30':
+        with open(KEYSTORE, 'rb') as fh:
+            key, cert, _ = pkcs12.load_key_and_certificates(
+                fh.read(), password.encode('utf-8'))
+        return key, cert
     p12 = '/tmp/borsam-sign.p12'
     if os.path.exists(p12):
         os.remove(p12)
