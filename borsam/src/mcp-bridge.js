@@ -25,12 +25,14 @@ export const PERMISSIONS = [
   ['full', 'Tam Kontrol'],
 ];
 
-const READONLY_METHODS = new Set(['get_phone_status', 'get_watchlist', 'proxy_yahoo']);
+const READONLY_METHODS = new Set(['get_phone_status', 'get_watchlist', 'proxy_yahoo', 'get_chart_state', 'get_pine_output']);
 // v7.3.0: yıkıcı olmayan çizim yaşam döngüsü araçları da izinli (yeni MCP metodları BURAYA eklenmeli!).
 const CHART_ALERT_METHODS = new Set([
   ...READONLY_METHODS,
   'open_asset', 'draw_layer', 'draw_custom_sketch', 'clear_drawings', 'capture_chart_image', 'manage_alerts',
   'list_drawings', 'delete_drawings', 'undo_drawing',
+  // v7.6: görünüm/replay/indikatör/Pine — run_pine tek koşum kilidiyle (main.js) korunur.
+  'set_viewport', 'manage_replay', 'manage_indicators', 'run_pine',
 ]);
 
 export function isMethodAllowed(method, params, permission = 'chart_alert') {
@@ -47,6 +49,7 @@ export function codeOf(message) {
     'agent_loop_detected', 'budget_exceeded', 'duplicate_call_suppressed', 'render_failed',
     'needs_from_to_through', 'bar_out_of_range', 'invalid_enum', 'invalid_value', 'phone_offline',
     'unauthorized', 'permission_denied', 'timeout', 'unsupported_method',
+    'pine_failed', 'pine_busy', 'signal_rule_invalid', 'invalid_value',
   ];
   return known.find((c) => m.includes(c)) ?? null;
 }

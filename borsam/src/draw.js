@@ -1151,6 +1151,7 @@ export function normalizeSketch(items, rawPoints = [], bars = [], opts = {}) {
     path: 'path', polyline: 'path', channel: 'channel', parallelchannel: 'channel',
     fib: 'fib', fibonacci: 'fib', fibretracement: 'fib',
     note: 'note', text: 'note', scenario: 'scenario',
+    measure: 'measure', measurement: 'measure', highlight: 'highlight', range: 'highlight',
   };
   const TONE = { up: 'up', down: 'down', warn: 'warn', amber: 'warn', long: 'up', short: 'down' };
   const out = [], skipped = [];
@@ -1182,6 +1183,14 @@ export function normalizeSketch(items, rawPoints = [], bars = [], opts = {}) {
       if (!to && atPt) to = atPt;
     } else if (kind === 'note') {
       if (!atPt) atPt = ownPoints[0] ?? from ?? to ?? null;
+    } else if (kind === 'highlight') {
+      // v7.6: aralık fromBar/toBar veya fromTime/toTime ile de verilebilir (fiyat o barın kapanışı olur; render görünür aralığı kullanır).
+      if (!from && it.fromBar != null) from = ref(it.fromBar, `items[${index}].fromBar`);
+      if (!to && it.toBar != null) to = ref(it.toBar, `items[${index}].toBar`);
+      const asRef = (v, f) => (typeof v === 'number' && v > 1e11 ? ref(new Date(v).toISOString(), f) : ref(v, f));
+      if (!from && it.fromTime != null) from = asRef(it.fromTime, `items[${index}].fromTime`);
+      if (!to && it.toTime != null) to = asRef(it.toTime, `items[${index}].toTime`);
+      if (ownPoints.length >= 2) { if (!from) from = ownPoints[0]; if (!to) to = ownPoints[1]; }
     } else if (ownPoints.length >= 2) {
       if (!from) from = ownPoints[0];
       if (!to) to = ownPoints.at(-1);
@@ -1274,6 +1283,24 @@ export function normalizeSketch(items, rawPoints = [], bars = [], opts = {}) {
       high: Number.isFinite(Number(it.high)) ? Number(it.high) : null,
     };
 
+    if (kind === 'measure') {
+      const m1 = at.get(item.from) ?? at.get(ownPoints[0]);
+      const m2 = at.get(item.to) ?? at.get(ownPoints[1]);
+      if (!m1 || !m2) {
+        skipped.push({ index, kind, reason: 'measure_needs_two_points', code: 'measure_needs_two_points', field: `items[${index}]`, hint: 'Ölçüm için from ve to noktaları (veya 2 elemanlı points) verin.' });
+        return;
+      }
+      item.from = m1.id; item.to = m2.id; item.points = [m1.id, m2.id];
+    }
+    if (kind === 'highlight') {
+      const h1 = at.get(item.from) ?? at.get(ownPoints[0]);
+      const h2 = at.get(item.to) ?? at.get(ownPoints[1]);
+      if (!h1 || !h2) {
+        skipped.push({ index, kind, reason: 'highlight_needs_range', code: 'highlight_needs_range', field: `items[${index}]`, hint: 'Vurgulama için from/to veya fromBar/toBar verin.' });
+        return;
+      }
+      item.from = h1.id; item.to = h2.id; item.points = [h1.id, h2.id];
+    }
     if (!kind) { skipped.push({ index, kind: it.kind ?? null, reason: 'unsupported_kind', field: `items[${index}].kind` }); return; }
     // v7.3.0: note metni zorunlu — boş metin anlamsız "Not" yazısı üretiyordu.
     if (kind === 'note' && !item.label) {
@@ -1935,6 +1962,36 @@ export class AutoDraw {
         const pctTxt = `%${Math.abs((k.price / end.close - 1) * 100).toFixed(1)}`;
         job.label = { value: name || `Senaryo ${pctTxt}`, color: c, time: targetTime, price: k.price - (k.price >= end.close ? 0.6 * a : -0.6 * a), hAlign: 'center', vAlign: 'center' };
         job.said = () => `${name || 'Olası yol'}: ${tl(k.price)}`;
+      } else if (it?.kind === 'measure') {
+        const mpts = [p, q].filter(Boolean).length === 2 ? [p, q] : [many[0], many.at(-1)].filter(Boolean);
+        const [m1, m2] = mpts;
+        if (m1 && m2 && m1.time < m2.time && m1.price > 0 && m2.price > 0) {
+          const style = { lineColor: c, lineWidth: 2, extendRight: false };
+          if (it.dashed !== false) style.lineStyle = 'dashed';
+          job.spec = { type: 'trendline', anchors: [m1, m2], style };
+          const pctM = (m2.price / m1.price - 1) * 100;
+          const i1 = bars.findIndex((b) => b.time >= m1.time);
+          const i2 = bars.findIndex((b) => b.time >= m2.time);
+          const barsBetween = i1 >= 0 && i2 >= 0 ? Math.abs(i2 - i1) : Math.max(0, Math.round(Math.abs(m2.time - m1.time) / (gap || 1)));
+          const autoLbl = `%${pctM >= 0 ? '+' : ''}${pctM.toFixed(1)} · ${barsBetween} bar`;
+          job.label = { value: name ? `${name} · ${autoLbl}` : autoLbl, color: c, time: (m1.time + m2.time) / 2, price: (m1.price + m2.price) / 2 + (m2.price >= m1.price ? 0.5 * a : -0.5 * a), hAlign: 'center', vAlign: 'center' };
+          job.said = () => `${name || 'Ölçüm'}: ${autoLbl} (${tl(m1.price)} → ${tl(m2.price)})`;
+        } else {
+          report.skipped++; report.failures.push({ index, kind: 'measure', reason: 'bad_bar', field: `items[${index}].from/to` }); return;
+        }
+      } else if (it?.kind === 'highlight') {
+        const hpts = [p, q].filter(Boolean).length === 2 ? [p, q] : [many[0], many.at(-1)].filter(Boolean);
+        const [h1, h2] = hpts;
+        if (h1 && h2 && h1.time !== h2.time) {
+          const rng = viewPrices(bars, view);
+          const hiP = Number.isFinite(rng?.max) ? rng.max : Math.max(h1.price, h2.price);
+          const loP = Number.isFinite(rng?.min) ? rng.min : Math.min(h1.price, h2.price);
+          job.spec = { type: 'box', anchors: [{ time: h1.time, price: hiP }, { time: h2.time, price: loP }], style: { lineColor: c, lineWidth: 1.2, fillColor: c + '1F' } };
+          if (name) job.label = { value: name, color: c, time: h1.time, price: hiP, hAlign: 'left', vAlign: 'top' };
+          job.said = () => name || 'Aralık vurgulandı';
+        } else {
+          report.skipped++; report.failures.push({ index, kind: 'highlight', reason: 'bad_bar', field: `items[${index}].from/to` }); return;
+        }
       } else {
         report.skipped++;
         report.failures.push({ index, kind: it.kind, reason: 'bad_bar', field: `items[${index}].points` });

@@ -553,6 +553,83 @@ export function bollinger(closes, n = 20, mult = 2) {
   };
 }
 
+/** SMA serisi: her bar için son n kapanışın ortalaması (yetersiz veride null). Son değer sma() ile aynıdır. */
+export function smaSeries(values, n) {
+  const out = new Array(values.length).fill(null);
+  if (!values.length || n < 1) return out;
+  let s = 0;
+  for (let i = 0; i < values.length; i++) {
+    s += values[i];
+    if (i >= n) s -= values[i - n];
+    if (i >= n - 1) out[i] = s / n;
+  }
+  return out;
+}
+
+/** RSI serisi (Wilder): her barın RSI değeri; son değer rsi() ile birebir aynıdır. */
+export function rsiSeries(closes, n = 14) {
+  const out = new Array(closes.length).fill(null);
+  if (closes.length <= n) return out;
+  let g = 0, l = 0;
+  for (let i = 1; i <= n; i++) {
+    const d = closes[i] - closes[i - 1];
+    if (d > 0) g += d; else l -= d;
+  }
+  g /= n; l /= n;
+  const val = () => (l === 0 ? (g === 0 ? 50 : 100) : 100 - 100 / (1 + g / l));
+  out[n] = val();
+  for (let i = n + 1; i < closes.length; i++) {
+    const d = closes[i] - closes[i - 1];
+    g = (g * (n - 1) + Math.max(d, 0)) / n;
+    l = (l * (n - 1) + Math.max(-d, 0)) / n;
+    out[i] = val();
+  }
+  return out;
+}
+
+/** MACD serileri: {macd, signal, hist} — bar hizalı tam diziler; son değerler macd() ile aynıdır. */
+export function macdSeries(closes, { fast = 12, slow = 26, signal = 9 } = {}) {
+  const ef = emaSeries(closes, fast), es = emaSeries(closes, slow);
+  const line = closes.map((_, i) => ef[i] - es[i]);
+  const sig = emaSeries(line, signal);
+  return { macd: line, signal: sig, hist: line.map((v, i) => v - sig[i]) };
+}
+
+/** Bollinger serileri: {upper, mid, lower} — bar hizalı; son değerler bollinger() ile aynıdır. */
+export function bollingerSeries(closes, n = 20, mult = 2) {
+  const upper = new Array(closes.length).fill(null);
+  const mid = new Array(closes.length).fill(null);
+  const lower = new Array(closes.length).fill(null);
+  for (let i = n - 1; i < closes.length; i++) {
+    const w = closes.slice(i - n + 1, i + 1);
+    const m = w.reduce((s, v) => s + v, 0) / n;
+    const sd = Math.sqrt(w.reduce((s, v) => s + (v - m) ** 2, 0) / n);
+    mid[i] = m; upper[i] = m + mult * sd; lower[i] = m - mult * sd;
+  }
+  return { upper, mid, lower };
+}
+
+/** ATR serisi (Wilder): bar hizalı; son değer atr() ile birebir aynıdır. */
+export function atrSeries(bars, n = 14) {
+  const out = new Array(bars.length).fill(null);
+  if (bars.length < 2) return out;
+  const tr = [];
+  for (let i = 1; i < bars.length; i++) {
+    const b = bars[i], p = bars[i - 1].close;
+    tr.push(Math.max(b.high - b.low, Math.abs(b.high - p), Math.abs(b.low - p)));
+  }
+  const m = Math.min(n, tr.length);
+  let a = 0;
+  for (let j = 0; j < tr.length; j++) {
+    if (j < m) {
+      a += tr[j];
+      if (j === m - 1) a /= m; // tohum: ilk m TR'nin ortalaması (atr() ile aynı başlangıç)
+      out[j + 1] = j === m - 1 ? a : a / (j + 1);
+    } else { a = (a * (m - 1) + tr[j]) / m; out[j + 1] = a; }
+  }
+  return out;
+}
+
 /** Geriye dönük getiriler (%): gün(1), hafta(5), ay(20), 3 ay(60) mum önceye göre. */
 export function performance(bars) {
   const c = bars.map((b) => b.close), price = c.at(-1);

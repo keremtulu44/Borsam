@@ -94,6 +94,183 @@ let currentChartAsset = activeAssetId;
 const scripts = new Map();
 const keepScripts = () => save('pine', [...scripts.values()]);
 
+// ---------- v7.6: ajan kaynak takibi (indikatör/Pine) ----------
+// Ajanın ekledikleri oturumda handle id ile izlenir; kalıcı kopyalar ayrı depolarda
+// ('agentPine' kodları, 'agentIndicators' tipleri) saklanır ve açılışta KENDİLİĞİNDEN
+// koşulmaz — İndikatörler sayfasında "Ajan" rozetiyle tıklanınca aktifleşir.
+const agentIndicators = new Map(); // handleId -> {type, title, inputs}
+const agentPineRuns = new Map(); // handleId -> {run, title, kind, code}
+let pineBusy = false;
+const AGENT_STORE_CAP = 25;
+const r2 = (v) => (Number.isFinite(Number(v)) ? Math.round(Number(v) * 100) / 100 : null);
+const safeInputValues = (h) => { try { return h?.inputValues?.() ?? {}; } catch { return {}; } };
+const safeListIndicators = (ch) => { try { return ch?.indicators?.() ?? []; } catch { return []; } };
+const safeDrawingsCount = () => { try { return hasChart() ? chart().drawings.all().length : 0; } catch { return 0; } };
+const inputsMatchSpec = (specInputs, currentInputs) => {
+  const sp = specInputs ?? {};
+  const cu = currentInputs ?? {};
+  return Object.entries(sp).every(([k, v]) => JSON.stringify(cu[k]) === JSON.stringify(v));
+};
+const storeAgentPine = (code, title, kind) => {
+  const list = (load('agentPine', []) ?? []).filter((x) => x.code !== code);
+  list.push({ code, title: title ?? null, kind: kind ?? 'indicator', addedAt: Date.now() });
+  save('agentPine', list.slice(-AGENT_STORE_CAP));
+};
+const storeAgentIndicator = (type, inputs) => {
+  const list = (load('agentIndicators', []) ?? []).filter((x) => !(x.type === type && JSON.stringify(x.inputs ?? {}) === JSON.stringify(inputs ?? {})));
+  list.push({ type, inputs: inputs ?? {}, addedAt: Date.now() });
+  save('agentIndicators', list.slice(-AGENT_STORE_CAP));
+};
+const dropAgentIndicatorSpec = (type, currentInputs) => {
+  save('agentIndicators', (load('agentIndicators', []) ?? []).filter((x) => !(x.type === type && inputsMatchSpec(x.inputs, currentInputs))));
+};
+const sourceOfHandle = (h) => (agentIndicators.has(h.id) || agentPineRuns.has(h.id) ? 'agent' : 'user');
+
+/** Açılış süpürmesi: workspace kalıcılığı ajan native indikatörlerini geri yüklerse pasife çeker (listede rozetli dururlar). */
+function sweepAgentPassive() {
+  try {
+    const specs = load('agentIndicators', []) ?? [];
+    if (!hasChart() || !specs.length) return;
+    for (const sp of specs) {
+      const hits = chart().indicators().filter((h) => h.nativeType === sp.type && inputsMatchSpec(sp.inputs, safeInputValues(h)));
+      hits.forEach((h) => { agentIndicators.delete(h.id); h.remove(); });
+    }
+  } catch { /* süpürme kritik değil */ }
+}
+
+/** Görünür aralığı bar indeksi+zamanla okur (capture ile aynı hesap). */
+function viewportOf() {
+  try {
+    if (!hasChart()) return null;
+    const clean = cleanTail(bars()).bars;
+    const vr = chart()?.getVisibleRange?.();
+    const vis = vr && Number.isFinite(vr.from) && Number.isFinite(vr.to)
+      ? clean.filter((b) => b.time >= vr.from && b.time <= vr.to) : [];
+    if (!vis.length) return null;
+    let min = Infinity, max = -Infinity;
+    for (const b of vis) { if (b.low < min) min = b.low; if (b.high > max) max = b.high; }
+    return {
+      firstBarTime: vis[0].time, lastBarTime: vis.at(-1).time,
+      firstBarIndex: clean.indexOf(vis[0]), lastBarIndex: clean.indexOf(vis.at(-1)),
+      barsVisible: vis.length, minPrice: min, maxPrice: max, barIndexBase: 'phone',
+    };
+  } catch { return null; }
+}
+
+function replayStateOf() {
+  try {
+    const rp = chart()?.replay;
+    if (!rp) return null;
+    const st = rp.state ?? {};
+    const clean = cleanTail(bars()).bars;
+    let cursorBarIndex = null;
+    if (st.cursorTime != null) {
+      cursorBarIndex = clean.findIndex((b) => b.time === st.cursorTime);
+      if (cursorBarIndex < 0) {
+        let li = -1;
+        for (let i = 0; i < clean.length; i++) { if (clean[i].time <= st.cursorTime) li = i; else break; }
+        cursorBarIndex = li >= 0 ? li : null;
+      }
+    }
+    const bnd = rp.bounds ?? null;
+    return {
+      active: Boolean(st.active), playing: Boolean(st.playing),
+      cursorTime: st.cursorTime ?? null, cursorBarIndex,
+      nextTime: st.nextTime ?? null, remaining: st.remaining ?? null,
+      bounds: bnd ? { firstTime: bnd.first ?? null, lastTime: bnd.last ?? null } : null,
+      barIndexBase: 'phone',
+    };
+  } catch { return null; }
+}
+
+async function applyViewportImpl(vp = {}) {
+  if (!hasChart()) throw new Error('Grafik hazır değil.');
+  const ch = chart();
+  const bs = cleanTail(bars()).bars;
+  if (!bs.length) throw new Error('Bar verisi yok.');
+  if (vp.preset) {
+    if (typeof ch.setVisibleRangePreset !== 'function') throw new Error('preset görünümü bu motorda desteklenmiyor.');
+    ch.setVisibleRangePreset(vp.preset);
+  } else {
+    const span = barSpanMs(bs, tf());
+    let from = null, to = null;
+    if (vp.lastN != null) {
+      const nn = Math.min(bs.length, Math.max(5, Math.round(Number(vp.lastN)) || 0));
+      from = bs[bs.length - nn].time; to = bs.at(-1).time + span;
+    } else if (vp.fromBar != null || vp.toBar != null) {
+      const f = Math.max(0, Math.min(bs.length - 1, Math.round(Number(vp.fromBar ?? 0)) || 0));
+      const t = Math.max(f, Math.min(bs.length - 1, Math.round(Number(vp.toBar ?? bs.length - 1)) || 0));
+      from = bs[f].time; to = bs[t].time + span;
+    } else if (vp.fromTime != null || vp.toTime != null) {
+      const pf = (v) => (typeof v === 'number' ? v : Date.parse(v));
+      from = vp.fromTime != null ? pf(vp.fromTime) : bs[0].time;
+      to = vp.toTime != null ? pf(vp.toTime) : bs.at(-1).time + span;
+    }
+    if (from == null || to == null || !Number.isFinite(from) || !Number.isFinite(to) || !(to > from)) {
+      throw new Error('Geçerli görünüm aralığı verin: lastN, fromBar/toBar, fromTime/toTime veya preset.');
+    }
+    if (typeof ch.setVisibleRange !== 'function') throw new Error('setVisibleRange bu motorda desteklenmiyor.');
+    ch.setVisibleRange({ from, to });
+  }
+  await sleep(150);
+  return viewportOf();
+}
+
+const sanitizeVars = (vars) => {
+  const out = {};
+  if (!vars || typeof vars !== 'object') return out;
+  for (const [k, v] of Object.entries(vars).slice(0, 50)) {
+    if (v == null || typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean') {
+      out[k] = typeof v === 'number' ? r2(v) : (typeof v === 'string' ? v.slice(0, 200) : v);
+    }
+  }
+  return out;
+};
+
+function summarizeStrategyRun(run, trades) {
+  const st = run?.strategy ?? {};
+  const closed = (trades ?? []).filter((t) => !t.open);
+  const sumPos = closed.reduce((a, t) => a + Math.max(0, Number(t.pnl) || 0), 0);
+  const sumNeg = Math.abs(closed.reduce((a, t) => a + Math.min(0, Number(t.pnl) || 0), 0));
+  return {
+    trades: closed.length,
+    openTrades: (trades?.length ?? 0) - closed.length,
+    wins: st.wins ?? closed.filter((t) => (Number(t.pnl) || 0) > 0).length,
+    losses: st.losses ?? closed.filter((t) => (Number(t.pnl) || 0) < 0).length,
+    even: st.even ?? 0,
+    netPnl: st.netPnl != null ? r2(st.netPnl) : (closed.length ? r2(sumPos - sumNeg) : null),
+    profitFactor: sumNeg > 0 ? r2(sumPos / sumNeg) : null,
+    maxDrawdown: st.maxDrawdown != null ? r2(st.maxDrawdown) : null,
+    initialCapital: st.initialCapital ?? null,
+    equity: st.equity != null ? r2(st.equity) : null,
+    position: st.position ?? 0,
+    sampleTrades: closed.slice(0, 10).map((t) => ({
+      side: t.side, qty: t.qty ?? null,
+      entryTime: t.entry?.time ?? null, entryPrice: t.entry?.price != null ? r2(t.entry.price) : null,
+      exitTime: t.exit?.time ?? null, exitPrice: t.exit?.price != null ? r2(t.exit.price) : null,
+      pnl: t.pnl != null ? r2(t.pnl) : null,
+    })),
+  };
+}
+
+/** Ajan Pine koşumu çekirdeği: runScript ile koşar, kaynak=agent kaydeder, pasif depoya yazar. */
+async function execAgentPine(code) {
+  await ensureChart();
+  await ready({ needChart: true });
+  if (typeof chart()?.runScript !== 'function') return { ok: false, code: 'pine_failed', error: 'runScript bu grafik motorunda desteklenmiyor.' };
+  const r = await Promise.race([
+    chart().runScript(code, { language: 'pine' }),
+    sleep(30_000).then(() => ({ ok: false, error: new Error('Kod 30 saniyede bitmedi.'), run: null })),
+  ]);
+  if (!r?.ok || !r.run) {
+    return { ok: false, code: 'pine_failed', error: String(r?.error?.message ?? r?.error ?? 'Pine koşumu başarısız.').slice(0, 500) };
+  }
+  const run = r.run;
+  agentPineRuns.set(run.id, { run, title: run.title, kind: run.kind, code });
+  storeAgentPine(code, run.title, run.kind);
+  return { ok: true, run };
+}
+
 const hasChart = () => Boolean(ws?.chart);
 const chart = () => ws?.chart ?? null;
 const rawSymbol = () => chart()?.market?.symbol ?? activeAssetId;
@@ -194,6 +371,7 @@ async function ensureChart(targetId = activeAssetId) {
       chart().on(ev, keep);
     }
     chart().on('indicator:removed', ({ id }) => { if (scripts.delete(id)) keepScripts(); });
+    chart().on('indicator:removed', ({ id }) => { agentPineRuns.delete(id); });
     chart().on('market:changed', () => {
       const next = assetId();
       activeAssetId = next;
@@ -217,6 +395,7 @@ async function ensureChart(targetId = activeAssetId) {
     await Promise.race([chart().ready(), sleep(15_000)]);
     // S6: açılışta yalnız aktif kapsamın (sembol#TF) çizimleri yüklenir.
     restoreScope(storeKey(), { migrateFrom: legacyStoreKey() });
+    sweepAgentPassive();
     buildTape();
     markTape();
     syncMbar();
@@ -1742,6 +1921,66 @@ async function showIndicators() {
       body.push(row);
     }
   }
+  // v7.6: ajanın ekledikleri — "Ajan" rozetli, açılışta pasif; tıklayınca aktifleşir.
+  try {
+    const agentNative = load('agentIndicators', []) ?? [];
+    const agentPine = load('agentPine', []) ?? [];
+    if (agentNative.length || agentPine.length) {
+      body.push(el('div', { className: 'sect', textContent: 'Ajanın Ekledikleri' }));
+      const badge = () => el('span', { className: 's-badge', textContent: 'Ajan' });
+      for (const sp of agentNative) {
+        const isOn = hasChart() && chart().indicators().some((h) => h.nativeType === sp.type && inputsMatchSpec(sp.inputs, safeInputValues(h)));
+        const row = el('button', { className: 'row lead' },
+          avIcon(ICONS.spark, 'ict'),
+          el('span', { className: 'grow' }, el('strong', { textContent: nameOf(sp.type) ?? sp.type }), el('small', { textContent: isOn ? 'Açık · ajan ekledi' : 'Kapalı · açmak için dokunun' })),
+          badge());
+        row.onclick = async () => {
+          sheet.close();
+          try {
+            await ensureChart(assetId());
+            const hits = chart().indicators().filter((h) => h.nativeType === sp.type && inputsMatchSpec(sp.inputs, safeInputValues(h)));
+            if (hits.length) hits.forEach((h) => { agentIndicators.delete(h.id); h.remove(); });
+            else {
+              const h = chart().addNativeIndicator(sp.type, { inputs: sp.inputs ?? {} });
+              if (h) agentIndicators.set(h.id, { type: sp.type, title: h.title ?? null, inputs: sp.inputs ?? {} });
+            }
+            showToast(isOn ? 'Ajan indikatörü kaldırıldı' : 'Ajan indikatörü açıldı');
+          } catch (e) { showToast('Hata', e.message); }
+        };
+        body.push(row);
+      }
+      for (const sp of agentPine) {
+        const runningHandle = hasChart() ? chart().indicators().find((h) => agentPineRuns.has(h.id) && agentPineRuns.get(h.id).code === sp.code) : null;
+        const row = el('button', { className: 'row lead' },
+          avIcon(ICONS.spark, 'ict'),
+          el('span', { className: 'grow' }, el('strong', { textContent: sp.title || 'Ajan Pine scripti' }), el('small', { textContent: runningHandle ? 'Çalışıyor · ajan scripti' : 'Durduruldu · çalıştırmak için dokunun' })),
+          badge());
+        row.onclick = async () => {
+          sheet.close();
+          try {
+            if (runningHandle) { runningHandle.remove(); showToast('Ajan scripti durduruldu'); return; }
+            showToast('Ajan scripti çalıştırılıyor…');
+            const r = await execAgentPine(sp.code);
+            showToast(r.ok ? 'Ajan scripti çalışıyor' : 'Çalışmadı', r.ok ? undefined : r.error);
+          } catch (e) { showToast('Hata', e.message); }
+        };
+        body.push(row);
+      }
+      const cleanBtn = el('button', { type: 'button', className: 'btn danger sm', textContent: 'Ajan öğelerini toplu temizle' });
+      cleanBtn.onclick = async () => {
+        try {
+          if (hasChart()) chart().indicators().filter((h) => sourceOfHandle(h) === 'agent').forEach((h) => h.remove());
+          agentIndicators.clear();
+          agentPineRuns.clear();
+          save('agentIndicators', []);
+          save('agentPine', []);
+          sheet.close();
+          showToast('Ajan öğeleri temizlendi');
+        } catch (e) { showToast('Hata', e.message); }
+      };
+      body.push(el('div', { className: 'pad' }, cleanBtn));
+    }
+  } catch { /* ajan bölümü kritik değil */ }
   show('İndikatörler', ...body);
 }
 $('btn-ind').onclick = showIndicators;
@@ -1921,10 +2160,13 @@ const mcpBridge = new McpBridgeClient({
   // Ajan grafikte bir şey değiştirdiğinde kullanıcıya anlık ve kısa bildirim (manipülasyonsuz şeffaflık).
   onCommand: (e) => {
     if (document.hidden) return;
-    const mutating = ['draw_layer', 'draw_custom_sketch', 'clear_drawings', 'delete_drawings', 'undo_drawing', 'open_asset', 'manage_alerts', 'toggle_watchlist'];
+    const mutating = ['draw_layer', 'draw_custom_sketch', 'clear_drawings', 'delete_drawings', 'undo_drawing', 'open_asset', 'manage_alerts', 'toggle_watchlist', 'run_pine', 'manage_indicators', 'manage_replay', 'set_viewport'];
     if (!mutating.includes(e.tool)) return;
     const okPart = e.ok ? (e.verified === true ? `doğrulandı · ${Number(e.rendered ?? 0)} nesne` : 'çizildi') : (e.code || 'hata');
-    const label = e.tool === 'draw_layer' ? 'Ajan katman çizdi' : e.tool === 'draw_custom_sketch' ? 'Ajan serbest çizim yaptı' : `Ajan: ${e.tool}`;
+    const label = e.tool === 'draw_layer' ? 'Ajan katman çizdi' : e.tool === 'draw_custom_sketch' ? 'Ajan serbest çizim yaptı'
+      : e.tool === 'run_pine' ? 'Ajan Pine çalıştırdı' : e.tool === 'manage_indicators' ? 'Ajan indikatör değiştirdi'
+      : e.tool === 'manage_replay' ? 'Ajan replay kontrolü yaptı' : e.tool === 'set_viewport' ? 'Ajan görünümü ayarladı'
+      : `Ajan: ${e.tool}`;
     showToast(label, `${okPart} · ${e.ms} ms`);
   },
   handlers: {
@@ -2219,13 +2461,14 @@ const mcpBridge = new McpBridgeClient({
         summary: `${cleared} çizim temizlendi; tuvalde ${remaining} nesne kaldı.`,
       };
     },
-    async capture_chart_image() {
+    async capture_chart_image({ size = 'full', applyViewport = null } = {}) {
       if (document.hidden) throw new Error("Uygulama arka planda. Ekran görüntüsü için Borsam'ı ön planda veya split screen açık tutun.");
       if (currentView !== 'chart') { await goView('chart'); await ensureChart(); await sleep(500); }
       if (!hasChart()) throw new Error('Grafik hazır değil.');
+      if (applyViewport) { await ready({ needChart: true }); await applyViewportImpl(applyViewport); }
       getCursor()?.clear();
       auto?.forceFramePaint?.();
-      const dataUrl = captureChartJpeg(chart(), { hostEl: $('chart'), theme: settings.theme });
+      const dataUrl = captureChartJpeg(chart(), { hostEl: $('chart'), theme: settings.theme, maxWidth: size === 'thumb' ? 720 : undefined });
       if (!dataUrl || typeof dataUrl !== 'string') throw new Error('Ekran görüntüsü alınamadı.');
       const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
       const nowMs = Date.now();
@@ -2285,6 +2528,253 @@ const mcpBridge = new McpBridgeClient({
         rttMs: mcpBridge.lastRttMs, clockSkewMs: mcpBridge.lastClockSkewMs,
         frameHash,
       };
+    },
+    // ---------- v7.6: göz / görünüm / replay / indikatör / Pine ----------
+    async get_chart_state() {
+      const base = {
+        ok: true, chartReady: hasChart(), symbol: assetId(), timeframe: tf(),
+        requestedTimeframe: pendingTf, barsAvailable: bars().length,
+      };
+      if (!hasChart()) {
+        return { ...base, viewport: null, replay: null, indicators: [], pineScripts: [], guidance: 'Grafik henüz açılmadı; önce open_asset çağırın.' };
+      }
+      const handles = safeListIndicators(chart());
+      const describe = (h) => ({
+        id: h.id, title: h.title ?? null, nativeType: h.nativeType ?? null,
+        source: sourceOfHandle(h), visible: h.visible !== false, inputs: safeInputValues(h),
+      });
+      const clean = cleanTail(bars()).bars;
+      const last = clean.at(-1) ?? null;
+      return {
+        ...base, barsAvailable: clean.length,
+        viewport: viewportOf(),
+        lastBar: last ? { time: last.time, close: last.close } : null,
+        replay: replayStateOf(),
+        indicators: handles.map(describe),
+        pineScripts: handles.filter((h) => h.source || agentPineRuns.has(h.id)).map((h) => ({
+          id: h.id, title: h.title ?? null, kind: agentPineRuns.get(h.id)?.kind ?? 'indicator',
+          source: sourceOfHandle(h), visible: h.visible !== false,
+        })),
+        agentLayers: auto?.active?.() ?? [],
+        drawingsCount: safeDrawingsCount(),
+      };
+    },
+    async set_viewport({ symbol, timeframe, ...vp } = {}) {
+      if (symbol || timeframe) {
+        const a = findAsset(symbol ?? assetId());
+        if (a) await ensureSymbolAndTf(a.id, timeframe);
+      }
+      await ensureChart();
+      await ready({ needChart: true });
+      const viewport = await applyViewportImpl(vp);
+      const replay = replayStateOf();
+      return {
+        ok: true, action: 'set_viewport', symbol: assetId(), timeframe: tf(),
+        barsAvailable: bars().length, viewport, replayActive: Boolean(replay?.active),
+        ...(replay?.active ? { note: 'Replay sürüyor: görünüm imleçte kalabilir; manage_replay stop sonrası tekrar ayarlayın.' } : {}),
+      };
+    },
+    async manage_replay({ action, fromBar, fromTime, count = 1, intervalMs } = {}) {
+      await ensureChart();
+      await ready({ needChart: true });
+      const rp = chart()?.replay;
+      if (!rp) throw new Error('Replay bu grafik motorunda desteklenmiyor.');
+      const act = String(action ?? '').toLowerCase();
+      let stepped = null;
+      if (act === 'start') {
+        const bs = cleanTail(bars()).bars;
+        if (!bs.length) throw new Error('Bar verisi yok.');
+        let from = null;
+        if (fromBar != null) {
+          const bi = Math.max(0, Math.min(bs.length - 1, Math.round(Number(fromBar)) || 0));
+          from = bs[bi].time;
+        } else if (fromTime != null) {
+          from = typeof fromTime === 'number' ? fromTime : Date.parse(fromTime);
+          if (!Number.isFinite(from)) throw new Error('fromTime geçersiz (ISO tarih veya epoch ms verin).');
+        } else throw new Error('start için fromBar veya fromTime verin.');
+        await rp.start({ from });
+        await sleep(200);
+      } else if (act === 'step') {
+        const nn = Math.min(200, Math.max(1, Math.round(Number(count)) || 1));
+        stepped = 0;
+        for (let i = 0; i < nn; i++) { if (!rp.step()) break; stepped++; }
+        await sleep(150);
+      } else if (act === 'play') {
+        rp.play(Number.isFinite(Number(intervalMs)) && Number(intervalMs) > 0 ? Math.round(Number(intervalMs)) : 1000);
+      } else if (act === 'pause') {
+        rp.pause();
+      } else if (act === 'stop') {
+        rp.stop();
+        await sleep(150);
+      } else if (act === 'state') {
+        // yalnız durum okunur
+      } else {
+        throw new Error(`Bilinmeyen replay aksiyonu: ${action} (start|step|play|pause|stop|state)`);
+      }
+      return {
+        ok: true, action: act, symbol: assetId(), timeframe: tf(),
+        barsAvailable: bars().length, ...(stepped != null ? { stepped } : {}),
+        replay: replayStateOf(),
+      };
+    },
+    async manage_indicators({ action, type, indicatorId, inputs, visible } = {}) {
+      await ensureChart();
+      await ready({ needChart: true });
+      const ch = chart();
+      const describe = (h) => ({
+        id: h.id, title: h.title ?? null, nativeType: h.nativeType ?? null,
+        source: sourceOfHandle(h), visible: h.visible !== false, inputs: safeInputValues(h),
+      });
+      const findHandle = () => {
+        const all = safeListIndicators(ch);
+        if (indicatorId) return all.find((h) => h.id === indicatorId) ?? null;
+        if (type) {
+          return all.find((h) => h.nativeType === type && sourceOfHandle(h) === 'agent')
+            ?? all.find((h) => h.nativeType === type) ?? null;
+        }
+        return null;
+      };
+      const act = String(action ?? '').toLowerCase();
+      if (act === 'list') {
+        let catalog = [];
+        try { catalog = await ch.availableNativeIndicators(); } catch { catalog = []; }
+        return {
+          ok: true, action: act, symbol: assetId(), timeframe: tf(),
+          catalog: catalog.map((c) => ({ type: c.type, title: c.title, supported: Boolean(c.supported), present: Boolean(c.present), multiInstance: Boolean(c.multiInstance) })),
+          indicators: safeListIndicators(ch).map(describe),
+          agentStored: { native: (load('agentIndicators', []) ?? []).length, pine: (load('agentPine', []) ?? []).length },
+          guidance: 'Native indikatörlerin sayı değeri okunamaz; değer için get_indicator_series kullanın.',
+        };
+      }
+      if (act === 'add') {
+        const t = String(type ?? '').trim();
+        if (!t) return { ok: false, code: 'invalid_value', error: 'add için type gerekli (katalog için list çağırın).' };
+        let catalog = [];
+        try { catalog = await ch.availableNativeIndicators(); } catch { catalog = []; }
+        const info = catalog.find((c) => c.type === t);
+        if (info && !info.supported) return { ok: false, code: 'invalid_value', error: `${t} bu sembolde desteklenmiyor.` };
+        if (info?.present && !info.multiInstance) {
+          const existing = safeListIndicators(ch).find((h) => h.nativeType === t) ?? null;
+          if (existing) {
+            return { ok: true, action: act, alreadyPresent: true, indicator: describe(existing), note: sourceOfHandle(existing) === 'agent' ? 'Zaten açık (ajan eklemişti).' : 'Zaten açık; sahiplik kullanıcıda kaldı.' };
+          }
+        }
+        const h = ch.addNativeIndicator(t, { inputs: inputs ?? {} });
+        const live = h ? safeListIndicators(ch).some((x) => x.id === h.id) : false;
+        if (!h || !live) return { ok: false, code: 'invalid_value', error: `İndikatör eklenemedi: ${t} (katalogda var mı?)` };
+        agentIndicators.set(h.id, { type: t, title: h.title ?? null, inputs: inputs ?? {} });
+        storeAgentIndicator(t, inputs ?? {});
+        return { ok: true, action: act, indicator: describe(h) };
+      }
+      if (act === 'remove' || act === 'set_visible' || act === 'set_inputs') {
+        const h = findHandle();
+        if (!h) return { ok: false, code: 'invalid_value', error: 'İndikatör bulunamadı (indicatorId veya type ile deneyin).' };
+        if (sourceOfHandle(h) !== 'agent') {
+          return { ok: false, code: 'forbidden_source', error: 'Bu indikatör kullanıcıya ait; ajan yalnız kendi eklediklerine dokunabilir.' };
+        }
+        if (act === 'remove') {
+          const before = describe(h);
+          const wasNative = h.nativeType ?? null;
+          const wasInputs = safeInputValues(h);
+          h.remove();
+          agentIndicators.delete(h.id);
+          agentPineRuns.delete(h.id);
+          if (wasNative) dropAgentIndicatorSpec(wasNative, wasInputs);
+          return { ok: true, action: act, removed: before };
+        }
+        if (act === 'set_visible') {
+          h.setVisible(Boolean(visible));
+          return { ok: true, action: act, indicator: describe(h) };
+        }
+        h.setInputs(inputs ?? {});
+        if (h.nativeType && agentIndicators.has(h.id)) {
+          const merged = { ...(agentIndicators.get(h.id).inputs ?? {}), ...(inputs ?? {}) };
+          agentIndicators.set(h.id, { ...agentIndicators.get(h.id), inputs: merged });
+          storeAgentIndicator(h.nativeType, merged);
+        }
+        return { ok: true, action: act, indicator: describe(h) };
+      }
+      return { ok: false, code: 'invalid_value', error: `Bilinmeyen aksiyon: ${action} (list|add|remove|set_visible|set_inputs)` };
+    },
+    async run_pine({ code, capture = true, seriesKeys } = {}) {
+      const src = String(code ?? '');
+      if (!src.trim()) return { ok: false, code: 'invalid_value', error: 'code gerekli (tam Pine Script kodu).' };
+      if (pineBusy) return { ok: false, code: 'pine_busy', error: 'Önceki Pine koşumu sürüyor; bitince tekrar deneyin.' };
+      pineBusy = true;
+      try {
+        const r = await execAgentPine(src);
+        if (!r.ok) return { ...r, symbol: assetId(), timeframe: tf() };
+        const run = r.run;
+        let seriesSummary = null;
+        const keys = (Array.isArray(seriesKeys) && seriesKeys.length ? seriesKeys.map(String) : Object.keys(run.plots ?? {}).slice(0, 3));
+        if (keys.length && typeof run.series === 'function') {
+          seriesSummary = {};
+          for (const k of keys.slice(0, 5)) {
+            try {
+              const s = await run.series(k);
+              const vals = (s ?? []).filter((pt) => pt.value != null && Number.isFinite(Number(pt.value)));
+              seriesSummary[k] = {
+                points: s?.length ?? 0,
+                last: vals.at(-1)?.value ?? null,
+                tail: vals.slice(-10).map((pt) => ({ time: pt.time, value: r2(pt.value) })),
+              };
+            } catch { seriesSummary[k] = { error: 'seri okunamadı' }; }
+          }
+        }
+        let strategySummary = null;
+        if (run.kind === 'strategy' && typeof run.trades === 'function') {
+          try { strategySummary = summarizeStrategyRun(run, await run.trades()); } catch { strategySummary = null; }
+        }
+        let captureImg = null;
+        if (capture !== false) {
+          try {
+            await sleep(300);
+            const url = captureChartJpeg(chart(), { hostEl: $('chart'), theme: settings.theme, maxWidth: 720 });
+            if (typeof url === 'string' && url.length) captureImg = { base64: url.includes(',') ? url.split(',')[1] : url, mimeType: 'image/jpeg' };
+          } catch { captureImg = null; }
+        }
+        return {
+          ok: true, scriptId: run.id, title: run.title ?? null, kind: run.kind ?? null,
+          bar: run.bar ?? null, time: run.time ?? null, complete: run.complete ?? null,
+          plots: run.plots ?? {}, vars: sanitizeVars(run.vars),
+          outputsAvailable: Boolean(Object.keys(run.plots ?? {}).length || Object.keys(run.vars ?? {}).length),
+          warnings: (run.warnings ?? []).slice(0, 10).map((w) => ({ message: String(w?.message ?? w).slice(0, 300), bar: w?.bar ?? null })),
+          series: seriesSummary, strategy: strategySummary,
+          capture: captureImg, symbol: assetId(), timeframe: tf(), barsAvailable: bars().length,
+        };
+      } finally {
+        pineBusy = false;
+      }
+    },
+    async get_pine_output({ scriptId, seriesKey, tail, trades } = {}) {
+      await ensureChart();
+      const id = String(scriptId ?? '');
+      const entry = agentPineRuns.get(id) ?? null;
+      const handle = safeListIndicators(chart()).find((h) => h.id === id) ?? null;
+      if (!entry && !handle) return { ok: false, code: 'pine_failed', error: 'Script bulunamadı: bu oturumda koşulmamış veya kaldırılmış.' };
+      const out = { ok: true, scriptId: id, title: entry?.title ?? handle?.title ?? null, kind: entry?.kind ?? null, symbol: assetId(), timeframe: tf() };
+      if (entry?.run) {
+        out.plots = entry.run.plots ?? {};
+        out.vars = sanitizeVars(entry.run.vars);
+        out.bar = entry.run.bar ?? null;
+      }
+      if (seriesKey && entry?.run && typeof entry.run.series === 'function') {
+        const s = await entry.run.series(seriesKey);
+        const nn = Math.min(500, Math.max(1, Math.round(Number(tail)) || 50));
+        out.seriesKey = seriesKey;
+        out.seriesPoints = s?.length ?? 0;
+        out.series = (s ?? []).filter((pt) => pt.value != null).slice(-nn).map((pt) => ({ time: pt.time, value: r2(pt.value) }));
+      }
+      if (trades && entry?.run && typeof entry.run.trades === 'function') {
+        out.strategy = summarizeStrategyRun(entry.run, await entry.run.trades());
+      }
+      if (handle && typeof handle.context === 'function') {
+        try {
+          const ctx = await handle.context();
+          out.context = ctx ? { vars: sanitizeVars(ctx.vars ?? {}), plots: sanitizeVars(ctx.plots ?? {}), keys: Object.keys(ctx).slice(0, 20) } : null;
+        } catch { out.context = null; }
+      }
+      return out;
     },
     get_watchlist: () => ({ watchlist: watch.map((id) => ({ id, name: findAsset(id)?.name ?? id })) }),
     toggle_watchlist({ symbol }) {
