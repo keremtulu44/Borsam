@@ -1,5 +1,7 @@
 // Teknik skor kartı: saf fonksiyon. Fiyatın tek başına değil; trend, momentum,
 // konum ve hacmin birlikte verdiği 0-100 görünümdür. Yatırım tavsiyesi DEĞİLDİR.
+// TEK MOTOR (v7.5.2): Worker'daki `src/lib/scorecard.js` ile aynı çıktıyı üretmek zorundadır;
+// eşitlik `borsam/test/engine-parity.test.mjs` ile kilitlidir.
 import { facts, round } from './analysis.js';
 
 const fmtTr = (v, d = 2) => Number(v).toLocaleString('tr-TR', { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -56,14 +58,19 @@ export function scorecard(bars) {
   });
 
   const partsSum = parts.reduce((s, p) => s + (p.pts ?? 0), 0);
+  const baseline = 50;
   const penalty = trendPenalty; // negatif trend ayrı ceza olarak düşülür, bileşenler asla negatif görünmez
   const availableMax = parts.reduce((s, p) => s + (p.excluded ? 0 : p.max), 0);
   const scale = volumeMissing && availableMax > 0 ? 57 / availableMax : 1; // 25+15+10+7 = 57
-  const raw = clamp(50 + Math.round((partsSum - penalty) * scale), 100);
+  const scaledParts = Math.round((partsSum - penalty) * scale);
+  const raw = clamp(baseline + scaledParts, 100);
   // Hacim teyidi olmadan tavan skor yanıltıcıdır: pozitif bileşenlerle 100/100'a ulaşmayı 85'te sınırla.
   const volumeConfirmed = !volumeMissing && f.sonMumHacimKati != null && f.sonMumHacimKati >= 1.5;
-  const capped = !volumeConfirmed && raw > 85;
-  const score = capped ? 85 : raw;
+  // BOR-29: tavan 85 (hacim teyidi yoksa) — model artık skor kartında şeffaf raporlanır.
+  const cap = volumeConfirmed ? 100 : 85;
+  const capped = raw > cap;
+  const score = capped ? cap : raw;
+  const capReason = capped ? 'volume_unconfirmed' : null;
   const label = score >= 65
     ? (capped ? 'Güçlü görünüm (hacim teyidi yok)' : 'Güçlü görünüm')
     : score >= 45 ? 'Nötr görünüm' : score >= 30 ? 'Zayıf görünüm' : 'Çok zayıf görünüm';
@@ -92,7 +99,16 @@ export function scorecard(bars) {
     max: 100,
     label: volumeMissing ? `${label} (hacim verisi yok)` : label,
     tone, parts, components, penalty, trendPenalty,
-    dataQuality, factsFiyat: f.fiyat, confidence, volumeConfirmed, capped, scoringProfile: 'full-v2',
+    dataQuality, factsFiyat: f.fiyat, confidence, volumeConfirmed, capped, cap, capReason,
+    atrPct: f.atrYuzde ?? null,
+    // BOR-29: skor modeli tersine mühendislik gerektirmesin: taban + parçalar − ceza, tavan ve ham değer.
+    scoreBreakdown: {
+      baseline, parts: partsSum, penalty, scaledParts, raw, cap, capped,
+      capReason, formula: 'min(cap, 50 + Σparça − ceza)',
+      maxParts: 57, volumeConfirmed,
+    },
+    scoringProfile: 'full-v2',
+    legacyProfile: 'full-v1',
   };
 }
 

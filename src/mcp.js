@@ -544,12 +544,16 @@ function validateSketch(args, bars = null, tf = 'D', phoneBarsAvailable = null) 
       return;
     }
     const resolved = offset != null ? n - 1 + offset + num : num;
-    if (resolved < 0 || resolved >= n) {
+    // Gelecek projeksiyonu: son bardan ileriye sınırlı sayıda bar (senaryo oku / uzatma).
+    // Uygulama tarafı (draw.js futureBarsAllowed) ile aynı kural: serinin ~%25'i, en az 15, en çok 120.
+    const futureMax = Math.min(120, Math.max(15, Math.round(n * 0.25)));
+    if (resolved < 0 || resolved > n - 1 + futureMax) {
       failures.push({
         index, kind, field, reason: 'out_of_range', code: 'bar_out_of_range',
         value: num, barsAvailable: n, resolvedIndex: Math.round(resolved), timeframe: tf,
         validRange: offset != null ? [0, Math.max(0, n - 1 + offset)] : [0, Math.max(0, n - 1)],
-        hint: offset != null ? 'barsBack/barsForward verildiği için bar son bardan göreli sayılır.' : `bar 0..${Math.max(0, n - 1)} aralığında olmalı (telefon ${n} bar tutuyor).`,
+        futureBarsMax: futureMax,
+        hint: offset != null ? 'barsBack/barsForward verildiği için bar son bardan göreli sayılır; son bardan ileriye en fazla 120 bar gelecek projeksiyonu verilebilir.' : `bar 0..${Math.max(0, n - 1)} aralığında olmalı (telefon ${n} bar tutuyor); son bardan ileriye en fazla 120 bar gelecek projeksiyonu verilebilir.`,
       });
     }
   };
@@ -1278,6 +1282,7 @@ async function executeToolRaw(name, args = {}, ctx = {}) {
           failures: check.failures,
           ...(first.allowed ? { allowed: first.allowed } : {}),
           ...(first.validRange ? { validRange: first.validRange } : {}),
+          ...(first.futureBarsMax != null ? { futureBarsMax: first.futureBarsMax } : {}),
           ...(first.value != null ? { value: first.value } : {}),
           ...(first.hint ? { hint: first.hint } : {}),
           ...(first.example ? { example: first.example } : {}),

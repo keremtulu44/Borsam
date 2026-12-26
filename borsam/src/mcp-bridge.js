@@ -1,10 +1,23 @@
 // Borsam v7 MCP Telefon Köprüsü (Cloudflare Durable Object wss://.../ws/phone istemcisi).
 // Split screen / son kullanılanlarda Android Foreground Service ile canlı kalır.
-import { registerPlugin } from '@capacitor/core';
+//
+// v7.5.2 temizliği: native `McpBridge` plugin'i de `@capacitor/core`'dan tembel yüklenir;
+// bu modül Node testlerinde paketsiz import edilebilmeli (net.js ile aynı desen).
 import { isApp } from './net.js';
 import { APP_VERSION, APP_BUILD, SCHEMA_VERSION } from './version.js';
 
-const McpBridgeNative = isApp ? registerPlugin('McpBridge') : null;
+let nativePromise = null;
+let nativePlugin = null;
+
+/** Native McpBridge plugin'i (yalnız APK'da; tarayıcı/Node'da null). Bir kez yüklenir. */
+export function nativeBridge() {
+  if (!isApp) return Promise.resolve(null);
+  if (nativePlugin) return Promise.resolve(nativePlugin);
+  nativePromise ??= import('@capacitor/core')
+    .then((m) => { nativePlugin = m.registerPlugin('McpBridge'); return nativePlugin; })
+    .catch(() => null);
+  return nativePromise;
+}
 
 export const PERMISSIONS = [
   ['readonly', 'Salt Okunur'],
@@ -91,9 +104,14 @@ export class McpBridgeClient {
     this.lastClockSkewMs = null;
     this.lastPongAt = null;
 
-    if (McpBridgeNative?.addListener) {
-      McpBridgeNative.addListener('stopped', () => {
-        this.disconnect({ fromNotification: true });
+    if (isApp) {
+      nativeBridge().then((nb) => {
+        try {
+          const p = nb?.addListener?.('stopped', () => {
+            this.disconnect({ fromNotification: true });
+          });
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch { /* dinleyici kurulamasa da köprü çalışır */ }
       }).catch(() => {});
     }
     if (typeof document !== 'undefined') {
@@ -164,8 +182,9 @@ export class McpBridgeClient {
   }
 
   async syncNative(statusText) {
-    if (!McpBridgeNative) return;
-    try { await McpBridgeNative.updateStatus({ status: statusText }); } catch { /* yoksay */ }
+    const nb = await nativeBridge().catch(() => null);
+    if (!nb) return;
+    try { await nb.updateStatus({ status: statusText }); } catch { /* yoksay */ }
   }
 
   pushState() {
@@ -292,8 +311,9 @@ export class McpBridgeClient {
     }
     this.state = 'off';
     this.lastError = '';
-    if (!fromNotification && McpBridgeNative) {
-      try { await McpBridgeNative.stop(); } catch { /* yoksay */ }
+    const nb3 = await nativeBridge().catch(() => null);
+    if (!fromNotification && nb3) {
+      try { await nb3.stop(); } catch { /* yoksay */ }
     }
     this.emit();
   }

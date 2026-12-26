@@ -27,17 +27,24 @@ function clientWith(handlers, permission = 'chart_alert', onCommand = null) {
   return { client, states };
 }
 
-test('AJAN-UI-1: sürüm kimliği uygulama/worker/package dosyalarında aynı (7.5.0 / 13 / v5)', () => {
+test('AJAN-UI-1: sürüm kimliği uygulama/worker/package dosyalarında aynı', () => {
+  // Sabit sürüm yazısı yerine çapraz dosya EŞİTLİĞİ sınanır: her sürüm artışı testi kırmaz,
+  // ama uygulama-worker-package kimliklerinden biri kayarsa kapı yine yakalar.
   const app = read('../src/version.js');
   const worker = read('../../src/lib/version.js');
+  const grab = (src, re) => src.match(re)?.[1];
+  const appVer = grab(app, /APP_VERSION = '([^']+)'/);
+  const appBuild = grab(app, /APP_BUILD = (\d+)/);
+  const schema = grab(app, /SCHEMA_VERSION = '([^']+)'/);
+  assert.ok(appVer && appBuild && schema, 'uygulama sürüm sabitleri okunamadı');
   for (const src of [app, worker]) {
-    assert.match(src, /APP_VERSION = '7\.5\.0'/);
-    assert.match(src, /APP_BUILD = 13/);
-    assert.match(src, /SCHEMA_VERSION = '2026-12-25\.v5'/);
+    assert.equal(grab(src, /APP_VERSION = '([^']+)'/), appVer);
+    assert.equal(grab(src, /APP_BUILD = (\d+)/), appBuild);
+    assert.equal(grab(src, /SCHEMA_VERSION = '([^']+)'/), schema);
   }
-  assert.match(worker, /WORKER_VERSION = '7\.5\.0'/);
-  assert.equal(JSON.parse(read('../package.json')).version, '7.5.0');
-  assert.equal(JSON.parse(read('../../package.json')).version, '7.5.0');
+  assert.equal(grab(worker, /WORKER_VERSION = '([^']+)'/), appVer);
+  assert.equal(JSON.parse(read('../package.json')).version, appVer);
+  assert.equal(JSON.parse(read('../../package.json')).version, appVer);
   assert.match(app, /v75p0/);
 });
 

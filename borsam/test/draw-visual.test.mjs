@@ -4,8 +4,17 @@
 // Üretilen PNG'ler borsam/artifacts/ altına yazılır (gözle de bakılabilir).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createCanvas } from '@napi-rs/canvas';
 import { mkdirSync, writeFileSync } from 'node:fs';
+
+// v7.5.2 temizliği: @napi-rs/canvas native bir pakettir; kurulu değilse test dosyası
+// import aşamasında çökmesin — görsel testler `skip` olarak raporlansın (mantık testleri koşmaya devam eder).
+let createCanvas = null;
+try {
+  ({ createCanvas } = await import('@napi-rs/canvas'));
+} catch { createCanvas = null; }
+const canvasTest = (name, fn) => (createCanvas
+  ? test(name, fn)
+  : test(name, { skip: '@napi-rs/canvas kurulu değil (npm install yapılmadı)' }, fn));
 import { paintVectorObject, contrastRatio, readableTextColor, UP, DOWN, AMBER, TREND_C, PAT_C } from '../src/draw.js';
 
 const W = 560, H = 340;
@@ -154,7 +163,7 @@ const cases = {
 };
 
 for (const [name, spec] of Object.entries(cases)) {
-  test(`DRAW-01/${name}: gerçek canvas üzerinde görünür, renkli ve okunaklı`, () => {
+  canvasTest(`DRAW-01/${name}: gerçek canvas üzerinde görünür, renkli ve okunaklı`, () => {
     const { canvas, ctx } = blank();
     const before = paintedCount(ctx);
     const res = paintVectorObject(ctx, spec.geom);
@@ -169,7 +178,7 @@ for (const [name, spec] of Object.entries(cases)) {
   });
 }
 
-test('DRAW-01/kontrast: tüm aile renkleri koyu zeminde WCAG AA (≥4.5) metin üretir', () => {
+canvasTest('DRAW-01/kontrast: tüm aile renkleri koyu zeminde WCAG AA (≥4.5) metin üretir', () => {
   for (const c of [UP, DOWN, AMBER, TREND_C, PAT_C]) {
     const fg = readableTextColor(c);
     const ratio = contrastRatio(fg, BG);
@@ -177,7 +186,7 @@ test('DRAW-01/kontrast: tüm aile renkleri koyu zeminde WCAG AA (≥4.5) metin �
   }
 });
 
-test('DRAW-01/kompozit: tüm araçlar aynı karede üst üste geldiğinde etiketler hâlâ okunur', () => {
+canvasTest('DRAW-01/kompozit: tüm araçlar aynı karede üst üste geldiğinde etiketler hâlâ okunur', () => {
   const { canvas, ctx } = blank();
   for (const spec of Object.values(cases)) paintVectorObject(ctx, spec.geom);
   const painted = paintedCount(ctx);

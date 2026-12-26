@@ -156,9 +156,13 @@ const clampViewTime = (time, view, hAlign = 'left', price = null, pRange = null)
 /** Son bardan sonraki gelecek zamanını görünür sağ boşluğa sıkıştırır (ekran dışına taşmayı önler). */
 const clampFutureTime = (endTime, bars, view, maxFrac = 0.88) => {
   const step = bars?.length > 1 ? A.barSpanMs(bars) : 86_400_000;
+  const target = endTime + 4 * step;
   if (view && Number.isFinite(view.from) && Number.isFinite(view.to) && view.to > view.from) {
-    const target = endTime + 4 * step;
-    return Math.min(view.from + (view.to - view.from) * maxFrac, Math.max(endTime, target));
+    const hi = view.from + (view.to - view.from) * maxFrac;
+    const t = Math.min(hi, target);
+    // Görünür aralığın sağında boşluk yoksa hedef son mumun gerisine DÖNEMEZ:
+    // son mumun ilerisine ekstrapole et (ekran dışı kısmı kırpma/doğrulama dürüstçe raporlar).
+    return t > endTime ? t : target;
   }
   return endTime + Math.max(step * 3, 60_000);
 };
@@ -268,8 +272,14 @@ export function pointToScreen(pt, proj, bars = [], view = null) {
 
   let time = Number(pt.time);
   if (!Number.isFinite(time) && Number.isFinite(Number(pt.bar)) && bars.length) {
-    const idx = Math.max(0, Math.min(bars.length - 1, Math.round(Number(pt.bar))));
-    time = bars[idx].time;
+    const rawIdx = Math.round(Number(pt.bar));
+    if (rawIdx >= bars.length && rawIdx <= bars.length - 1 + futureBarsAllowed(bars.length)) {
+      // Gelecek bar: son mumun ilerisine medyan aralıkla ekstrapole et (senaryo okları).
+      time = bars.at(-1).time + (rawIdx - (bars.length - 1)) * A.barSpanMs(bars);
+    } else {
+      const idx = Math.max(0, Math.min(bars.length - 1, rawIdx));
+      time = bars[idx].time;
+    }
   }
   const price = Number(pt.price);
   if (!Number.isFinite(time) || !Number.isFinite(price)) return null;
@@ -1036,6 +1046,17 @@ const clipPlan = (plan, bars, view) => {
 };
 
 /**
+ * Son mumun ilerisine izin verilen gelecek bar projeksiyonu (senaryo oku / uzatma çizgisi).
+ * 120 bar: görünür sağ boşluğu rahatça doldurur; çok daha büyük indeksler hâlâ `out_of_range`
+ * sayılır (ajan yanlış seriye göre indeks uydurmuş olabilir — sessizce kabul edilmez).
+ * Worker `validateSketch` ile aynı değerdir.
+ */
+export const FUTURE_BARS_MAX = 120;
+
+/** Seri uzunluğuna göre EFFECTIVE gelecek payı: serinin ~%25'i (en az 15, en çok 120 bar). */
+export const futureBarsAllowed = (n) => Math.min(FUTURE_BARS_MAX, Math.max(15, Math.round((Number(n) || 0) * 0.25)));
+
+/**
  * Dışarıdan (MCP / API) gelen serbest çizim yükünü AutoDraw.sketch() biçimine normalize eder.
  * Koordinatlar ayrı `points` dizisinde veya item içinde (from/to/at/through/points/anchors) gelebilir;
  * `bar` indeksi, epoch ms, ISO tarih veya nokta kimliği (P1, SON vb.) kabul edilir.
@@ -1054,18 +1075,22 @@ export function normalizeSketch(items, rawPoints = [], bars = [], opts = {}) {
     if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v)) { const t = Date.parse(v); return Number.isFinite(t) ? t : null; }
     const num = Number(v);
     if (!Number.isFinite(num)) { fail.push({ field, reason: 'bad_bar', hint: 'bar alanı tam sayı indeks, ISO tarih veya epoch ms olmalı.' }); return null; }
-    if (num > 1e11) return num; // epoch ms
+    if (num > 1e11) return num; // epoch ms (gelecek zaman da olabilir)
     const idx = barIndex(num);
-    if (!Number.isInteger(idx) || idx < 0 || idx >= n) {
+    if (!Number.isInteger(idx) || idx < 0 || n <= 0 || idx > n - 1 + futureBarsAllowed(n)) {
       fail.push({
         field, reason: 'out_of_range', code: 'bar_out_of_range',
         value: num, barsAvailable: n, resolvedIndex: Math.round(idx),
         validRange: offset != null ? [0, Math.max(0, n - 1 + offset)] : [0, Math.max(0, n - 1)],
-        hint: offset != null ? 'barsBack/barsForward verildiği için bar değeri son bardan göreli sayılır.' : 'bar 0..barsAvailable-1 aralığında mutlak indekstir.',
+        futureBarsMax: futureBarsAllowed(n),
+        hint: offset != null ? 'barsBack/barsForward verildiği için bar değeri son bardan göreli sayılır; son bardan ileriye sınırlı gelecek projeksiyonu (serinin ~%25\'i, en fazla 120 bar) verilebilir.' : 'bar 0..barsAvailable-1 aralığında mutlak indekstir; son bardan ileriye sınırlı gelecek projeksiyonu (senaryo oku) verilebilir.',
       });
       return null;
     }
-    return bars[Math.round(idx)].time;
+    const rIdx = Math.round(idx);
+    // Gelecek bar: gerçek mum yok; medyan bar aralığıyla son bardan ileriye ekstrapole et.
+    if (rIdx >= n) return bars[n - 1].time + (rIdx - (n - 1)) * A.barSpanMs(bars);
+    return bars[rIdx].time;
   };
   const put = (p, field = 'points') => {
     if (!p || typeof p !== 'object') return null;
@@ -1080,7 +1105,8 @@ export function normalizeSketch(items, rawPoints = [], bars = [], opts = {}) {
       time = bars[n - 1].time;
     }
     if (!Number.isFinite(time) || !Number.isFinite(price)) return existing?.id ?? null;
-    at.set(id, { id, time, price, kind: p.kind ?? p.purpose ?? null });
+    const future = n > 0 && time > bars[n - 1].time;
+    at.set(id, { id, time, price, kind: p.kind ?? p.purpose ?? null, ...(future ? { future: true } : {}) });
     return id;
   };
   for (const p of (Array.isArray(rawPoints) ? rawPoints : [])) put(p, 'points');
@@ -1091,8 +1117,9 @@ export function normalizeSketch(items, rawPoints = [], bars = [], opts = {}) {
     if (typeof v === 'number' && Number.isFinite(v) && n > 0) {
       const t = barTime(v, field);
       if (!Number.isFinite(t)) return null;
-      const idx = Math.max(0, Math.min(n - 1, Math.round(barIndex(v))));
-      const id = `B${idx}`;
+      const rIdx = Math.round(barIndex(v));
+      const idx = Math.max(0, Math.min(n - 1, rIdx));
+      const id = rIdx >= n ? `F${rIdx - (n - 1)}` : `B${idx}`;
       if (!at.has(id)) at.set(id, { id, time: t, price: bars[idx].close, kind: 'bar' });
       return id;
     }
@@ -1267,6 +1294,7 @@ export function normalizeSketch(items, rawPoints = [], bars = [], opts = {}) {
           ...(f?.code ? { code: f.code } : {}),
           ...(f?.barsAvailable != null ? { barsAvailable: f.barsAvailable } : {}),
           ...(f?.validRange ? { validRange: f.validRange } : {}),
+          ...(f?.futureBarsMax != null ? { futureBarsMax: f.futureBarsMax } : {}),
           ...(f?.value != null ? { value: f.value } : {}),
           ...(f?.hint ? { hint: f.hint } : {}),
         });

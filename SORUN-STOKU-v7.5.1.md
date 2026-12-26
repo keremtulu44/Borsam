@@ -43,3 +43,16 @@ Sıralama "manipülasyon riski" önceliğine göre. Sunucu tarafı maddeler test
 1. `yapi` metin nesnelerinin görünmemesi (text layer koordinat/stil).
 2. sketch tiplerinde (`level/line/arrow/note/path/channel/fib`) viewport dönüşümü.
 3. Viewport değişiminde mevcut çizimlerin taşınması.
+
+## Ek (v7.5.2 temizlik turu, 26.12.2026)
+- GELECEK BAR: çizim x ekseninde son mumun ilerisine gidemiyordu (Worker `validateSketch` +
+  uygulama `normalizeSketch` reddediyordu; `clampFutureTime` boşluksuz görünümde oku geriye
+  döndürüyordu). Artık serinin ~%25'i kadar (en az 15 / en çok 120 bar) gelecek projeksiyonu
+  kabul edilir, medyan aralıkla ekstrapole edilir, noktalar `future:true` işaretlenir.
+  Testler: `borsam/test/future-bars.test.mjs`, `test/future-bars.test.mjs`.
+- TEK MOTOR: uygulama kopyasına Worker düzeltmeleri taşındı (ATR bölge sınırı, TF önekli
+  zoneId, trendBand, şeffaf skor). Eşitlik `borsam/test/engine-parity.test.mjs` ile kilitli.
+- TEST BAĞIMSIZLIĞI: net.js / mcp-bridge.js Capacitor'ı tembel yüklüyor; canvas'sız ortamda
+  görsel testler skip. Temiz ortam uygulama testleri: 112 geçti / 0 hata / 13 atladı.
+- HÂLÂ AÇIK: `yapi` metinlerinin cihazda görünmemesi (cihaz doğrulaması gerekir),
+  viewport değişiminde çizim taşıma.
