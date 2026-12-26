@@ -66,7 +66,19 @@ jobs:
           SURUM: ${{ inputs.surum || '16' }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          # cap sync variables.gradle'i 37'ye geri alıyorsa diye sed'i burada da uygula
+          sed -i 's/compileSdkVersion = 37/compileSdkVersion = 36/; s/targetSdkVersion = 37/targetSdkVersion = 36/' variables.gradle
+          grep -E "compileSdkVersion|targetSdkVersion" variables.gradle
+          set -o pipefail
+          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/gradle.log"
+
+      - name: Gradle logu yükle (hata durumunda)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-log-surum${{ inputs.surum || '16' }}
+          path: gradle.log
+          if-no-files-found: ignore
 
       - name: APK artifact yükle
         uses: actions/upload-artifact@v4
