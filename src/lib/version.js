@@ -42,6 +42,7 @@ export const CHANGELOG = [
       'GUI-05 (yeni kanıt kuralı): aynı kare ikinci kez alınırsa meta.evidence.redundant:true + newEvidence:false + redundant_frame uyarısı; önbellekten gelen tekrar da aynı denetimden geçer.',
       'GUI-06 (S6 zaman dilimi izolasyonu): çizimler sembol + zaman dilimine özeldir; uygulama deposu sembol#TF anahtarıyla ayrılır (restoreScope), TF değişince önceki TF kaydedilip yenisi yüklenir; worker tarafında meta.evidence.scope, evidence.tfScope, get_session_digest.drawingsByTf, frameSeen/analysisSeen TF bazında tutulur.',
       'GUI-07 (analiz önkoşulu): analiz yapılmadan çizim yapılırsa analysis_before_draw uyarısı + suggestedNext (get_support_resistance) döner; çizim engellenmez, yönlendirilir.',
+      'GUI-08 (analiz atıf kuralı): analiz yanıtları meta.claim.citation {symbol, timeframe, asOf} + mustCite taşır; cannotSay fiyatın geleceği/kazanç teminatı/kesinlik/alım-satım yönlendirmesi/çizimden türetilmiş sayı içerir. asOf yoksa uncited:true + missing_asof uyarısı (zamansız sayı aktarılamaz).',
       'SKILL-01: GET /skill.md tek istekte skill paketi verir (ne zaman kullanılır, güven protokolü S1–S6, 3 tarif, 29 araç grubu, limitler, çıktı sözleşmesi); sözleşmeyle aynı protokol sürümünü taşır. CONTRACT_VERSION 2026-12-25.a2.',
       'TEST: kök npm test 75 test (AGENT-C1…C11 dahil), uygulama npm test 111 test hedefi.',
     ],

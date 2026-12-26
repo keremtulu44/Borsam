@@ -189,6 +189,8 @@ export function buildSkillMd(origin) {
 ${steps}
 
 İlke: **bir sinyal, ölçtüğünden daha güçlü bir hüküm bildirmez.**
+Analiz sayıları **sembol + zaman dilimi + asOf** ile anılır (\`meta.claim.citation\`); asOf yoksa
+iddia "zamansız" sayılır (\`missing_asof\`) ve aktarılmamalıdır.
 Çizim (\`draw_layer\`, \`draw_custom_sketch\`) ve ekran görüntüsü (\`capture_chart_image\`) sunumdur:
 \`verified: true\` yalnızca "nesne ekrana çizildi" demektir; seviyenin doğruluğunu **ölçmez**.
 Çizimler sembol + zaman dilimine özeldir; 15dk çizimi günlük grafik için kanıt sayılmaz.

@@ -405,3 +405,28 @@ test('AGENT-C15: /skill.md tek istekte skill paketi verir, sözleşmeyle çeliş
   const contract = parse(await runTool('get_agent_contract', {}, { role: 'readonly', fetchFn: okFetch, sessionId: 'c15' }));
   assert.ok(md.includes(contract.data.trustProtocol.version), 'protokol sürümü sözleşmeyle aynı olmalı');
 });
+
+test('AGENT-C16: analiz iddiası sembol + zaman dilimi + asOf ile anılır (S1 atıf kuralı)', async () => {
+  const ctx = { role: 'readonly', fetchFn: okFetch, sessionId: 'c16' };
+  for (const [name, args] of [['get_full_analysis', { symbol: 'THYAO' }], ['get_scorecard', { symbol: 'GARAN', timeframe: '15' }]]) {
+    const res = parse(await runTool(name, args, { ...ctx, sessionId: `c16-${name}` }));
+    assert.equal(res.ok, true);
+    assert.equal(res.meta.claim.kind, 'analysis');
+    assert.equal(res.meta.claim.authority, 'computed');
+    assert.deepEqual(res.meta.claim.mustCite, ['symbol', 'timeframe', 'asOf']);
+    assert.ok(res.meta.claim.cannotSay.includes('fiyatın geleceği'));
+    assert.ok(res.meta.claim.cannotSay.includes('alım-satım yönlendirmesi'));
+    assert.ok(res.meta.claim.cannotSay.includes('çizimden türetilmiş sayı'), 'çizimden sayı türetme yasak olmalı');
+    assert.ok(res.meta.claim.citation, 'citation bloğu yok');
+    assert.ok(res.meta.claim.citation.symbol, 'citation.symbol yok');
+    assert.ok(res.meta.claim.citation.timeframe, 'citation.timeframe yok');
+    assert.ok(res.meta.claim.citation.asOf, 'citation.asOf yok');
+    assert.notEqual(res.meta.claim.uncited, true, 'asOf varken uncited işaretlenmemeli');
+  }
+  // Sözleşme ve skill aynı kuralı yazar.
+  const contract = parse(await runTool('get_agent_contract', {}, ctx));
+  assert.match(contract.data.rules.citation, /asOf/);
+  assert.ok(contract.data.trustProtocol.claims.analysis.mustCite.includes('asOf'));
+  const skill = await (await worker.fetch(new Request(`${BASE}/skill.md`), {})).text();
+  assert.match(skill, /meta\.claim\.citation/);
+});

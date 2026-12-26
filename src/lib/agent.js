@@ -146,7 +146,9 @@ export const TRUST_PROTOCOL = {
   claims: {
     analysis: {
       canSay: ['seviye', 'skor ve bileşenleri', 'trend/yapı', 'veri sağlığı'],
-      note: 'Sayısal iddialar yalnız analiz araçlarından gelir; hepsi asOf taşır.',
+      cannotSay: ['fiyatın geleceği', 'kazanç teminatı', 'kesinlik', 'alım-satım yönlendirmesi'],
+      mustCite: ['symbol', 'timeframe', 'asOf'],
+      note: 'Sayısal iddialar yalnız analiz araçlarından gelir ve sembol + zaman dilimi + asOf ile anılır.',
     },
     render: {
       canSay: ['ekrana çizildi', 'kaç nesne göründü', 'kare zamanı'],
@@ -173,7 +175,7 @@ const ANALYSIS_TOOLS = new Set([
 
 /** Her yanıtın hangi iddiayı taşıyabileceği: tüm araçlarda aynı biçim (hafif denetim). */
 export function claimPolicyFor(tool) {
-  const base = { protocol: 'S1', cannotSay: ['fiyatın geleceği', 'garanti getiri'] };
+  const base = { protocol: 'S1', cannotSay: ['fiyatın geleceği', 'kazanç teminatı'] };
   if (PRESENTATION_TOOLS.has(tool)) {
     return {
       kind: tool === 'capture_chart_image' ? 'frame_record' : 'render_record',
@@ -190,7 +192,16 @@ export function claimPolicyFor(tool) {
     return { ...base, kind: 'device_state', authority: 'telemetry', canSay: ['bağlantı durumu', 'aktif sembol/zaman dilimi'], cannotSay: ['analiz', 'seviye'] };
   }
   if (ANALYSIS_TOOLS.has(tool)) {
-    return { ...base, kind: 'analysis', authority: 'computed', canSay: ['seviye', 'skor', 'trend/yapı (asOf ile)'], cannotSay: ['fiyatın geleceği'] };
+    return {
+      kind: 'analysis',
+      authority: 'computed',
+      // Analiz iddiası en güçlü iddiadır ama sınırsız değildir: kaynağı ve zamanı gösterilmeden aktarılamaz.
+      canSay: ['seviye', 'skor ve bileşenleri', 'trend/yapı', 'formasyon/FVG/OB tespiti'],
+      cannotSay: ['fiyatın geleceği', 'kazanç teminatı', 'kesinlik', 'alım-satım yönlendirmesi', 'çizimden türetilmiş sayı'],
+      mustCite: ['symbol', 'timeframe', 'asOf'],
+      freshnessRequired: true,
+      protocol: 'S1',
+    };
   }
   return { ...base, kind: 'meta', authority: 'meta', canSay: ['sözleşme/oturum bilgisi'], cannotSay: ['fiyat', 'seviye', 'skor'] };
 }
@@ -596,6 +607,7 @@ export function agentContract({ tools = [], origin = '' } = {}) {
       phone: 'Telefon araçları yalnız tam yetkili MCP_TOKEN ve bağlı cihazla çalışır; önce get_phone_status çağır.',
       verification: 'Çizimlerde ok = rendered > 0. verified YALNIZCA "nesne ekrana çizildi" demektir; seviyenin doğruluğunu ölçmez.',
       presentation: 'draw_layer / draw_custom_sketch / capture_chart_image sunum araçlarıdır (authority: presentation_only). Sayısal iddia taşımazlar; her yanıtta meta.claim.cannotSay listesi vardır.',
+      citation: 'Analiz sayıları aktarılırken sembol + zaman dilimi + asOf birlikte söylenir (meta.claim.citation). asOf yoksa iddia "zamansız" sayılır ve uyarı üretilir.',
       timeframeIsolation: 'Çizimler sembol + zaman dilimine özeldir (S6). 15dk çizimi D grafiği için kanıt sayılmaz; TF değişince çizim yeniden yapılmalı ve yeniden doğrulanmalıdır. meta.evidence.scope alanı hangi kapsama ait olduğunu söyler.',
       trustProtocol: 'TRUST_PROTOCOL aşağıdadır: 6 adımlı güven sistemi. Çizimi kanıt saymak, ekran görüntüsünü doğrulama saymak protokole aykırıdır.',
     },
@@ -614,7 +626,7 @@ export function agentContract({ tools = [], origin = '' } = {}) {
       'Aynı başarısız çağrıyı argümanı değiştirmeden tekrarlama.',
       'Telefon bağlı değilken çizim/ekran görüntüsü aracı çağırma.',
       'Sayıları "kesin" diye sunma; delayed ve asOf alanlarını aktar.',
-      'Yatırım tavsiyesi/garanti getiri ifadesi kullanma.',
+      'Yatırım tavsiyesi/kazanç teminatı ifadesi kullanma.',
       'Çizimi ya da ekran görüntüsünü "doğrulama/teyit" diye sunma; yalnızca "çizildi/göründü" de (S2).',
       'Aynı kareyi tekrar alıp "yeniden onayladım" deme: redundant kare yeni kanıt değildir (S3).',
     ],

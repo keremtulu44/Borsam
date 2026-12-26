@@ -1430,6 +1430,18 @@ function finalizeToolResult(raw, { name, sessionKey, args, startedAt, cost, limi
       };
     }
   }
+  // v7.5.0 (S1): analiz iddiası kaynağıyla anılır — sembol + zaman dilimi + asOf.
+  if (claim.kind === 'analysis') {
+    const asOf = data.asOf ?? data.meta?.asOf ?? obj.meta?.asOf ?? null;
+    obj.meta.claim = {
+      ...claim,
+      citation: { symbol: symbolOf, timeframe: tfOf, asOf },
+      ...(asOf ? {} : { uncited: true }),
+    };
+    if (ok && !asOf && tfOf) {
+      obj.warnings = [...(Array.isArray(obj.warnings) ? obj.warnings : []), 'missing_asof'];
+    }
+  }
   obj.meta = {
     ...(obj.meta ?? {}),
     tool: name,
@@ -1443,7 +1455,7 @@ function finalizeToolResult(raw, { name, sessionKey, args, startedAt, cost, limi
     dedupeReason: obj.meta?.dedupeReason ?? null,
     guardrails: { deduplicated: false, loopDetected: false },
     // Hafif denetim (tüm araçlar): bu yanıt hangi iddiayı taşıyabilir?
-    claim: { ...claim, scope: { symbol: symbolOf, timeframe: tfOf } },
+    claim: obj.meta?.claim ?? { ...claim, scope: { symbol: symbolOf, timeframe: tfOf } },
     trustProtocol: TRUST_PROTOCOL.version,
     ...(obj.evidence ? { evidence: obj.evidence } : {}),
   };
