@@ -1,11 +1,15 @@
 // Borsam MCP Worker & Android App sürüm / şema / derleme meta verisi (P3).
-export const APP_VERSION = '7.4.0';
-export const WORKER_VERSION = '7.4.0';
-export const APP_BUILD = 12;
-export const SCHEMA_VERSION = '2026-12-25.v4';
+export const APP_VERSION = '7.5.0';
+export const WORKER_VERSION = '7.5.0';
+export const APP_BUILD = 13;
+export const SCHEMA_VERSION = '2026-12-25.v5';
 export const MIN_COMPAT_APP_VERSION = '7.0';
 
 export const RELEASE_NOTES = {
+  v75p0: 'Ajan Sözleşmesi: her araçta MCP annotations (readOnly/destructive/idempotent/openWorld), title ve outputSchema; her tools/call sonucu structuredContent ile aynı zarfı taşır.',
+  v75p1: 'Gereksiz iş ve manipülasyon engeli: aynı araç+girdi dedupe (okuma 2 sn / telefon komutu 8 sn), aynı hatalı çağrıda agent_loop_detected + stopRepeat, dakikalık bütçe (okuma 180 / telefon 45 / tarama 24 birim) ve meta.budget.',
+  v75p2: 'Şeffaflık: meta.transparency (sayı kaynağı, adviceGiven:false, disclaimer, evidence), get_data_health (reliability + caveats + analyzable), get_session_digest (denetim izi + suggestions), /contract.json ve borsam://contract.',
+  v75p3: 'Hata taksonomisi: errorInfo{code, retryable, retryAfterMs, stopRepeat, guidance}; retryable:false olan çağrı kör tekrar edilmez. Uygulamada Ajan Konsolu (bağlantı, RTT, izin, çağrı günlüğü, doğrulama) ve koyu tema kontrast/dokunma erişilebilirlik düzeltmeleri.',
   p0: 'Ekran koordinatlı (bar→x, price→y) vektörel diyagonal çizim katmanı (line, arrow, channel, fib, scenario, path, note) ve aynı kare piksel/nesne doğrulaması (verified:true|false, phoneRenderConfirmed yalnız verified:true iken).',
   p1: 'draw_layer("plan") uzun/kısa örnek senaryo çizimi + görünür alan kırpması + no_pattern; B1 bulut-telefon birebir zoneSet (zoneId); kapalı BIST seansında sahte stale giderildi + ageMs eklendi.',
   p2: 'Aktif timeframe barsAvailable doğrulaması ve yanıt alanı; eksik channel için needs_from_to_through + hint + örnek payload.',
@@ -14,6 +18,35 @@ export const RELEASE_NOTES = {
 };
 
 export const CHANGELOG = [
+  {
+    version: '7.5.0',
+    build: APP_BUILD,
+    schemaVersion: SCHEMA_VERSION,
+    date: '2026-12-25',
+    summary: 'Ajan Sözleşmesi: güçlü ajanlar için kanıtlı sayı, tekrarsız iş, kör döngü koruması, dakikalık bütçe ve tam denetim izi; uygulamada Ajan Konsolu + görsel erişilebilirlik düzeltmeleri.',
+    changes: [
+      'AGENT-C1: tools/list her araçta title + annotations {readOnlyHint, destructiveHint, idempotentHint, openWorldHint} + outputSchema döner (MCP 2025-06-18).',
+      'AGENT-C2: tools/call sonucu structuredContent içinde metin zarfının AYNISI döner; meta.tool, meta.requestId, meta.tookMs, meta.contractVersion eklenir. İstemci metin ayrıştırmak zorunda kalmaz.',
+      'AGENT-C3: Aynı araç+girdi 2 sn içinde tekrar çağrılırsa yeniden çalıştırılmaz; meta.deduplicated:true + dedupeReason + cacheAgeMs ile önceki sonuç döner. Canlı durum araçları (get_market_status, get_phone_status, get_session_digest, get_agent_contract) hiçbir zaman dedupe edilmez.',
+      'AGENT-C4: Telefon komutları (draw_layer, draw_custom_sketch, clear/delete/undo, open_asset, alarms) 8 sn cooldown ile korunur; aynı komut telefona ikinci kez gönderilmez (mutation_cooldown).',
+      'AGENT-C5: Aynı araç+girdi 3 kez üst üste hata verirse agent_loop_detected + stopRepeat:true döner ve komut telefona gitmez; guidance argümanın nasıl düzeltileceğini söyler.',
+      'AGENT-C6: Dakikalık maliyet bütçesi (okuma 180, telefon 45, tarama 24 birim); aşılırsa budget_exceeded + errorInfo.retryAfterMs. Her yanıt meta.budget ile kalan bütçeyi gösterir.',
+      'AGENT-C7: Yeni araç get_data_health: bar sayısı, sentetik/yer tutucu bar, hacim doluluğu, bar boşlukları, kaynak (yahoo/phone/cache), tazelik, reliability{score,level,caveats}, analyzable ve verdict. Veri yetersizse level low ve analyzable false.',
+      'AGENT-C8: Yeni araç get_session_digest: araç bazında çağrı sayısı, hatalar, çizim/doğrulama, bütçe, guardrail olayları ve suggestions[] — ajanın ne yaptığının denetim izi.',
+      'AGENT-C9: Yeni araç get_agent_contract + herkese açık GET /contract.json + borsam://contract resource: araç maliyetleri, bütçe, dedupe/döngü eşikleri, iş akışı, yasaklar ve hata kodları tablosu.',
+      'AGENT-C10: /health agent bloğu (contractVersion, tools, bütçeler, contractUrl); /mcp yanıtları Mcp-Session-Id ve MCP-Protocol-Version başlıkları taşır; oturum anahtarı token hash değerinden üretilir (ham token saklanmaz).',
+      'AGENT-C11: meta.transparency her yanıtta {numbersFrom:"tool_output", adviceGiven:false, disclaimer, delayed, dataQuality, scoringProfile, evidence{tool,symbol,timeframe,asOf,barsUsed}} taşır; araçlar yatırım yönlendirmesi ya da kazanç garantisi üretmez (test kapısı).',
+      'GUI-01: Uygulamada Ajan Konsolu: bağlantı durumu, RTT/saat sapması, izin profili, araç çağrı günlüğü (süre + doğrulama), guardrail olayları ve oturum özeti. MCP Köprüsü ayarlarından açılır.',
+      'GUI-02: Koyu temada --mute kontrastı WCAG AA üstüne çıkarıldı (#8a93a6), 9.5px rozet yazıları büyütüldü, uzun MCP günlük satırları taşmaz (ellipsis), odak halkası grafik ekranını da kapsar, safe-area yatay/dikey payları ve prefers-reduced-motion desteği eklendi.',
+      'GUI-04 (güven kalibrasyonu): verified artık yalnızca "nesne ekrana çizildi" demektir; her yanıt meta.claim {kind, authority, canSay, cannotSay, verifiedMeans, scopeIsolated} taşır. Çizim/ekran görüntüsü yanıtlarına meta.evidence {authority:presentation_only, means, notMeans, scope, frameHash} eklenir.',
+      'GUI-05 (yeni kanıt kuralı): aynı kare ikinci kez alınırsa meta.evidence.redundant:true + newEvidence:false + redundant_frame uyarısı; önbellekten gelen tekrar da aynı denetimden geçer.',
+      'GUI-06 (S6 zaman dilimi izolasyonu): çizimler sembol + zaman dilimine özeldir; uygulama deposu sembol#TF anahtarıyla ayrılır (restoreScope), TF değişince önceki TF kaydedilip yenisi yüklenir; worker tarafında meta.evidence.scope, evidence.tfScope, get_session_digest.drawingsByTf, frameSeen/analysisSeen TF bazında tutulur.',
+      'GUI-07 (analiz önkoşulu): analiz yapılmadan çizim yapılırsa analysis_before_draw uyarısı + suggestedNext (get_support_resistance) döner; çizim engellenmez, yönlendirilir.',
+      'GUI-08 (analiz atıf kuralı): analiz yanıtları meta.claim.citation {symbol, timeframe, asOf} + mustCite taşır; cannotSay fiyatın geleceği/kazanç teminatı/kesinlik/alım-satım yönlendirmesi/çizimden türetilmiş sayı içerir. asOf yoksa uncited:true + missing_asof uyarısı (zamansız sayı aktarılamaz).',
+      'SKILL-01: GET /skill.md tek istekte skill paketi verir (ne zaman kullanılır, güven protokolü S1–S6, 3 tarif, 29 araç grubu, limitler, çıktı sözleşmesi); sözleşmeyle aynı protokol sürümünü taşır. CONTRACT_VERSION 2026-12-25.a2.',
+      'TEST: kök npm test 75 test (AGENT-C1…C11 dahil), uygulama npm test 111 test hedefi.',
+    ],
+  },
   {
     version: '7.4.0',
     build: APP_BUILD,

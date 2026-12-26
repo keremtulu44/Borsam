@@ -7,9 +7,10 @@ Tek kaynak: `src/lib/version.js` (worker) + `borsam/src/version.js` (uygulama) +
 
 | Alan | Şu anki değer |
 |---|---|
-| Sürüm | `7.4.0` |
-| Build (versionCode) | `12` |
-| Şema | `2026-12-25.v4` |
+| Sürüm | `7.5.0` |
+| Build (versionCode) | `13` |
+| Şema | `2026-12-25.v5` |
+| Ajan sözleşmesi | `2026-12-25.a1` (`/contract.json`) |
 | Skor profili | `full-v2` (legacy `full-v1`) |
 
 Sürüm yükseltirken bu 4 dosya **birlikte** güncellenir; `CHANGELOG` kaydı zorunludur (kaldırma/yeniden adlandırma varsa `deprecated` + şema artışı + changelog).
@@ -22,10 +23,25 @@ npm test
 # uygulama testleri + çizim görsel doğrulaması (gerçek canvas)
 cd borsam && npm ci && npm test
 
-# web paketi + imzalı APK (saf Python imzalayıcı)
-cd borsam && npx vite build --outDir www && python3 tools/apk_imzala.py
+# web paketi
+cd borsam && npm run build                       # -> borsam/www
+rm -rf android/app/src/main/assets/public/* && mkdir -p android/app/src/main/assets/public
+cp -a www/. android/app/src/main/assets/public/  # cap sync yerine doğrudan kopya
+
+# imzalı APK (saf Python imzalayıcı, Android SDK/Gradle gerekmez)
+cd .. && python3 -m venv /tmp/venv && /tmp/venv/bin/pip install cryptography jdk4py androguard
+/tmp/venv/bin/python borsam/tools/apk_imzala.py --surum 13 --taban borsam-v12.apk
+#   -> borsam-v13.apk (versionCode 13, versionName 13.0)
 ```
-`apk_imzala.py` taban APK'yı (`REFERENCE`) yeniden paketleyip v1+v2+v3 imzalar. Android SDK/Gradle bu ortamda gerekmez.
+`apk_imzala.py` son imzalı APK'yı taban alır, `assets/public/` içeriğini yeni derlemeyle değiştirir,
+`AndroidManifest.xml` içindeki `versionCode`/`versionName` alanlarını yamalar (alan boyu korunur →
+`13.0` gibi 4 karakterli isim gerekir) ve v1 (JAR MANIFEST/SF/RSA) + v2 + v3 imzalarını yazar.
+Bitişte kendi doğrulamasını yapar: v1 bölüm sayımı (uyuşmazlık 0), v2 blok varlığı, manifest sürümü.
+Üretim **deterministiktir**: aynı girdi + aynı taban → aynı sha256.
+
+> **Taban APK kuralı:** `--taban` verilmezse betik depo kökünde/`google_drive/` altında en yeni
+> `borsam-v*.apk` dosyasını seçer ve **çıktı adını (`borsam-v<surum>.apk`) adaylardan çıkarır** —
+> böylece kendi ürettiği dosyayı taban sanmaz.
 
 ## 3. Yayınla (tek komut)
 ```bash
@@ -34,7 +50,7 @@ bash scripts/yayinla.sh --cihaz-yok --surumle # APK yoksa yalnız zip'ler
 bash scripts/yayinla.sh --asset-dene         # GitHub Release asset yüklemesini de dene
 ```
 Betik sırayla:
-1. sürüm kimliğini okur (`7.4.0` / `12` / `2026-12-25.v4`),
+1. sürüm kimliğini okur (`7.5.0` / `13` / `2026-12-25.v5`),
 2. `dagitim/v<ver>/` altında iki zip üretir (`borsam-v<ver>-kaynak.zip`, `borsam-worker-<ver>.zip`) ve varsa APK'yı kopyalar,
 3. `SHA256SUMS.txt` (sha256 + md5) ve `OKUBENI.md` yazar,
 4. **git'e ekleyip commit + push eder** (`git add -f dagitim/v<ver>`) — GitHub'daki asıl kopya budur,
@@ -47,34 +63,54 @@ Bu çalışma ortamında **`uploads.github.com` kapalı**; GitHub Release asset 
 
 APK sonradan eklenecekse:
 ```bash
-cp /indirilen/borsam-v12.apk .        # repo kökü
-bash scripts/yayinla.sh --surumle     # -> dagitim/v7.4.0/borsam-v12.apk + commit/push
+cp /indirilen/borsam-v13.apk .        # repo kökü
+bash scripts/yayinla.sh --surumle     # -> dagitim/v7.5.0/borsam-v13.apk + commit/push
 ```
 
 ## 4. Doğrulama (yayın sonrası zorunlu)
 ```bash
-gh release view v7.4.0 --json assets --jq '.assets[] | {name, size}'
-python3 - <<'PY'   # APK imza + sürüm kontrolü
-import zipfile, re, hashlib, base64
-z = zipfile.ZipFile('borsam-v12.apk')
-mf = z.read('META-INF/MANIFEST.MF').decode('utf-8', 'replace')
-ok = bad = 0
-for sec in re.split(r'\r?\n\r?\n', mf)[1:]:
-    n = re.search(r'Name: (.+)', sec); d = re.search(r'SHA-256-Digest: (.+)', sec)
-    if not (n and d): continue
-    got = base64.b64encode(hashlib.sha256(z.read(n.group(1).strip())).digest()).decode()
-    ok, bad = (ok + 1, bad) if got == d.group(1).strip() else (ok, bad + 1)
-print('v1 imza bölümü ok:', ok, 'uyuşmazlık:', bad)
-PY
+gh release view v7.5.0 --json assets --jq '.assets[] | {name, size}'
+sha256sum borsam-v13.apk    # beklenen: e1acc3a8a0d3366fb6659054c95b5621f3b630520fdf9901837d06f507bbb0c8
 ```
-Beklenen: `uyuşmazlık: 0`, sertifika parmak izi `3D:E1:…:88:F0`, `versionCode 12`.
+
+Bağımsız imza/sürüm doğrulaması (androguard; `apksigner` gerekmez):
+```python
+# /tmp/venv/bin/python dogrula.py
+from loguru import logger; logger.remove()
+from androguard.core.apk import APK
+import hashlib
+a = APK('borsam-v13.apk')
+print('paket:', a.get_package(), '| versionCode:', a.get_androidversion_code(),
+      '| versionName:', a.get_androidversion_name())
+print('v1:', a.is_signed_v1(), 'v2:', a.is_signed_v2(), 'v3:', a.is_signed_v3())
+der = a.get_certificates_der_v2()[0]
+h = hashlib.sha256(der).hexdigest().upper()
+print('sertifika SHA-256:', ':'.join(h[i:i + 2] for i in range(0, 64, 2)))
+```
+
+Beklenen çıktı (v7.5.0 / build 13):
+
+| Kontrol | Beklenen |
+|---|---|
+| paket | `tr.borsam.app` |
+| versionCode / versionName | `13` / `13.0` |
+| v1 / v2 / v3 | `True / True / True` |
+| sertifika SHA-256 | `3D:E1:BF:A1:01:49:D0:EA:55:78:BB:4C:B1:16:C2:2A:D6:B3:03:58:7E:65:7F:17:F3:7B:61:CA:26:13:88:F0` |
+| sha256 (dosya) | `e1acc3a8a0d3366fb6659054c95b5621f3b630520fdf9901837d06f507bbb0c8` |
+
+`apk_imzala.py` kendi v1 digest sayımını da yapar (`uyuşmazlık=0`), ancak yayın kapısı olarak
+**yukarıdaki bağımsız kontrol** esas alınır. İmza sertifikası bir önceki sürümle **aynı** olmalıdır,
+aksi halde telefonda güncelleme kurulamaz.
+
+Pakete doğru web derlemesi girdi mi: `assets/public/assets/index-*.js` içinde `7.5.0`, `2026-12-25.v5`
+ve `Ajan Konsolu` dizeleri bulunmalı, eski sürüm dizeleri (`7.4.0`) bulunmamalıdır.
 
 ## 5. Drive tarafı
 | Dosya | Drive kimliği |
 |---|---|
-| `borsam-v12.apk` | `1oWAznNxlloETAOZvO-hV4nQJQ9SPGYE8` |
-| kaynak zip | `1cIazpxjrntxjWqJh44iHnkKdS9KS68kT` |
-| worker zip | `1qr4onq1P7Sx-jKIUXrsa5zTHQ8rbVrI2` |
+| `borsam-v13.apk` | `1oWAznNxlloETAOZvO-hV4nQJQ9SPGYE8` (v13 içeriği yüklendi, 5.279.059 bayt) |
+| `borsam-v7.5.0-kaynak.zip` | `1cIazpxjrntxjWqJh44iHnkKdS9KS68kT` (374.496 bayt, sha256 `cea1cb0d…3c41`) |
+| `borsam-worker-7.5.0.zip` | `1qr4onq1P7Sx-jKIUXrsa5zTHQ8rbVrI2` (115.218 bayt, sha256 `7cc64006…4983`) |
 | klasör | `1IQvj9xqXtWKfWemKOa9aspiw0DklaPpR` |
 
 Drive güncellemesi MCP bağlayıcısıyla (`update_file`, `file_path` + `name`) yapılır; aynı kimlikler korunur, yeni dosya oluşturulmaz.

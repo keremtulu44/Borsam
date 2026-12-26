@@ -8,12 +8,17 @@ import {
 } from './market.js';
 import {
   facts, supportResistance, zoneSet, trendLines, channel, fibonacci,
-  structure, patterns, fairValueGaps, orderBlocks, round, cleanTail, isSyntheticBar, tradePlan,
+  structure, patterns, fairValueGaps, orderBlocks, round, cleanTail, isSyntheticBar, tradePlan, barSpanMs,
 } from './lib/analysis.js';
 import { scorecard } from './lib/scorecard.js';
 import { bistStatus, computeFreshness } from './lib/market-status.js';
 import { buildLlmsFull } from './guide.js';
 import { okEnvelope, failEnvelope } from './lib/envelope.js';
+import {
+  AGENT_LIMITS, CONTRACT_VERSION, agentContract, annotationsFor, budgetSnapshot, decorateTools,
+  errorContract, planToolCall, recordToolCall, rememberResult, sessionDigest, toolCost, transparencyOf,
+  claimPolicyFor, analysisSeen, frameSeen, tfScopeOf, TRUST_PROTOCOL,
+} from './lib/agent.js';
 import { APP_VERSION, WORKER_VERSION, APP_BUILD, SCHEMA_VERSION, MIN_COMPAT_APP_VERSION, CHANGELOG, versionInfo } from './lib/version.js';
 
 export const MCP_TOOLS = [
@@ -215,7 +220,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'draw_layer',
-    description: 'Telefondaki aktif grafikte canlı çizim katmanı çizer ve aynı karede piksel/nesne doğrulaması yapar. Katmanlar: destek, trend, kanal, fibonacci, yapi, formasyon, bosluk, orderblock, likidite, plan; veya "clean". "destek" bulut get_full_analysis.supportResistance ile birebir aynı bölge kümesini kullanır ve data.zones=[{side,low,high,touches,zoneId}] döner. phoneRenderConfirmed yalnızca verified:true iken true olur.',
+    description: 'Telefondaki aktif grafikte canlı çizim katmanı çizer ve nesnelerin o karede GÖRÜNDÜĞÜNÜ ölçer (verified = "ekrana çizildi"; seviyenin doğruluğunu ÖLÇMEZ). Katmanlar: destek, trend, kanal, fibonacci, yapi, formasyon, bosluk, orderblock, likidite, plan; veya "clean". "destek" bulut get_full_analysis.supportResistance ile birebir aynı bölge kümesini kullanır ve data.zones=[{side,low,high,touches,zoneId}] döner. phoneRenderConfirmed yalnızca verified:true iken true olur.',
     group: 'phone',
     mutating: true,
     inputSchema: {
@@ -238,7 +243,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'draw_custom_sketch',
-    description: 'Telefondaki grafikte özel zone/line/level/arrow/note/path/channel/fib/scenario çizer (mum üstü zIndex:10000 + ekran koordinatlı vektörel tuval + aynı kare piksel doğrulaması). Aktif zaman dilimindeki barsAvailable döner. channel için from/to/through (veya 3 elemanlı points) zorunludur; eksikse error:"needs_from_to_through", hint ve example döner. phoneRenderConfirmed yalnızca verified:true iken true olur.',
+    description: 'Telefondaki grafikte özel zone/line/level/arrow/note/path/channel/fib/scenario çizer (mum üstü zIndex:10000 + ekran koordinatlı vektörel tuval + nesne görünürlüğü ölçümü). Bu bir SUNUM aracıdır: koordinatları sen verirsin, hesap yapmaz; verified yalnızca "çizildi" demektir. Aktif zaman dilimindeki barsAvailable döner. channel için from/to/through (veya 3 elemanlı points) zorunludur; eksikse error:"needs_from_to_through", hint ve example döner. phoneRenderConfirmed yalnızca verified:true iken true olur.',
     group: 'phone',
     mutating: true,
     inputSchema: {
@@ -276,7 +281,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'list_drawings',
-    description: 'Telefondaki grafikte Borsam katmanlarının çizdiği nesneleri id + katman olarak listeler (silinebilir id kaynağı).',
+    description: 'Telefondaki grafikte Borsam katmanlarının çizdiği nesneleri id + katman olarak listeler (silinebilir id kaynağı). Listeleme de sunumdur: seviyenin doğruluğunu söylemez.',
     group: 'phone',
     mutating: false,
     inputSchema: { type: 'object', properties: {} },
@@ -303,7 +308,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'capture_chart_image',
-    description: 'Telefondaki aktif grafiğin güncel ekran görüntüsünü (JPEG base64, <4 MiB) MCP image content olarak döndürür. ageMs ve piyasa durumuna duyarlı stale kontrolü içerir.',
+    description: 'Telefondaki aktif grafiğin güncel ekran görüntüsünü (JPEG base64, <4 MiB) MCP image content olarak döndürür. Bu bir KARE KAYDIDIR: ne olduğunu gösterir, doğru olduğunu göstermez. ageMs/stale + frameHash döner; aynı kare tekrar alınırsa redundant:true (yeni kanıt yok).',
     group: 'phone',
     mutating: false,
     inputSchema: { type: 'object', properties: {} },
@@ -345,13 +350,55 @@ export const MCP_TOOLS = [
       required: ['action'],
     },
   },
+
+  // ---------- Ajan Güvenliği (v7.5.0) ----------
+  {
+    name: 'get_data_health',
+    description: 'Bir varlığın verisinin analiz için yeterli olup olmadığını denetler: bar sayısı, yer tutucu/sentetik bar, hacim doluluğu, bar boşlukları (gap), kaynak (bulut/telefon), tazelik ve güvenilirlik puanı + caveats[]. Fiyat/skor üretmez; "bu veriyle konuşabilir miyim" sorusuna dürüst yanıt verir. Ajanın sayı uydurmadan önce çağırması önerilir.',
+    group: 'cloud',
+    mutating: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        symbol: { type: 'string', description: 'Ör: THYAO, BIST:AKBNK, GRAMALTIN' },
+        timeframe: { type: 'string', default: 'D' },
+      },
+      required: ['symbol'],
+    },
+  },
+  {
+    name: 'get_session_digest',
+    description: 'Bu MCP oturumunun denetim izini özetler: araç bazında çağrı sayısı, süreler, hata kodları, çizim/doğrulama sayıları, bütçe kullanımı, döngü ve tekrar (dedupe) guardrail olayları, öneriler. Ajan ne yaptığını kullanıcıya bununla kanıtlar ve gereksiz tekrarı bırakır. Telefon bağlı olmasa da çalışır.',
+    group: 'cloud',
+    mutating: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer', minimum: 1, maximum: 50, default: 20, description: 'Son kaç olay dönsün' },
+      },
+    },
+  },
+  {
+    name: 'get_agent_contract',
+    description: 'Makine-okur ajan sözleşmesi: araç bazında annotations + maliyet, dakikalık bütçe, tekrar bastırma (dedupe) ve döngü koruması eşikleri, hata kodlarının retryable/stopRepeat bilgisi, iş akışı ve yasaklar listesi. Oturum başında BİR kez okunmalı; tahmin yerine sözleşmeye uyulur.',
+    group: 'cloud',
+    mutating: false,
+    inputSchema: { type: 'object', properties: {} },
+  },
 ];
+
+/** tools/list için sözleşme alanları (title, annotations, outputSchema) eklenmiş liste. */
+export const MCP_TOOLS_PUBLIC = decorateTools(MCP_TOOLS);
+
+/** Aynı araç+girdi için sonucu yeniden kullanmayacak araçlar (canlı durum/her zaman taze). */
+const NO_REUSE = new Set(['get_session_digest', 'get_agent_contract', 'get_market_status', 'get_phone_status']);
 
 const MCP_RESOURCES = [
   { uri: 'borsam://guide', name: 'Borsam MCP Kullanım Kılavuzu', mimeType: 'text/markdown', description: 'Tüm araçlar, iş akışları ve örnekler' },
   { uri: 'borsam://status', name: 'Sistem, Sürüm ve BIST Seans Durumu', mimeType: 'application/json', description: 'Sürüm, BIST seansı + bağlı telefon durumu' },
   { uri: 'borsam://bist30', name: 'BIST 30 Canlı Tarama Özeti', mimeType: 'application/json', description: 'Anlık BIST 30 skor/RSI/hacim taraması' },
   { uri: 'borsam://watchlist', name: 'Telefon Takip Listesi', mimeType: 'application/json', description: 'Cihazdaki aktif takip listesi' },
+  { uri: 'borsam://contract', name: 'Ajan Sözleşmesi', mimeType: 'application/json', description: 'Bütçe, dedupe/döngü kuralları, hata kodları, yasaklar (v7.5.0)' },
 ];
 
 const MCP_PROMPTS = [
@@ -386,7 +433,7 @@ export const ALLOWED_TIMEFRAMES = ['1', '5', '15', '30', '60', '120', '240', 'D'
 const TF_TOOLS = new Set([
   'get_candles', 'get_full_analysis', 'get_scorecard', 'get_support_resistance', 'get_structure',
   'get_fvg', 'get_order_blocks', 'get_patterns', 'get_fibonacci', 'get_trendlines',
-  'open_asset', 'draw_layer', 'draw_custom_sketch', 'scan_bist',
+  'open_asset', 'draw_layer', 'draw_custom_sketch', 'scan_bist', 'get_data_health',
 ]);
 
 /**
@@ -681,7 +728,7 @@ const drawEnvelope = (res, { tool, args, symbol, timeframe, barsAvailable = null
     verified,
     phoneRenderConfirmed,
     note: verified
-      ? 'Tüm nesneler tek karede doğrulandı (verified:true).'
+      ? 'Nesneler aynı karede ekrana çizildi (verified:true = "çizildi"; seviye doğruluğu ölçülmedi).'
       : (noPattern
         ? 'Bu zaman diliminde çizilecek desen bulunamadı (no_pattern).'
         : `Kısmi başarı: ${common.rendered ?? 0} nesne çizildi, bazı öğeler görünür alan dışında kaldı (failures[] ve objects[] içinde).`),
@@ -689,7 +736,7 @@ const drawEnvelope = (res, { tool, args, symbol, timeframe, barsAvailable = null
   return okData(payload, finalMeta, warnings);
 };
 
-export async function runTool(name, args = {}, ctx = {}) {
+async function executeToolRaw(name, args = {}, ctx = {}) {
   const { phoneCall, phoneStatus, role = 'full', fetchFn = null } = ctx;
   const spec = MCP_TOOLS.find((t) => t.name === name);
   if (!spec) return failEnvelope(`Bilinmeyen araç: ${name}`, { tool: name });
@@ -718,6 +765,120 @@ export async function runTool(name, args = {}, ctx = {}) {
   try {
     if (name === 'search_assets') {
       return okData({ results: searchAssets(args.query, args.limit) }, { source: 'Borsam varlık kataloğu', delayed: false });
+    }
+    if (name === 'get_agent_contract') {
+      return okData(agentContract({ tools: MCP_TOOLS, origin: ctx.origin ?? null }), { source: 'Borsam ajan sözleşmesi', delayed: false });
+    }
+    if (name === 'get_session_digest') {
+      const d = sessionDigest(ctx.sessionId ?? 'local');
+      const lim = Number.isFinite(Number(args.limit)) ? Math.min(50, Math.max(1, Number(args.limit))) : 20;
+      d.recent = d.recent.slice(0, lim);
+      d.note = 'Bu özet yalnızca Worker isolate belleğindeki oturum defterinden gelir; gizli veri içermez.';
+      return okData(d, { source: 'Borsam ajan oturum defteri', delayed: false });
+    }
+    if (name === 'get_data_health') {
+      // v7.5.0: "bu veriyle konuşabilir miyim" sorusunun dürüst yanıtı; sayı üretmez.
+      if (!String(args.symbol ?? '').trim()) {
+        return failData('symbol gerekli.', {
+          tool: name, code: 'invalid_value', reason: 'missing_symbol',
+          errorInfo: errorContract('invalid_value'),
+          hint: 'Ör: {"symbol":"THYAO","timeframe":"D"}',
+        });
+      }
+      let fetched;
+      try {
+        fetched = await getBars(args.symbol, args.timeframe, ANALYSIS_LIMIT, mOpts);
+      } catch (e) {
+        return failData(e?.message || 'Veri alınamadı.', {
+          tool: name, code: 'data_unavailable', reason: 'data_unavailable',
+          errorInfo: errorContract('internal_error'),
+          hint: 'Sembolü search_assets ile doğrulayın; sorun sürerse telefon köprüsü/Yahoo erişimini kontrol edin.',
+        }, { symbol: String(args.symbol ?? '').toUpperCase() });
+      }
+      const { asset, tf, bars, source = 'yahoo', cacheHit = false, cacheAgeMs = 0 } = fetched;
+      const isBist = asset.market === 'BIST';
+      const synthetic = bars.filter(isSyntheticBar).length;
+      const real = bars.filter((b) => !isSyntheticBar(b));
+      const clean = cleanTail(closedBars(real, tf));
+      const used = clean.bars;
+      const span = used.length > 1 ? barSpanMs(used) : spanFromTf(tf);
+      const gaps = [];
+      for (let i = 1; i < real.length; i++) {
+        const d = real[i].time - real[i - 1].time;
+        if (d > span * 1.8) gaps.push({ after: new Date(real[i - 1].time).toISOString(), gapMs: d, missingBars: Math.max(1, Math.round(d / span) - 1) });
+      }
+      const volBars = real.slice(-20);
+      const volAvailable = volBars.filter((b) => (b.volume ?? 0) > 0).length;
+      const now = Date.now();
+      const lastBar = used.at(-1) ?? real.at(-1) ?? null;
+      const fresh = computeFreshness({
+        now,
+        deviceClock: new Date(now).toISOString(),
+        chartClock: lastBar ? new Date(barCloseEstimate(lastBar.time, tf, isBist)).toISOString() : null,
+        barSpanMs: span,
+        timeframe: tf,
+        isBist,
+        marketStatus: bistStatus(new Date(now)),
+      });
+      const caveats = [];
+      let reliability = 100;
+      if (used.length < 60) {
+        reliability -= 45;
+        caveats.push(`Yalnız ${used.length} temiz bar var; göstergeler için en az 60 bar gerekir.`);
+      } else if (used.length < 120) {
+        reliability -= 12;
+        caveats.push(`${used.length} bar var; uzun vadeli göstergeler (EMA200) hesaplanamaz.`);
+      }
+      if (synthetic > 0) {
+        reliability -= Math.min(25, synthetic * 2);
+        caveats.push(`${synthetic} yer tutucu (sıfır hacimli) bar göstergelerden çıkarıldı.`);
+      }
+      if (volAvailable < Math.min(10, volBars.length)) {
+        reliability -= 25;
+        caveats.push('Hacim verisi eksik: hacim teyidi yapılamaz, skor 85 ile sınırlanır.');
+      }
+      if (gaps.length) {
+        reliability -= Math.min(20, gaps.length * 4);
+        caveats.push(`${gaps.length} bar boşluğu var (en büyüğü ${gaps[0].missingBars} bar); seans tatili veya veri kesintisi olabilir.`);
+      }
+      if (fresh.stale) {
+        reliability -= 30;
+        caveats.push(`Veri bayat: ${fresh.staleReason === 'device_clock_skew' ? 'cihaz saati sapması' : 'son bar çok eski'}.`);
+      }
+      if (source === 'phone') caveats.push('Bulut Yahoo erişimi engellendi; veri bağlı telefondan aktarıldı (ek gecikme olabilir).');
+      reliability = Math.max(0, Math.min(100, reliability));
+      const analyzable = used.length >= 60 && reliability >= 40;
+      // Yetersiz veri asla "yüksek/orta güven" diye etiketlenmez.
+      const level = !analyzable ? 'low' : reliability >= 80 ? 'high' : reliability >= 55 ? 'medium' : 'low';
+      return okData({
+        symbol: asset.id, name: asset.name, timeframe: tf, timeframeRequested: tfRequested,
+        source, cacheHit, cacheAgeMs,
+        bars: {
+          raw: bars.length,
+          clean: used.length,
+          returned: real.length,
+          syntheticExcluded: synthetic,
+          firstBarTime: used.length ? new Date(used[0].time).toISOString() : null,
+          lastBarTime: lastBar ? new Date(lastBar.time).toISOString() : null,
+          expectedSpanMs: span,
+        },
+        volume: { availableLast20: volAvailable, considered: volBars.length, complete: volAvailable >= Math.min(10, volBars.length) },
+        gaps: { count: gaps.length, items: gaps.slice(0, 5) },
+        freshness: {
+          asOf: lastBar ? new Date(barCloseEstimate(lastBar.time, tf, isBist)).toISOString() : null,
+          ageMs: fresh.ageMs, stale: fresh.stale, staleReason: fresh.staleReason,
+          maxExpectedAgeMs: fresh.maxExpectedAgeMs, marketOpen: fresh.marketOpen,
+        },
+        reliability: { score: reliability, level, caveats },
+        analyzable,
+        verdict: analyzable
+          ? `Veri analiz için yeterli (güven: ${level}).`
+          : 'Veri yetersiz: sayısal yorum yapılmamalı, önce caveats[] giderilmeli.',
+        meta: analysisMeta(used, {
+          tf, clean, isBist,
+          extra: { source, barsAvailable: used.length, dataSource: source, cacheHit, cacheAgeMs },
+        }),
+      }, { symbol: asset.id, timeframe: tf, source: 'Borsam veri sağlığı denetimi', barsAvailable: used.length });
     }
     if (name === 'get_market_status') {
       const st = await phoneStatus();
@@ -1164,6 +1325,227 @@ export async function runTool(name, args = {}, ctx = {}) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// v7.5.0 — Ajan sözleşmesi sarmalayıcısı.
+// Sıra: plan (bütçe/dedupe/döngü) → yürüt → zarfı zenginleştir (meta.transparency,
+// meta.budget, errorInfo) → deftere yaz. Böylece her yanıt "ne yaptım, kaça mal oldu,
+// sayı nereden geldi" bilgisini taşır; ajan da aynı işi tekrar yapmaz.
+// ---------------------------------------------------------------------------
+
+const noReuse = (name) => NO_REUSE.has(name);
+
+/** Sonucu değiştirmeden, daha önce üretilmiş yanıtı dedupe bilgisiyle geri verir. */
+function reuseEnvelope(stored, { ageMs, reason, sessionKey, tool, limits }) {
+  const res = { ...stored, content: Array.isArray(stored?.content) ? [...stored.content] : [] };
+  const ti = res.content.findIndex((c) => c?.type === 'text');
+  if (ti < 0) return res;
+  let obj;
+  try { obj = JSON.parse(res.content[ti].text); } catch { return res; }
+  const note = reason === 'mutation_cooldown'
+    ? `Aynı komut ${Math.round(ageMs)} ms önce çalıştırıldı; telefon tekrar meşgul edilmedi (mutation_cooldown).`
+    : `Aynı çağrı ${Math.round(ageMs)} ms önce yapıldı; sonuç yeniden kullanıldı (recent_identical_call).`;
+  obj.meta = {
+    ...(obj.meta ?? {}),
+    tool,
+    sessionId: sessionKey,
+    deduplicated: true,
+    dedupeReason: reason,
+    cacheAgeMs: Math.round(ageMs),
+    budget: budgetSnapshot(sessionKey, Date.now(), limits),
+    contractVersion: CONTRACT_VERSION,
+  };
+  obj.warnings = [...(obj.warnings ?? []), note];
+  // v7.5.0: önbellekten gelen yanıt da aynı iddia denetiminden geçer (hafif denetim her yanıtta).
+  const rc = claimPolicyFor(tool);
+  const rdata = obj.data ?? {};
+  obj.meta.claim = { ...rc, scope: { symbol: rdata.symbol ?? null, timeframe: rdata.timeframe ?? null } };
+  obj.meta.trustProtocol = TRUST_PROTOCOL.version;
+  if (rc.kind === 'frame_record' || rc.kind === 'render_record') {
+    obj.evidence = obj.meta.evidence ?? {
+      kind: rc.kind,
+      authority: 'presentation_only',
+      means: rc.kind === 'frame_record' ? 'kare kaydı alındı' : 'nesneler ekrana çizildi',
+      notMeans: rc.cannotSay,
+      scope: { symbol: rdata.symbol ?? null, timeframe: rdata.timeframe ?? null, isolated: true },
+    };
+    if (rc.kind === 'frame_record') {
+      // Aynı kare önbellekten geldiyse yeni kanıt değildir (S3).
+      obj.evidence = { ...obj.evidence, redundant: true, newEvidence: false };
+      obj.warnings = [...obj.warnings, 'redundant_frame'];
+      obj.meta.note = 'Aynı kare önbellekten geldi: yeni kanıt yok (redundant_frame).';
+    }
+    obj.meta.evidence = obj.evidence; // meta ve üst düzey kanıt bloğu aynı şeyi söylemeli
+  }
+  obj.data = obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)
+    ? { ...obj.data, meta: { ...(obj.data.meta ?? {}), deduplicated: true, cacheAgeMs: Math.round(ageMs) } }
+    : obj.data;
+  res.content[ti] = { type: 'text', text: JSON.stringify(obj) };
+  res.structuredContent = obj;
+  return res;
+}
+
+/** Zarfı ajan sözleşmesi alanlarıyla zenginleştirir ve deftere yazar. */
+function finalizeToolResult(raw, { name, sessionKey, args, startedAt, cost, limits }) {
+  const endedAt = Date.now();
+  const ti = Array.isArray(raw?.content) ? raw.content.findIndex((c) => c?.type === 'text') : -1;
+  let obj = null;
+  if (ti >= 0) { try { obj = JSON.parse(raw.content[ti].text); } catch { obj = null; } }
+  if (!obj || typeof obj !== 'object') {
+    recordToolCall({ sessionKey, tool: name, args, startedAt, endedAt, ok: raw?.isError !== true, cost });
+    return raw;
+  }
+  const ok = raw?.isError !== true && obj.ok !== false;
+  const data = obj.data ?? {};
+  const claim = claimPolicyFor(name);
+  // v7.5.0 güven kalibrasyonu: her yanıt "ne söyleyebilir / ne söyleyemez" bilgisini taşır.
+  const symbolOf = data.symbol ?? obj.meta?.symbol ?? null;
+  const tfOf = data.timeframe ?? obj.meta?.timeframe ?? null;
+  const frameHash = data.frameHash ?? obj.meta?.frameHash ?? null;
+  if (claim.kind === 'render_record' || claim.kind === 'frame_record') {
+    const redundant = claim.kind === 'frame_record' && frameHash
+      ? frameSeen({ sessionKey, frameHash, symbol: symbolOf, timeframe: tfOf })
+      : false;
+    obj.evidence = {
+      kind: claim.kind,
+      authority: 'presentation_only',
+      means: claim.kind === 'frame_record' ? 'kare kaydı alındı' : 'nesneler ekrana çizildi',
+      notMeans: claim.cannotSay,
+      // S6: kayıt yalnız bu sembol + zaman dilimi için geçerli.
+      scope: { symbol: symbolOf, timeframe: tfOf, isolated: true },
+      ...(claim.kind === 'render_record' ? { tfScope: tfScopeOf({ sessionKey, symbol: symbolOf, timeframe: tfOf }) } : {}),
+      ...(frameHash ? { frameHash } : {}),
+      ...(claim.kind === 'frame_record' ? { redundant, newEvidence: !redundant } : {}),
+    };
+    if (redundant) {
+      obj.warnings = [...(Array.isArray(obj.warnings) ? obj.warnings : []), 'redundant_frame'];
+      obj.meta.note = 'Aynı kare daha önce alındı: yeni kanıt yok (redundant:true). Kareyi "yeniden onay" sayma (S3).';
+    }
+    // Çizim, aynı sembol+zaman dilimi için oturumda analiz yapılmadan yapıldıysa yönlendir (bloklamaz).
+    if (claim.kind === 'render_record' && ok && symbolOf && tfOf && !analysisSeen({ sessionKey, symbol: symbolOf, timeframe: tfOf })) {
+      obj.warnings = [...(Array.isArray(obj.warnings) ? obj.warnings : []), 'analysis_before_draw'];
+      obj.suggestedNext = {
+        tool: 'get_support_resistance',
+        args: { symbol: symbolOf, timeframe: tfOf },
+        why: 'Çizilen seviyelerin kaynağı analiz aracı olmalı; çizim iddia taşımaz (S1/S2).',
+      };
+    }
+  }
+  // v7.5.0 (S1): analiz iddiası kaynağıyla anılır — sembol + zaman dilimi + asOf.
+  if (claim.kind === 'analysis') {
+    const asOf = data.asOf ?? data.meta?.asOf ?? obj.meta?.asOf ?? null;
+    obj.meta.claim = {
+      ...claim,
+      citation: { symbol: symbolOf, timeframe: tfOf, asOf },
+      ...(asOf ? {} : { uncited: true }),
+    };
+    if (ok && !asOf && tfOf) {
+      obj.warnings = [...(Array.isArray(obj.warnings) ? obj.warnings : []), 'missing_asof'];
+    }
+  }
+  obj.meta = {
+    ...(obj.meta ?? {}),
+    tool: name,
+    sessionId: sessionKey,
+    requestId: `r${endedAt.toString(36)}`,
+    tookMs: Math.max(0, endedAt - startedAt),
+    contractVersion: CONTRACT_VERSION,
+    budget: budgetSnapshot(sessionKey, endedAt, limits),
+    transparency: transparencyOf({ payload: obj, tool: name }),
+    deduplicated: Boolean(obj.meta?.deduplicated),
+    dedupeReason: obj.meta?.dedupeReason ?? null,
+    guardrails: { deduplicated: false, loopDetected: false },
+    // Hafif denetim (tüm araçlar): bu yanıt hangi iddiayı taşıyabilir?
+    claim: obj.meta?.claim ?? { ...claim, scope: { symbol: symbolOf, timeframe: tfOf } },
+    trustProtocol: TRUST_PROTOCOL.version,
+    ...(obj.evidence ? { evidence: obj.evidence } : {}),
+  };
+  if (!ok) {
+    const rawCode = obj.code ?? obj.errorInfo?.code ?? obj.reason ?? 'internal_error';
+    const code = typeof rawCode === 'string' ? rawCode : 'internal_error';
+    obj.errorInfo = errorContract(code, typeof obj.errorInfo === 'object' && obj.errorInfo ? obj.errorInfo : {});
+    if (obj.errorInfo.stopRepeat) obj.stopRepeat = true;
+  }
+  raw.content[ti] = { type: 'text', text: JSON.stringify(obj) };
+  raw.structuredContent = obj;
+  if (ok) rememberResult({ sessionKey, tool: name, args, result: raw, at: endedAt });
+  recordToolCall({
+    sessionKey, tool: name, args, startedAt, endedAt, ok,
+    code: obj.errorInfo?.code ?? null,
+    verified: typeof data.verified === 'boolean' ? data.verified : null,
+    rendered: Number.isFinite(Number(data.rendered)) ? Number(data.rendered) : null,
+    symbol: symbolOf,
+    timeframe: tfOf,
+    frameHash,
+    cost,
+  });
+  return raw;
+}
+
+/**
+ * Tüm araç çağrılarının tek giriş noktası: guardrail planı, yürütme, zarf zenginleştirme.
+ * `ctx.sessionId` (index.js tarafından Mcp-Session-Id/token'dan üretilir) oturum defterini izole eder.
+ */
+const CTX_SESSION_IDS = new WeakMap();
+let ctxSessionSeq = 0;
+/** ctx.sessionId yoksa aynı istek bağlamı için sabit, farklı bağlamlar için benzersiz anahtar. */
+function sessionKeyOf(ctx) {
+  if (ctx?.sessionId) return String(ctx.sessionId);
+  if (!ctx || typeof ctx !== 'object') return 'local';
+  let id = CTX_SESSION_IDS.get(ctx);
+  if (!id) { ctxSessionSeq += 1; id = `ctx-${ctxSessionSeq}`; CTX_SESSION_IDS.set(ctx, id); }
+  return id;
+}
+
+export async function runTool(name, args = {}, ctx = {}) {
+  const sessionKey = sessionKeyOf(ctx);
+  const limits = { ...AGENT_LIMITS, ...(ctx.limits ?? {}) };
+  const spec = MCP_TOOLS.find((t) => t.name === name);
+  if (!spec) {
+    return failEnvelope(`Bilinmeyen araç: ${name}`, {
+      tool: name, code: 'unknown_tool', errorInfo: errorContract('unknown_tool'),
+      hint: 'get_agent_contract ile araç listesini okuyun.',
+    });
+  }
+  const mutating = Boolean(spec.mutating) || spec.group === 'phone';
+  const cost = toolCost(name);
+  const startedAt = Date.now();
+  const plan = planToolCall({
+    sessionKey, tool: name, args, mutating, cost,
+    reusable: !noReuse(name), now: startedAt, limits,
+  });
+
+  if (plan.action === 'loop') {
+    return failEnvelope('Ajan döngüsü tespit edildi: aynı hatalı çağrı üst üste tekrarlandı.', {
+      tool: name, code: 'agent_loop_detected', reason: 'agent_loop_detected',
+      attempts: plan.attempts, stopRepeat: true,
+      errorInfo: errorContract('agent_loop_detected', { attempts: plan.attempts, retryAfterMs: plan.retryAfterMs }),
+      hint: 'Argümanı değiştirin; değiştiremiyorsanız get_session_digest ile durumu raporlayıp durun.',
+    }, { tool: name, sessionId: sessionKey, guardrails: { loopDetected: true } });
+  }
+  if (plan.action === 'budget') {
+    return failEnvelope(`Dakikalık ${plan.bucket} bütçesi aşıldı (${plan.used}/${plan.limit} birim).`, {
+      tool: name, code: 'budget_exceeded', reason: 'budget_exceeded',
+      bucket: plan.bucket, used: plan.used, limit: plan.limit,
+      errorInfo: errorContract('budget_exceeded', { retryAfterMs: plan.retryAfterMs }),
+    }, { tool: name, sessionId: sessionKey, budget: budgetSnapshot(sessionKey, Date.now(), limits), retryAfterMs: plan.retryAfterMs });
+  }
+  if (plan.action === 'reuse') {
+    return reuseEnvelope(plan.result, {
+      ageMs: plan.ageMs, reason: plan.reason, sessionKey, tool: name, limits,
+    });
+  }
+
+  let raw;
+  try {
+    raw = await executeToolRaw(name, args, ctx);
+  } catch (e) {
+    raw = failEnvelope(e?.message ?? String(e), {
+      tool: name, code: 'internal_error', errorInfo: errorContract('internal_error'),
+    });
+  }
+  return finalizeToolResult(raw, { name, sessionKey, args, startedAt, cost, limits });
+}
+
 const SUPPORTED_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const DEFAULT_PROTOCOL = '2025-03-26';
 
@@ -1197,12 +1579,13 @@ export async function handleMcpJsonRpc(body, ctx) {
         build: APP_BUILD,
         schemaVersion: SCHEMA_VERSION,
       },
-      instructions: `Borsam v${WORKER_VERSION} Hibrit MCP (uygulama v${APP_VERSION}, derleme ${APP_BUILD}, şema ${SCHEMA_VERSION}). Önce GET /guide veya resource borsam://guide okuyun. Bulut araçları (analiz, tarama, fiyat) 7/24 çalışır; çizim/ekran görüntüsü araçları telefon ön planda / split screen açıkken çalışır. HTTP 1010 alırsanız açık bir User-Agent (ör. curl/8.5.0) ekleyin. phoneRenderConfirmed yalnızca verified:true iken true olur.`,
+      instructions: `Borsam v${WORKER_VERSION} Hibrit MCP (uygulama v${APP_VERSION}, derleme ${APP_BUILD}, şema ${SCHEMA_VERSION}). Oturum başında BİR kez get_agent_contract (veya borsam://contract) çağırın: araç maliyetleri, dakikalık bütçe, tekrar bastırma ve döngü koruması orada tanımlıdır. Bulut araçları (analiz, tarama, fiyat) 7/24 çalışır; çizim/ekran görüntüsü araçları telefon ön planda / split screen açıkken çalışır ve önce get_phone_status ister. Her yanıt meta.transparency (sayının kaynağı, gecikme, tavsiye verilmedi) ve meta.budget (kalan bütçe) taşır. Aynı araç+girdi kısa sürede tekrarlanırsa meta.deduplicated:true döner; aynı hatalı çağrı üç kez tekrarlanırsa agent_loop_detected + stopRepeat:true gelir. Sayı uydurmayın, yatırım tavsiyesi vermeyin; iş bitince get_session_digest ile ne yaptığınızı özetleyin. HTTP 1010 alırsanız açık bir User-Agent (ör. curl/8.5.0) ekleyin.`,
     });
   }
   if (method === 'ping') return ok({});
   if (method === 'tools/list') {
-    return ok({ tools: MCP_TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+    // v7.5.0: title + annotations + outputSchema (MCP 2025-06-18) ile birlikte.
+    return ok({ tools: MCP_TOOLS_PUBLIC });
   }
   if (method === 'tools/call') {
     if (!params || typeof params !== 'object' || typeof params.name !== 'string' || !params.name) {
@@ -1226,6 +1609,9 @@ export async function handleMcpJsonRpc(body, ctx) {
     if (uri === 'borsam://bist30') {
       const scan = await scanBist('bist30', { preset: 'all', limit: 30 }, { phoneCall: ctx.phoneCall, fetchFn: ctx.fetchFn });
       return ok({ contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(scan, null, 2) }] });
+    }
+    if (uri === 'borsam://contract') {
+      return ok({ contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(agentContract({ tools: MCP_TOOLS, origin: ctx.origin ?? null }), null, 2) }] });
     }
     if (uri === 'borsam://watchlist') {
       if (ctx.role && ctx.role !== 'full') return fail(-32003, 'Telefon takip listesi için tam yetkili MCP_TOKEN gerekir.');

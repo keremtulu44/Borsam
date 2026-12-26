@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
-"""Borsam APK 12.0 (v7.4.0) imzalı üreteci — saf Python.
+"""Borsam imzalı APK üreteci — saf Python (Android SDK/Gradle gerekmez).
 
-v11 ilk denemede APK Signature Scheme v2/v3 "ID-value" çiftleri yanlış bayt
-sırasıyla yazılmıştı ([id:u64][len:u32]); Android imzayı göremediği için kurulum
-"Uygulama yüklenmedi" hatası veriyordu. Bu sürüm spec'e uygun yazar:
+Taban APK'yı (son imzalı sürüm) yeniden paketler: `assets/public/` içeriğini yeni web
+derlemesiyle değiştirir, AndroidManifest.xml içindeki versionCode/versionName alanlarını
+yamar ve v1 (JAR) + v2 + v3 imzalarını spec'e uygun yazar:
 
   APK Signing Block = [u64 blok_boyu][ (u64 çift_boyu)(u32 id)(value) ... ]
                       [u64 blok_boyu]["APK Sig Block 42"]
 
-Ayrıca v10'da olan v1 (JAR) imzası ve v3 bloğu da üretilir; chunked digest
-modeli v10 ile birebir aynı (bölge bazlı 1 MiB parçalama) — v10 saklanan
-digestleriyle doğrulandı.
+Kullanım:
+  python3 borsam/tools/apk_imzala.py --surum 13
+  # --taban / --www / --imza / --cikti ile yollar değiştirilebilir
+  # İmza parolası imza.properties içindedir; EKRANA/GÜNLÜĞE YAZILMAZ.
+
+v7.5.0: sabit /tmp yolları ve gömülü sürüm numarası kaldırıldı; sürüm `--surum` ile verilir,
+çıktı adı `borsam-v<versionCode>.apk` olur ve imza sonrası otomatik doğrulanır.
 """
 import hashlib
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -26,15 +31,44 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.serialization import pkcs7, pkcs12
 
-REFERENCE = '/home/user/Borsam/borsam-v11.apk'  # son imzalı APK taban (v12 için de aynı taban)
-WWW = '/home/user/Borsam/borsam/www'
-KEYSTORE = '/tmp/imza/imza/borsam.jks'
-PROPS = '/tmp/imza/imza/imza.properties'
+import argparse
+import glob
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))  # depo kökü
+REFERENCE = os.environ.get('BORSAM_BASE_APK') or None
+WWW = os.path.join(ROOT, 'borsam', 'www')
+KEYSTORE = os.environ.get('BORSAM_KEYSTORE') or os.path.join(ROOT, 'borsam', 'imza', 'borsam.jks')
+PROPS = os.environ.get('BORSAM_IMZA_PROPS') or os.path.join(ROOT, 'borsam', 'imza', 'imza.properties')
 ALIAS = 'borsam'
-OUT = '/home/user/Borsam/borsam-v12.apk'
-VERSION_CODE = 12
-VERSION_NAME = '12.0'
+OUT = None
+VERSION_CODE = 13
+VERSION_NAME = '13.0'
 PKG = 'assets/public/'
+
+
+def find_base_apk(explicit=None):
+    """Taban APK: verilen yol → BORSAM_BASE_APK → depo kökü → google_drive/ (en yeni)."""
+    if explicit and os.path.exists(explicit):
+        return explicit
+    if REFERENCE and os.path.exists(REFERENCE):
+        return REFERENCE
+    out_name = f'borsam-v{VERSION_CODE}.apk'
+    skip = {os.path.abspath(OUT) if OUT else '', os.path.join(ROOT, out_name)}
+    candidates = [
+        p for p in sorted(
+            glob.glob(os.path.join(ROOT, 'borsam-v*.apk')) + glob.glob(os.path.join(ROOT, 'google_drive', 'borsam-v*.apk')),
+            key=lambda p: os.path.getmtime(p),
+            reverse=True,
+        ) if os.path.abspath(p) not in skip
+    ]
+    if not candidates:
+        raise SystemExit('Taban APK bulunamadı: --taban <dosya> verin (imzalı son APK).')
+    return candidates[0]
+
+
+def version_name_for(code):
+    """versionName, AndroidManifest içindeki alan boyu kadar olmalı (yama uzunluğu korur)."""
+    return f'{code}.0'
 
 V2_ID = 0x7109871A
 V3_ID = 0xF05368C0
@@ -289,6 +323,28 @@ def load_key():
 
 
 def main():
+    global REFERENCE, WWW, KEYSTORE, PROPS, OUT, VERSION_CODE, VERSION_NAME
+    ap = argparse.ArgumentParser(description='Borsam imzalı APK üret (saf Python imzalayıcı).')
+    ap.add_argument('--surum', type=int, required=True, help='versionCode (ör. 13). versionName=<surum>.0 olur.')
+    ap.add_argument('--taban', help='Taban (son imzalı) APK yolu')
+    ap.add_argument('--www', default=WWW, help='Web derleme çıktısı (varsayılan borsam/www)')
+    ap.add_argument('--imza', default=KEYSTORE, help='borsam.jks yolu')
+    ap.add_argument('--props', default=PROPS, help='imza.properties yolu')
+    ap.add_argument('--cikti', help='Çıktı APK (varsayılan depo kökü/borsam-v<surum>.apk)')
+    args = ap.parse_args()
+
+    VERSION_CODE = int(args.surum)
+    VERSION_NAME = version_name_for(VERSION_CODE)
+    REFERENCE = find_base_apk(args.taban)
+    WWW = os.path.abspath(args.www)
+    KEYSTORE = os.path.abspath(args.imza)
+    PROPS = os.path.abspath(args.props)
+    OUT = os.path.abspath(args.cikti or os.path.join(ROOT, f'borsam-v{VERSION_CODE}.apk'))
+    for path, label in ((WWW, 'web derlemesi'), (KEYSTORE, 'keystore'), (PROPS, 'imza.properties')):
+        if not os.path.exists(path):
+            raise SystemExit(f'{label} bulunamadı: {path}')
+    print(f'taban={os.path.basename(REFERENCE)} sürüm={VERSION_CODE} ({VERSION_NAME}) çıktı={os.path.basename(OUT)}')
+
     key, cert = load_key()
     cert_der = cert.public_bytes(serialization.Encoding.DER)
 
@@ -318,6 +374,7 @@ def main():
     print('eski imzalar atıldı:', dropped)
     for name, data in sorted(assets.items()):
         entries.append((name, data, 8, 0o644 << 16))
+    print('web dosyası:', len(assets))
 
     # v1 imzası: MANIFEST.MF/SF/RSA zip içine girer, sonra v2/v3 hesaplanır
     manifest, sections = jar_manifest([(n, d) for n, d, _m, _e in entries], key, cert)
@@ -327,13 +384,93 @@ def main():
                        ('META-INF/BORSAM.RSA', rsa)):
         entries.append((name, blob, 8, 0o644 << 16))
 
-    unsigned = '/tmp/borsam-v12-unsigned.apk'
+    unsigned = f'/tmp/borsam-v{VERSION_CODE}-unsigned.apk'
     build_zip(entries, unsigned)
     print('paket:', os.path.getsize(unsigned), 'bayt, girdi:', len(entries))
 
     d256, block_len = sign_apk(unsigned, OUT, key, cert_der, cert)
     print('imzalandı ->', OUT, os.path.getsize(OUT), 'bayt (blok', block_len, ')')
     print('v2 digest:', d256.hex())
+    verify(OUT)
+
+
+def _digest_for(unfolded, name):
+    """Manifest içinde `Name: <dosya>` bölümünün SHA-256-Digest değerini döndürür."""
+    import base64  # noqa: F401  (okunabilirlik)
+    started = False
+    for line in unfolded:
+        if line.startswith('Name: '):
+            started = line[6:].strip() == name
+            continue
+        if started and line.startswith('SHA-256-Digest: '):
+            return line[len('SHA-256-Digest: '):].strip()
+    return None
+
+
+def verify(path):
+    """İmza ve sürüm alanlarını dosyadan yeniden okuyarak doğrular (iddia değil kanıt)."""
+    import base64
+    z = zipfile.ZipFile(path)
+    mf = z.read('META-INF/MANIFEST.MF').decode('utf-8', 'replace')
+    ok = bad = missing = 0
+    # JAR manifest: 72 baytta satır katlanır (devam satırı tek boşlukla başlar) → önce aç.
+    unfolded, cur = [], ''
+    for line in mf.splitlines():
+        if line.startswith(' '):
+            cur += line[1:]
+        else:
+            if cur:
+                unfolded.append(cur)
+            cur = line
+    if cur:
+        unfolded.append(cur)
+    for line in unfolded:
+        if not line.startswith('Name: '):
+            continue
+        name = line[6:].strip()
+        try:
+            raw_item = z.read(name)
+        except KeyError:
+            missing += 1
+            continue
+        want = _digest_for(unfolded, name)
+        got = base64.b64encode(hashlib.sha256(raw_item).digest()).decode()
+        if want and got == want:
+            ok += 1
+        else:
+            bad += 1
+    raw = open(path, 'rb').read()
+    has_v2 = struct.pack('<I', V2_ID) in raw and b'APK Sig Block 42' in raw
+    man = z.read('AndroidManifest.xml')
+    buf = bytearray(man)
+    _t, fhsize, _fs = struct.unpack_from('<HHI', buf, 0)
+    off = fhsize
+    base = offsets = flags = None
+    found = {}
+    while off < len(buf):
+        ctype, _hsize, csize = struct.unpack_from('<HHI', buf, off)
+        if not csize:
+            break
+        if ctype == 0x0001 and base is None:
+            base, offsets, flags = _pool(buf, off)
+        elif ctype == 0x0102:
+            _ns, name_idx = struct.unpack_from('<II', buf, off + 0x10)
+            nm, _ = _read_str(buf, base, offsets, flags, name_idx)
+            if nm == 'manifest':
+                a_start, a_size, a_count = struct.unpack_from('<HHH', buf, off + 0x18)
+                for i in range(a_count):
+                    a = off + 0x10 + a_start + i * a_size
+                    _ans, a_name, a_raw = struct.unpack_from('<III', buf, a)
+                    aname, _ = _read_str(buf, base, offsets, flags, a_name)
+                    if aname == 'versionCode':
+                        found['versionCode'] = struct.unpack_from('<I', buf, a + 16)[0]
+                    elif aname == 'versionName':
+                        found['versionName'] = _read_str(buf, base, offsets, flags, a_raw)[0]
+        off += csize
+    print('DOĞRULAMA: v1 bölüm ok=%d uyuşmazlık=%d eksik=%d · v2 blok=%s · %s'
+          % (ok, bad, missing, has_v2, found))
+    if bad or missing or not has_v2 or found.get('versionCode') != VERSION_CODE or found.get('versionName') != VERSION_NAME:
+        raise SystemExit('DOĞRULAMA BAŞARISIZ')
 
 
 if __name__ == '__main__':

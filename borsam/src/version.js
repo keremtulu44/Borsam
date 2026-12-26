@@ -1,8 +1,11 @@
 // Borsam Android/Web istemci sürüm sabitleri (P3).
-export const APP_VERSION = '7.4.0';
-export const APP_BUILD = 12;
-export const SCHEMA_VERSION = '2026-12-25.v4';
+export const APP_VERSION = '7.5.0';
+export const APP_BUILD = 13;
+export const SCHEMA_VERSION = '2026-12-25.v5';
 export const RELEASE_NOTES = {
+  v75p0: 'Ajan Konsolu: MCP bağlantısı, RTT/saat sapması, izin profili, son araç çağrıları (süre + çizim doğrulaması), guardrail olayları ve oturum özeti tek ekranda.',
+  v75p1: 'Ajan Sözleşmesi v7.5.0: sunucu aynı çağrıyı tekrar çalıştırmaz (dedupe), kör hata döngüsünü keser (stopRepeat), dakikalık bütçe uygular; her yanıt meta.transparency ve meta.budget taşır.',
+  v75p2: 'Görsel erişilebilirlik: koyu temada ikincil metin kontrastı AA üstü, rozet yazıları büyütüldü, uzun günlük satırları taşmaz, odak halkası grafik ekranında da görünür, safe-area ve reduced-motion desteği.',
   v74p0: 'Sessiz varsayılan yok: geçersiz timeframe/universe/preset açık hata döner. Çizimde piksel doğrulaması (ekran dışı Canvas2D), level için sağ eksende fiyat etiketi, bölgelerde %22 dolgu + ince kenar, rozet metni WCAG AA kontrastıyla çizilir.',
   v74p1: 'drawn/drawnNow ile canvasObjects ayrı sayaçlar; span (viewport/visible/candles) ve labelAnchor (axis/inside/auto) sıkı doğrulanır, dejenere geometri reddedilir; senaryo kutusu etiketleri çakışmadan yerleşir; capture metası viewport + ageThresholdMs taşır; tarama şeffaflığı (presetConfig, scoreBreakdown, tieGroup).',
   p0: 'TEK MOTOR: görünür ikinci çizim katmanı kaldırıldı; her öğe tek Vela nesnesi + kendi native etiketi (1 öğe = 1 geometri + 1 etiket, drawn == items.length).',

@@ -243,20 +243,20 @@ function cacheSet(key, value) {
   while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
 }
 
-async function fetchYahooJson(path, phoneCall = null) {
+async function fetchYahooJson(path, phoneCall = null, state = null) {
   if (!validateYahooPath(path)) throw new Error('Geçersiz Yahoo Finance yolu.');
   const url = `https://query1.finance.yahoo.com${path}`;
   const ua = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36';
   try {
     const res = await fetch(url, { headers: { 'User-Agent': ua, Accept: 'application/json' } });
-    if (res.ok) return await res.json();
+    if (res.ok) { if (state) state.via = 'yahoo'; return await res.json(); }
     throw new Error(`Yahoo HTTP ${res.status}`);
   } catch (err) {
     // Bulut edge IP engellenirse bağlı telefon köprüsü üzerinden dene!
     if (typeof phoneCall === 'function') {
       try {
         const res = await phoneCall('proxy_yahoo', { path }, 12_000);
-        if (res?.chart) return res;
+        if (res?.chart) { if (state) state.via = 'phone'; return res; }
       } catch { /* fallback başarısız */ }
     }
     throw err;
@@ -270,7 +270,9 @@ export async function getBars(query, tf = 'D', limit = 180, { phoneCall = null, 
   const lim = Math.min(800, Math.max(30, Number(limit) || 180));
   const cKey = `${asset.id}:${f}:${lim}`;
   const hit = cache.get(cKey);
-  if (hit && Date.now() - hit.at < CACHE_TTL && !fetchFn) return { asset, tf: f, bars: hit.bars };
+  if (hit && Date.now() - hit.at < CACHE_TTL && !fetchFn) {
+    return { asset, tf: f, bars: hit.bars, source: 'cache', cacheHit: true, cacheAgeMs: Date.now() - hit.at };
+  }
 
   const [interval, span, days] = FRAMES[f];
   const now = Date.now();
@@ -279,7 +281,8 @@ export async function getBars(query, tf = 'D', limit = 180, { phoneCall = null, 
   const from = Math.max(oldest, now - lim * span * stretch - 4 * DAY);
   const to = now + MIN;
   const mkPath = (sym) => `/v8/finance/chart/${encodeURIComponent(sym)}?interval=${interval}&period1=${Math.floor(from / 1000)}&period2=${Math.ceil(to / 1000)}&includePrePost=false`;
-  const grab = fetchFn ?? ((p) => fetchYahooJson(p, phoneCall));
+  const state = { via: null };
+  const grab = fetchFn ?? ((p) => fetchYahooJson(p, phoneCall, state));
 
   let bars = [];
   if (asset.synthetic === 'gram') {
@@ -291,7 +294,13 @@ export async function getBars(query, tf = 'D', limit = 180, { phoneCall = null, 
   }
   const finalBars = bars.slice(-lim);
   if (!fetchFn && finalBars.length) cacheSet(cKey, { at: Date.now(), bars: finalBars });
-  return { asset, tf: f, bars: finalBars };
+  // v7.5.0: veri kaynağı şeffaflığı (get_data_health + meta.source için).
+  return {
+    asset, tf: f, bars: finalBars,
+    source: fetchFn ? 'injected' : (state.via ?? 'yahoo'),
+    cacheHit: false,
+    cacheAgeMs: 0,
+  };
 }
 
 export async function getQuote(query, opts = {}) {

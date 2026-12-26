@@ -1,5 +1,6 @@
 // AI ajanları için kendinden açıklamalı HTTP kullanım kılavuzları (/llms.txt, /llms-full.txt, /guide, /openapi.json).
 import { WORKER_VERSION, APP_VERSION, APP_BUILD, SCHEMA_VERSION } from './lib/version.js';
+import { TRUST_PROTOCOL, AGENT_LIMITS } from './lib/agent.js';
 
 export function buildLlmsTxt(origin) {
   const base = origin || 'https://borsam-mcp.workers.dev';
@@ -10,14 +11,43 @@ export function buildLlmsTxt(origin) {
 - MCP Streamable HTTP: POST ${base}/mcp (JSON-RPC 2.0, Authorization: Bearer <TOKEN>)
 - REST API: ${base}/api/* (Authorization: Bearer <TOKEN>)
 - Tam Kılavuz (Markdown): GET ${base}/llms-full.txt
+- **Skill (tek istek)**: GET ${base}/skill.md → ne zaman kullanılır + güven protokolü (S1–S6) + 3 tarif
+- Makine-okunur sözleşme: GET ${base}/contract.json
 - Görsel HTML Kılavuz: GET ${base}/guide
 - OpenAPI 3.1 Şeması: GET ${base}/openapi.json
 - Sağlık & Telefon Durumu: GET ${base}/health
+- **Ajan Sözleşmesi (makine-okur JSON): GET ${base}/contract.json** — bütçe, dedupe/döngü eşikleri, hata kodları, yasaklar
 
 ## Çalışma Mantığı
-1. **Bulut araçları (7/24 — telefon kapalı olsa da çalışır):** search_assets, get_market_status, get_quote, get_candles, get_full_analysis, get_scorecard, get_support_resistance, get_structure, get_fvg, get_order_blocks, get_patterns, get_fibonacci, get_trendlines, scan_bist.
+1. **Bulut araçları (7/24 — telefon kapalı olsa da çalışır):** search_assets, get_market_status, get_quote, get_candles, get_full_analysis, get_scorecard, get_support_resistance, get_structure, get_fvg, get_order_blocks, get_patterns, get_fibonacci, get_trendlines, scan_bist, **get_data_health, get_session_digest, get_agent_contract**.
 2. **Telefon araçları (Borsam APK bağlı ve açık / split screen iken):** get_phone_status, open_asset, draw_layer, draw_custom_sketch, list_drawings, delete_drawings, undo_drawing, clear_drawings, capture_chart_image, get_watchlist, toggle_watchlist, manage_alerts.
 3. Yatırım tavsiyesi değildir; veriler Yahoo Finance kaynaklı gecikmeli verilerdir.
+
+## Ajan Sözleşmesi (v7.5.0 — zorunlu okuma)
+Güçlü bir ajanın sistem üzerinde "manipülasyon" yapmaması ve gereksiz iş üretmemesi için sunucu tarafında
+uygulanan kurallar (makine-okur hali: \`GET /contract.json\` veya \`get_agent_contract\`):
+
+- **İş bir kez yapılır (dedupe):** Aynı araç + aynı argüman 2 sn içinde (telefon komutlarında 8 sn) tekrar
+  çağrılırsa araç YENİDEN ÇALIŞTIRILMAZ; önceki sonuç \`meta.deduplicated:true\`, \`meta.dedupeReason\`
+  (\`recent_identical_call\` | \`mutation_cooldown\`) ve \`meta.cacheAgeMs\` ile döner. Telefon çizimi bu sayede
+  üst üste meşgul edilmez.
+- **Kör döngü biter (loop guard):** Aynı araç + aynı argüman 3 kez üst üste hata verirse 4. çağrı
+  \`{ok:false, code:"agent_loop_detected", stopRepeat:true}\` döner ve telefona hiç gitmez. Ajan argümanı
+  değiştirmeli ya da kullanıcıya durumu bildirmelidir.
+- **Dakikalık bütçe:** Yüksek maliyetli işler sınırlıdır (varsayılan: okuma 180, telefon 45, tarama 24 birim/dk).
+  Aşılırsa \`{ok:false, code:"budget_exceeded", errorInfo:{retryable:true, retryAfterMs}}\` döner. Her yanıt
+  \`meta.budget\` ile kalan bütçeyi gösterir; \`scan_bist\` 8 birimdir (dakikada 2-3 tarama yeterlidir).
+- **Kanıtlı sayı (no fabrication):** Her zarf \`meta.transparency\` taşır:
+  \`{numbersFrom:"tool_output", adviceGiven:false, disclaimer, delayed, dataQuality, scoringProfile, evidence:{tool, symbol, timeframe, asOf, barsUsed}}\`.
+  Ajan bir sayıyı raporlarken bu kanıt bloğunu kullanmalı; \`evidence.asOf\` ve \`delayed\` aktarılmalıdır.
+- **Veri dürüstlüğü:** \`get_data_health(symbol)\` → \`{reliability:{score,level,caveats[]}, analyzable, volume.complete, gaps, freshness}\`.
+  \`analyzable:false\` ise ajan sayısal yorum YAPMAMALI, \`caveats[]\` alanını kullanıcıya aktarmalıdır.
+- **Denetim izi:** \`get_session_digest\` oturumdaki tüm çağrıları, hata kodlarını, çizim/doğrulama sayılarını,
+  guardrail olaylarını ve \`suggestions[]\` listesini döner. İş bitince çağırın; kullanıcıya "ne yaptım" özeti budur.
+- **Yasaklar:** fiyat/RSI/hacim uydurmak, aynı başarısız çağrıyı argümanı değiştirmeden tekrarlamak, telefon
+  bağlı değilken çizim/ekran görüntüsü istemek, al/sat/tut tavsiyesi ya da garanti getiri ifadesi kullanmak.
+- **Hata taksonomisi:** Her hata \`errorInfo:{code, retryable, retryAfterMs, stopRepeat, guidance}\`
+  taşır. \`retryable:false\` olan çağrı AYNEN tekrarlanmaz; \`guidance\` alanındaki düzeltme yapılır.
 
 ## İstemci Uyumluluğu (Önemli)
 - **Cloudflare 1010 istisnası (D5):** Browser Integrity Check, Python \`urllib\` gibi varsayılan UA gönderen istemcileri \`HTTP 403 / error_code 1010 (browser_signature_banned)\` ile engelleyebilir. Geçici çözüm: \`User-Agent: curl/8.5.0\` veya uygulama adınızı içeren açık bir UA. Kalıcı çözüm: Cloudflare dashboard → Security → WAF → Custom Rules / Browser Integrity Check ayarında \`(http.request.uri.path eq "/mcp" or starts_with(http.request.uri.path, "/api/"))\` için BIC/Managed Challenge muafiyeti (Skip) kuralı tanımlayın; Worker'a ulaşmadan oluştuğu için JSON-RPC zarfına dönüşmez.
@@ -74,6 +104,34 @@ curl -X POST ${base}/mcp \\
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_full_analysis","arguments":{"symbol":"THYAO","timeframe":"D"}}}'
 \`\`\`
 
+## v7.5.0 Ajan Sözleşmesi — çalışan örnekler
+\`\`\`bash
+# 1) Sözleşmeyi bir kez oku (araç maliyeti, bütçe, hata kodları, yasaklar)
+curl -s ${base}/contract.json | head -60
+
+# 2) Sayı uydurmadan önce verinin güvenilirliğini denetle
+curl -s -X POST ${base}/mcp -H "Authorization: Bearer <TOKEN>" -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_data_health","arguments":{"symbol":"THYAO","timeframe":"D"}}}'
+
+# 3) Aynı çağrıyı 2 sn içinde tekrarlamak yeni iş üretmez (meta.deduplicated:true)
+curl -s -X POST ${base}/mcp -H "Authorization: Bearer <TOKEN>" -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_full_analysis","arguments":{"symbol":"THYAO"}}}'
+
+# 4) İş bitince denetim izi
+curl -s -X POST ${base}/mcp -H "Authorization: Bearer <TOKEN>" -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_session_digest","arguments":{}}}'
+\`\`\`
+
+**Yanıt zarfı (her araç):** \`{ok, data, meta, warnings, error, errorInfo?, structuredContent?}\`.
+MCP 2025-06-18 istemcileri için her çağrı sonucu \`structuredContent\` alanında AYNI zarfı taşır;
+\`tools/list\` her araçta \`title\`, \`annotations\` (\`readOnlyHint\`/\`destructiveHint\`/\`idempotentHint\`/\`openWorldHint\`) ve \`outputSchema\` döner.
+
+**Guardrail örnekleri:**
+- \`meta.deduplicated:true, dedupeReason:"recent_identical_call"\` → önceki sonucu kullan, yeni istek atma.
+- \`{ok:false, code:"agent_loop_detected", stopRepeat:true}\` → aynı hatalı çağrı 3 kez tekrarlandı; argümanı değiştir veya dur.
+- \`{ok:false, code:"budget_exceeded", errorInfo:{retryAfterMs:41234}}\` → bekle; \`meta.budget.remaining\` kalanı gösterir.
+- \`get_data_health.reliability.level === "low"\` → sayısal yorum yapma, \`caveats[]\` aktar.
+
 ## Sade REST Uçları (Token ile)
 - GET ${base}/api/search?q=THYAO
 - GET ${base}/api/status
@@ -100,6 +158,77 @@ curl -X POST ${base}/mcp \\
 `;
 }
 
+/**
+ * v7.5.0: dışarıdaki bir ajanın tek HTTP isteğiyle alabileceği "skill" paketi.
+ * MCP yürütme katmanı olarak kalır; bu belge ne zaman/nasıl kullanılacağını ve
+ * güven protokolünü (S1–S6) taşır. Yeni yetki vermez: mevcut uçların özetidir.
+ */
+export function buildSkillMd(origin) {
+  const base = origin || 'https://borsam-mcp.workers.dev';
+  const steps = TRUST_PROTOCOL.steps.map((st) => `- **${st.id}** — ${st.rule}`).join('\n');
+  return `# Skill: borsam-teknik-analiz (v${WORKER_VERSION} · şema ${SCHEMA_VERSION})
+
+> BIST/emtia/döviz için teknik analiz, tarama ve telefon grafiğine çizim. Sayı üretmez,
+> var olan analiz motorunun çıktısını kanıtıyla sunar.
+
+## Ne zaman kullanılır
+- Kullanıcı bir BIST hissesi/endeksi/emtia/döviz için teknik yorum, destek-direnç, formasyon,
+  fibonacci, piyasa yapısı ya da "hangi hisseler öne çıkıyor" taraması istediğinde.
+- Kullanıcının telefonunda Borsam açık ve grafik çizimi/ekran görüntüsü isteniyorsa (telefon köprüsü).
+
+## Ne zaman kullanılmaz
+- Yatırım tavsiyesi, al/sat sinyali, garanti getiri beklendiğinde (sistem bunu üretmez).
+- Haber/temel analiz, portföy takibi veya borsa dışı veri gerektiğinde.
+
+## Bağlantı
+- MCP: POST ${base}/mcp · header \`Authorization: Bearer <MCP_TOKEN>\` (JSON-RPC 2.0)
+- Sözleşme (makine-okunur): GET ${base}/contract.json · Kılavuz: GET ${base}/llms-full.txt
+- Sağlık/sürüm: GET ${base}/health · Sürüm geçmişi: GET ${base}/changelog
+
+## Güven protokolü (zorunlu, sözleşme: ${TRUST_PROTOCOL.version})
+${steps}
+
+İlke: **bir sinyal, ölçtüğünden daha güçlü bir hüküm bildirmez.**
+Analiz sayıları **sembol + zaman dilimi + asOf** ile anılır (\`meta.claim.citation\`); asOf yoksa
+iddia "zamansız" sayılır (\`missing_asof\`) ve aktarılmamalıdır.
+Çizim (\`draw_layer\`, \`draw_custom_sketch\`) ve ekran görüntüsü (\`capture_chart_image\`) sunumdur:
+\`verified: true\` yalnızca "nesne ekrana çizildi" demektir; seviyenin doğruluğunu **ölçmez**.
+Çizimler sembol + zaman dilimine özeldir; 15dk çizimi günlük grafik için kanıt sayılmaz.
+
+## Tarifler
+1. **Tek hisse incelemesi**
+   \`search_assets\` → \`get_quote\` → \`get_full_analysis\` → (istenirse) \`get_support_resistance\`
+   → telefon bağlıysa \`get_phone_status\` → \`open_asset\` → \`draw_layer\` → \`capture_chart_image\`
+   → özet: skor, seviyeler (asOf ile), risk notu, "çizim sunumdur" bilgisi.
+2. **Fırsat taraması**
+   \`scan_bist(universe="bist50", preset="all")\` → skor/RSI/hacimle süz → ilk 5 aday için
+   \`get_full_analysis\` → gerekçeli liste. Dakikada 1-2 tarama yeterli (bütçe).
+3. **Grafik sunumu (telefon)**
+   \`get_phone_status\` → bağlı değilse kullanıcıyı yönlendir → \`open_asset(symbol, timeframe)\`
+   → \`draw_layer("destek"|"yapi"|"plan")\` → \`list_drawings\` ile teyit → \`capture_chart_image\`.
+   Aynı kareyi tekrar almayın: \`redundant: true\` yeni kanıt değildir.
+
+## Araç grupları (29)
+- Analiz: search_assets, get_market_status, get_quote, get_candles, get_full_analysis, get_scorecard,
+  get_support_resistance, get_structure, get_fvg, get_order_blocks, get_patterns, get_fibonacci,
+  get_trendlines, scan_bist
+- Ajan/denetim: get_data_health, get_session_digest, get_agent_contract
+- Telefon/grafik: get_phone_status, open_asset, draw_layer, draw_custom_sketch, list_drawings,
+  delete_drawings, undo_drawing, clear_drawings, capture_chart_image
+- Kişisel: get_watchlist, toggle_watchlist, manage_alerts
+
+## Limitler
+- Dakikalık bütçe (maliyet birimi): okuma ${AGENT_LIMITS.readCostPerMinute} · telefon ${AGENT_LIMITS.phoneCostPerMinute} · tarama ${AGENT_LIMITS.scanCostPerMinute}
+- Aynı araç+girdi ${AGENT_LIMITS.readReuseMs} ms içinde tekrar çalışmaz (meta.deduplicated).
+- Telefonu değiştiren komutlar ${AGENT_LIMITS.mutationCooldownMs} ms cooldown.
+- Aynı hatalı çağrı ${AGENT_LIMITS.failureLoopThreshold} kez → agent_loop_detected + stopRepeat.
+
+## Çıktı sözleşmesi
+Her yanıt: \`ok\`, \`data\`, \`meta\`, \`warnings\`, \`error\`. \`meta.claim\` bu yanıtın hangi iddiayı
+taşıyabildiğini söyler (canSay / cannotSay); \`meta.transparency.adviceGiven\` daima \`false\`.
+Uygulama sürümü: ${APP_VERSION} (build ${APP_BUILD}).
+`;
+}
 export function buildOpenApi(origin) {
   const base = origin || 'https://borsam-mcp.workers.dev';
   return {
@@ -117,9 +246,12 @@ export function buildOpenApi(origin) {
     },
     security: [{ bearerAuth: [] }],
     paths: {
-      '/health': { get: { summary: 'Sağlık, sürüm ve telefon bağlantı durumu', security: [], responses: { 200: { description: 'OK' } } } },
+      '/health': { get: { summary: 'Sağlık, sürüm, ajan sözleşmesi ve telefon bağlantı durumu', security: [], responses: { 200: { description: 'OK' } } } },
+      '/contract.json': { get: { summary: 'Makine-okur ajan sözleşmesi (bütçe, dedupe, hata kodları, yasaklar)', security: [], responses: { 200: { description: 'Sözleşme JSON' } } } },
       '/llms.txt': { get: { summary: 'AI ajanlar için kısa giriş kılavuzu', security: [], responses: { 200: { description: 'text/plain' } } } },
       '/llms-full.txt': { get: { summary: 'AI ajanlar için tam kılavuz', security: [], responses: { 200: { description: 'text/markdown' } } } },
+      '/skill.md': { get: { summary: 'HTTP ile istenebilen skill paketi (ne zaman kullanılır + güven protokolü + tarifler)', security: [], responses: { 200: { description: 'text/markdown' } } } },
+      '/changelog': { get: { summary: 'Sürüm geçmişi', security: [], responses: { 200: { description: 'JSON' } } } },
       '/mcp': { post: { summary: 'MCP Streamable HTTP JSON-RPC 2.0 uç noktası', responses: { 200: { description: 'JSON-RPC yanıtı' } } } },
       '/api/search': { get: { summary: '630+ varlıkta arama', parameters: [{ name: 'q', in: 'query', required: true, schema: { type: 'string' } }], responses: { 200: { description: 'Sonuç listesi' } } } },
       '/api/status': { get: { summary: 'BIST seans + telefon durumu', responses: { 200: { description: 'Durum JSON' } } } },
@@ -148,7 +280,7 @@ export function buildGuideHtml(origin) {
 <h1>Borsam v7 Hibrit MCP Sistemi <span class="pill">v${WORKER_VERSION}</span></h1>
 <p class="sub">Bulut 7/24 Teknik Analiz + BIST 30/50 Tarama + Android Telefon Canlı Grafik Köprüsü (Uygulama v${APP_VERSION} · Derleme ${APP_BUILD})</p>
 <div class="card"><span class="pill">HIZLI LİNKLER</span>
-<p><a href="/health">/health</a> · <a href="/llms.txt">/llms.txt</a> · <a href="/llms-full.txt">/llms-full.txt</a> · <a href="/openapi.json">/openapi.json</a></p>
+<p><a href="/health">/health</a> · <a href="/llms.txt">/llms.txt</a> · <a href="/llms-full.txt">/llms-full.txt</a> · <a href="/openapi.json">/openapi.json</a> · <a href="/contract.json">/contract.json</a></p>
 <p>MCP Ucu: <code>POST ${esc(base)}/mcp</code><br>Telefon Köprüsü: <code>wss://${esc(base.replace(/^https?:\/\//, ''))}/ws/phone</code></p></div>
 <div class="card"><h2>Claude / Cursor / MCP İstemci Ayarı</h2>
 <pre>${esc(JSON.stringify({ mcpServers: { borsam: { type: 'http', url: `${base}/mcp`, headers: { Authorization: 'Bearer <MCP_TOKEN>' } } } }, null, 2))}</pre></div>
