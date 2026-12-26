@@ -355,6 +355,9 @@ export async function getQuote(query, opts = {}) {
     volume: lastBar.volume ?? 0,
     open: round(lastBar.open),
     asOf,
+    // v7.5.1: atıf tutarlılığı — quote canlı barın AÇILIŞ anını taşır (veri o andan beri geçerli).
+    asOfConvention: 'live_bar_open',
+    asOfSource: 'yahoo_live_bar',
     live: live.live,
     lastBarTime: asOf,
     lastBarClosedAt,
