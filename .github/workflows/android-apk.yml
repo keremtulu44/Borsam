@@ -38,12 +38,19 @@ jobs:
           echo "ANDROID_SDK_ROOT=$HOME/android-sdk" >> "$GITHUB_ENV"
           echo "ANDROID_HOME=$HOME/android-sdk" >> "$GITHUB_ENV"
 
-      - name: Lisanslar + platform/build-tools (android-37)
+      - name: Lisans kabulü
+        continue-on-error: true
+        run: yes | sdkmanager --licenses > /dev/null 2>&1 || true
+
+      - name: Platform + build-tools kur (android-36 stable)
         run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager "platform-tools" "platforms;android-37" "build-tools;37.0.0" \
-            || sdkmanager --channel=3 "platform-tools" "platforms;android-37" "build-tools;37.0.0"
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
           sdkmanager --list_installed | grep -E "platforms|build-tools" || true
+
+      - name: CI kopyasında SDK 37 -> 36 (preview SDK CI'da yok; minSdk aynı)
+        run: |
+          sed -i 's/compileSdkVersion = 37/compileSdkVersion = 36/; s/targetSdkVersion = 37/targetSdkVersion = 36/' android/variables.gradle
+          grep -E "compileSdkVersion|targetSdkVersion" android/variables.gradle
 
       - name: Web derle + Capacitor sync
         working-directory: borsam
