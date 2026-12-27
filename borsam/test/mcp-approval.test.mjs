@@ -15,7 +15,7 @@ function makeClient(handlers, options = {}) {
   const ws = fakeWs();
   const client = new McpBridgeClient({
     asyncApproval: true,
-    getConfig: () => ({ permission: 'full' }),
+    getConfig: () => ({ permission: 'chart_alert' }),
     getCommandContext: () => ({ symbol: 'BIST:THYAO', timeframe: 'D', scopeKey: 'BIST:THYAO#D' }),
     handlers,
     ...options,
@@ -25,17 +25,37 @@ function makeClient(handlers, options = {}) {
 
 const command = (id = 'r1', method = 'draw_layer', params = { layer: 'trend' }) => JSON.stringify({ type: 'cmd', id, method, params });
 
-test('MCP mutating command returns approval_required before handler and full permission is not a bypass', async () => {
+test('full profile executes MCP mutations immediately without an approval card or handshake', async () => {
   let calls = 0;
-  const { client, ws } = makeClient({ draw_layer: async () => { calls += 1; return { ok: true, drawn: 1 }; } });
-  const started = Date.now();
+  let proposalCards = 0;
+  const { client, ws } = makeClient({
+    draw_layer: async () => { calls += 1; return { ok: true, drawn: 1 }; },
+  }, {
+    getConfig: () => ({ permission: 'full' }),
+    asyncApproval: false,
+    requireApprovalHandshake: true,
+    onProposal: () => { proposalCards += 1; },
+  });
   await client.handleMessage(ws, command());
-  assert.equal(calls, 0);
+  assert.equal(calls, 1, 'full yetkide handler onay beklemeden çalışmalı');
+  assert.equal(proposalCards, 0);
+  assert.equal(client.listProposals().length, 0);
   assert.equal(ws.sent[0].ok, true);
-  assert.equal(ws.sent[0].result.status, 'approval_required');
-  assert.equal(ws.sent[0].result.mutationApplied, false);
-  assert.equal(ws.sent[0].result.commandId, 'r1');
-  assert.ok(Date.now() - started < 1000, 'approval beklerken 17 sn timeout oluşmamalı');
+  assert.equal(ws.sent[0].result.ok, true);
+  assert.equal(ws.sent[0].result.drawn, 1);
+  assert.equal(ws.sent[0].result.status, undefined);
+});
+
+test('full profile still fails closed for an unknown MCP method', async () => {
+  let calls = 0;
+  const { client, ws } = makeClient({
+    draw_layer: async () => { calls += 1; return { ok: true }; },
+  }, { getConfig: () => ({ permission: 'full' }) });
+  await client.handleMessage(ws, command('unknown', 'not_a_real_method', {}));
+  assert.equal(calls, 0);
+  assert.equal(ws.sent[0].ok, false);
+  assert.match(ws.sent[0].error, /Desteklenmeyen komut/);
+  assert.equal(client.listProposals().length, 0);
 });
 
 test('MCP approval checks scope, executes once and correlates async result', async () => {

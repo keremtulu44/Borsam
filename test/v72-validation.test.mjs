@@ -388,7 +388,7 @@ test('P2: barsAvailable aktif timeframe\'e göre doğrulanır; eksik channel nee
   assert.ok(ps.body.barsAvailable > 0);
 });
 
-test('P3: sürüm ve gözlemlenebilirlik alanları tüm uçlarda ayrı ve tutarlı (v7.3.0 / build 18 / schema 2026-12-26.v7)', async () => {
+test('P3: sürüm ve gözlemlenebilirlik alanları tüm uçlarda ayrı ve tutarlı (v7.3.0 / build 19 / schema 2026-12-26.v7)', async () => {
   const env = makeEnv();
   assert.equal(MCP_TOOLS.length, 40);
   const h = await worker.fetch(new Request(`${BASE}/health`), env);
@@ -396,7 +396,7 @@ test('P3: sürüm ve gözlemlenebilirlik alanları tüm uçlarda ayrı ve tutarl
   assert.equal(hj.version, WORKER_VERSION);
   assert.equal(hj.workerVersion, '7.7.0');
   assert.equal(hj.appVersion, '7.7.0');
-  assert.equal(hj.build, 18);
+  assert.equal(hj.build, 19);
   assert.equal(hj.schemaVersion, '2026-12-26.v7');
   assert.ok(Array.isArray(hj.changelog) && hj.changelog.length >= 2);
   assert.ok(hj.releaseNotes && hj.releaseNotes.p0 && hj.releaseNotes.p1 && hj.releaseNotes.p2 && hj.releaseNotes.p3);
@@ -404,20 +404,20 @@ test('P3: sürüm ve gözlemlenebilirlik alanları tüm uçlarda ayrı ve tutarl
   const init = await handleMcpJsonRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }, { role: 'full' });
   assert.equal(init.result.serverInfo.version, '7.7.0');
   assert.equal(init.result.serverInfo.appVersion, '7.7.0');
-  assert.equal(init.result.serverInfo.build, 18);
+  assert.equal(init.result.serverInfo.build, 19);
   assert.equal(init.result.serverInfo.schemaVersion, '2026-12-26.v7');
 
   const st = await callTool(env, 'get_market_status', {});
   assert.equal(st.body.version, '7.7.0');
   assert.equal(st.body.workerVersion, '7.7.0');
   assert.equal(st.body.appVersion, '7.7.0');
-  assert.equal(st.body.build, 18);
+  assert.equal(st.body.build, 19);
   assert.equal(st.body.schemaVersion, '2026-12-26.v7');
 
   const ps = await callTool(env, 'get_phone_status', {});
   assert.equal(ps.body.workerVersion, '7.7.0');
   assert.equal(ps.body.phoneAppVersion, '7.7.0');
-  assert.equal(ps.body.phoneBuild, 18);
+  assert.equal(ps.body.phoneBuild, 19);
   assert.equal(ps.body.phoneSchemaVersion, '2026-12-26.v7');
   assert.equal(ps.body.rttMs, 42);
 });
@@ -437,20 +437,20 @@ test('Audit: PhoneRelay ping->pong RTT ve clockSkew saklar ve /internal/status �
   await relay.webSocketMessage(fakeWs, JSON.stringify({
     type: 'ping', clientSentAt: sentAt, foreground: true, permissions: 'full',
     activeAsset: { symbol: 'BIST:THYAO', timeframe: '15', barsAvailable: 80 },
-    appVersion: '7.7.0', build: 18, schemaVersion: '2026-12-26.v7',
+    appVersion: '7.7.0', build: 19, schemaVersion: '2026-12-26.v7',
   }));
   assert.equal(sent.length, 1);
   assert.equal(sent[0].type, 'pong');
   assert.equal(sent[0].clientSentAt, sentAt);
   assert.ok(Number.isFinite(sent[0].serverAt));
-  assert.equal(att.build, 18);
+  assert.equal(att.build, 19);
   assert.equal(att.schemaVersion, '2026-12-26.v7');
   assert.equal(att.activeAsset.timeframe, '15');
   assert.equal(att.activeAsset.barsAvailable, 80);
 
   const stRes = await relay.fetch(new Request('https://relay.internal/internal/status'));
   const stJson = await stRes.json();
-  assert.equal(stJson.build, 18);
+  assert.equal(stJson.build, 19);
   assert.equal(stJson.schemaVersion, '2026-12-26.v7');
   assert.equal(stJson.activeAsset.timeframe, '15');
 });

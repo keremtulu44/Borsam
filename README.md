@@ -1,6 +1,6 @@
-# Borsam v7.7.0 / Build 18 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
+# Borsam v7.7.0 / Build 19 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
 
-Bu klasör, **Borsam v7.7.0** (build 18, şema `2026-12-26.v7`) için **7/24 çalışan bulut MCP sunucusu + telefon WebSocket köprüsüdür**. Sürümün ana hedefi: **güçlü bir ajana güvenli, öngörülebilir ve manipülasyonsuz bir araç yüzeyi** vermek (ajan sözleşmesi + bütçe/tekrar/döngü korumaları) ve **Ajan Konsolu** ile telefonda şeffaf denetim.
+Bu klasör, **Borsam v7.7.0** (build 19, şema `2026-12-26.v7`) için **7/24 çalışan bulut MCP sunucusu + telefon WebSocket köprüsüdür**. Sürümün ana hedefi: **güçlü bir ajana güvenli, öngörülebilir ve manipülasyonsuz bir araç yüzeyi** vermek (ajan sözleşmesi + bütçe/tekrar/döngü korumaları) ve **Ajan Konsolu** ile telefonda şeffaf denetim.
 
 > **Dağıtım kuralı (yeni sistem):** Her sürümün çıktısı **iki yerde birden** durur — **GitHub Releases** (APK + kaynak zip + worker zip, sha256 listesiyle) ve **Google Drive** (aynı dosyalar). Drive tek başına yeterli sayılmaz; GitHub'da sürüm etiketi + asset yoksa sürüm "yayınlanmış" kabul edilmez.
 
@@ -9,7 +9,7 @@ Bu klasör, **Borsam v7.7.0** (build 18, şema `2026-12-26.v7`) için **7/24 ça
 - **Veri zinciri:** Uygulama mum/kota isteklerinde Worker REST → TradingView beslemesi → Yahoo → son iyi önbellek sırasını kullanır; ETag ile değişmeyen seriler 304 döner.
 - **Analiz ve tarama:** `get_full_analysis`, skor kartı, destek/direnç ve `scan_bist` ortak 220 barlık temiz seri ve `full-v2` skor profilini kullanır. Tarama zaman dilimi, preset eşikleri ve filtre sınırları yanıtta açıklanır.
 - **Kullanıcı durumu ve alarmlar:** İzleme listesi, alarmlar, son varlıklar, görünüm ayarları ve Pine kütüphanesi token/anahtar içermeden Worker Durable Object'te yedeklenir; kaçırılmış alarm olayları ayrı uçtan okunabilir.
-- **Sürüm kimliği:** Worker ve uygulama `7.7.0`, build `18`, şema `2026-12-26.v7`; kök ve uygulama `package-lock.json` dosyaları da aynı sürümü taşır.
+- **Sürüm kimliği:** Worker ve uygulama `7.7.0`, build `19`, şema `2026-12-26.v7`; kök ve uygulama `package-lock.json` dosyaları da aynı sürümü taşır.
 
 ## 26.12.2026 v7.5.1 Sürümü (Dış test bulguları: çizim iddiası = ölçülen nesne sayısı)
 

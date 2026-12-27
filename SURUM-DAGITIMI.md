@@ -10,7 +10,7 @@ Tek kaynak: `src/lib/version.js` (worker) + `borsam/src/version.js` (uygulama) +
 | Alan | Şu anki değer |
 |---|---|
 | Sürüm | `7.7.0` |
-| Build (versionCode) | `18` |
+| Build (versionCode) | `19` |
 | Şema | `2026-12-26.v7` |
 | Ajan sözleşmesi | `2026-12-26.a4` (`/contract.json`) |
 | Skor profili | `full-v2` (legacy `full-v1`) |

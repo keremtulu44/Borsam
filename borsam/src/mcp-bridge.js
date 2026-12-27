@@ -695,7 +695,10 @@ export class McpBridgeClient {
     }
 
     const classification = classifyOperation({ method: msg.method, params: msg.params ?? {} });
-    if (classification.mutating) {
+    // Tam Kontrol, kullanıcının MCP ajanına verdiği açık yetkilendirmedir.
+    // Bu profilde mutating komutlar onay kartı/proposal oluşturmadan doğrudan
+    // çalıştırılır. Diğer profillerde async approval fail-closed kalır.
+    if (classification.mutating && perm !== 'full') {
       if (!this.asyncApproval || (this.requireApprovalHandshake && this.serverApprovalProtocol !== APPROVAL_PROTOCOL_VERSION)) {
         const note = 'approval_unsupported: Telefon async approval kanalı etkin değil veya sürüm eşleşmiyor; mutating komut çalıştırılmadı.';
         this.pushLog({ method: msg.method, tool: msg.method, ok: false, ms: 0, note, code: 'approval_unsupported' });

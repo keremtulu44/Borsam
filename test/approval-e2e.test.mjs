@@ -79,7 +79,8 @@ test('P0 end-to-end: approval_required → app approval → relay correlated app
         return { ok: true, cleared: 2, drawn: 0, rendered: 0 };
       },
     },
-    getConfig: () => ({ permission: 'full' }),
+    // Worker rolü full iken uygulama approval akışını chart_alert ile sınar.
+    getConfig: () => ({ permission: 'chart_alert' }),
     getCommandContext: () => ({ symbol: 'BIST:THYAO', timeframe: 'D', scopeKey: 'BIST:THYAO#D' }),
   });
   const sessionId = 'e2e-session';
@@ -146,7 +147,7 @@ test('P0 end-to-end: expiry and socket close never produce a mutation', async ()
   bridge = new McpBridgeClient({
     asyncApproval: true,
     handlers: { clear_drawings: async () => { handlerCalls += 1; return { ok: true }; } },
-    getConfig: () => ({ permission: 'full' }),
+    getConfig: () => ({ permission: 'chart_alert' }),
     getCommandContext: () => ({ symbol: 'BIST:THYAO', timeframe: 'D', scopeKey: 'BIST:THYAO#D' }),
   });
   const sessionId = 'e2e-close-session';
@@ -185,7 +186,7 @@ test('P0 relay expires an unapproved proposal at TTL without executing it', asyn
   bridge = new McpBridgeClient({
     asyncApproval: true,
     handlers: { clear_drawings: async () => { handlerCalls += 1; return { ok: true }; } },
-    getConfig: () => ({ permission: 'full' }),
+    getConfig: () => ({ permission: 'chart_alert' }),
     getCommandContext: () => ({ symbol: 'BIST:THYAO', timeframe: 'D', scopeKey: 'BIST:THYAO#D' }),
   });
   const response = await relay.fetch(new Request('https://relay.internal/internal/call', {

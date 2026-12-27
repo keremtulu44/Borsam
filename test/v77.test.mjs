@@ -69,7 +69,7 @@ test('v7.7 /api/status: sürüm + BIST seans durumu taşır', async () => {
   const body = await res.json();
   assert.equal(body.ok, true);
   assert.equal(body.version, '7.7.0');
-  assert.equal(body.build, 18);
+  assert.equal(body.build, 19);
   assert.equal(body.minCompatAppVersion, '7.0');
   assert.ok(body.bist && typeof body.bist.open === 'boolean');
 });
