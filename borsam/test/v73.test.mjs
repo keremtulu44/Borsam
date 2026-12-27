@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  AutoDraw, normalizeSketch, mergeZoneBands, verifySameFrameObjects, paintVectorObject,
+  AutoDraw, normalizeSketch, mergeZoneBands, verifySameFrameObjects, paintVectorObject, computeScreenGeometry,
   velaTextOf, LABEL_POSITIONS, TOP_Z_INDEX,
 } from '../src/draw.js';
 
@@ -195,6 +195,21 @@ test('v7.3.0 P1: destek bantları örtüşünce TEK kutuya birleşir (E2)', () =
   const band = merged.find((z) => z.low === 310);
   assert.equal(band.high, 315);
   assert.equal(band.touches, 5);
+});
+
+test('v7.3.0 P1: katman metni extra.text ile offscreen geometri ve boyamada korunur', () => {
+  const bars = makeBars(80);
+  const { proj } = fakeChart(bars);
+  const geom = computeScreenGeometry({
+    type: 'text',
+    anchors: [{ time: bars[40].time, price: 300 }],
+    style: {},
+    extra: { text: { value: 'YT', color: '#10b981', hAlign: 'center' } },
+  }, proj, bars, { from: bars[0].time, to: bars.at(-1).time });
+  assert.equal(geom.text?.value, 'YT');
+  assert.ok(geom.bbox.w > 0 && geom.bbox.h > 0);
+  const result = paintVectorObject(ctxStub(), geom);
+  assert.ok(result.ops > 0, 'extra.text görülmezse 0 px raporlanırdı');
 });
 
 test('v7.3.0 P1: boş metinli note çizilmez ("Not" yazısı yok) ve paintVectorObject boş etikette 0 op döner', () => {
