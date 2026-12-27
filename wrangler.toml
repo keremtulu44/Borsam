@@ -2,6 +2,9 @@ name = "borsam-mcp"
 main = "src/index.js"
 compatibility_date = "2026-04-01"
 
+# Branch preview builds use wrangler preview; production settings stay at top level.
+[previews]
+
 [observability]
 enabled = true
 
@@ -21,3 +24,9 @@ new_sqlite_classes = ["PhoneRelay"]
 #   TV_CHARTDATA_URL -> (Opsiyonel, v7.7) TV mum halkası için UDF grafik verisi uç adresi.
 #                       Tanımlı değilse /api/tv/candles 503 tv_not_configured döner ve
 #                       istemci zinciri Yahoo'ya düşer. /api/tv/quote her durumda çalışır.
+
+# Previews do not inherit production bindings. Give each preview its own
+# Durable Object namespace while keeping the same class and binding name.
+[[previews.durable_objects.bindings]]
+name = "PHONE_RELAY"
+class_name = "PhoneRelay"
