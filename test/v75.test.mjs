@@ -216,6 +216,18 @@ test('AGENT-C7: get_data_health veri güvenilirliğini dürüst raporlar', async
   const missing = parse(await runTool('get_data_health', {}, { role: 'readonly', fetchFn: okFetch, phoneStatus: async () => ({}), sessionId: 'c7d' }));
   assert.equal(missing.ok, false);
   assert.equal(missing.code, 'invalid_value');
+
+  const unavailable = parse(await runTool('get_data_health', { symbol: 'THYAO' }, {
+    role: 'readonly', fetchFn: async () => { throw new Error('Yahoo unavailable'); },
+    phoneStatus: async () => ({}), sessionId: 'c7-unavailable',
+  }));
+  assert.equal(unavailable.ok, false);
+  assert.equal(unavailable.code, 'data_unavailable');
+  assert.equal(unavailable.errorInfo.code, 'data_unavailable');
+  assert.equal(unavailable.errorInfo.retryable, true);
+
+  const healthTool = MCP_TOOLS.find((tool) => tool.name === 'get_data_health');
+  assert.deepEqual(Object.keys(healthTool.inputSchema.properties), ['symbol', 'timeframe', 'asOfBar', 'asOfTime']);
 });
 
 test('AGENT-C8: get_session_digest denetim izini ve önerileri verir (asla dedupe edilmez)', async () => {

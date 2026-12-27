@@ -14,12 +14,29 @@ import { AssistantActionService, ProposalStore } from './assistant-actions.js';
 let nativePromise = null;
 let nativePlugin = null;
 
+// Capacitor plugin proxy'leri thenable'dır: Promise, iade edilen proxy'nin `then`
+// metodunu bir native plugin çağrısı gibi assimilate eder. Bu da nativeBridge()
+// promise'inin çözülmemesine ve connect()'in WebSocket açmadan beklemesine yol açar.
+// Promise'e yalnız then içermeyen, bilinen plugin metodlarını forward eden bir facade veririz.
+function nativeBridgeFacade(plugin) {
+  if (!plugin) return null;
+  return {
+    start: (...args) => plugin.start(...args),
+    updateStatus: (...args) => plugin.updateStatus(...args),
+    stop: (...args) => plugin.stop(...args),
+    addListener: (...args) => plugin.addListener(...args),
+  };
+}
+
 /** Native McpBridge plugin'i (yalnız APK'da; tarayıcı/Node'da null). Bir kez yüklenir. */
 export function nativeBridge() {
   if (!isApp) return Promise.resolve(null);
-  if (nativePlugin) return Promise.resolve(nativePlugin);
+  if (nativePlugin) return Promise.resolve(nativeBridgeFacade(nativePlugin));
   nativePromise ??= import('@capacitor/core')
-    .then((m) => { nativePlugin = m.registerPlugin('McpBridge'); return nativePlugin; })
+    .then((m) => {
+      nativePlugin = m.registerPlugin('McpBridge');
+      return nativeBridgeFacade(nativePlugin);
+    })
     .catch(() => null);
   return nativePromise;
 }
@@ -89,11 +106,21 @@ export function mcpConfigJson(baseUrl, token = '<MCP_TOKEN>') {
   }, null, 2);
 }
 
+function settleNativeCall(promise, timeoutMs) {
+  let timer;
+  const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); });
+  return Promise.race([
+    Promise.resolve(promise).catch(() => null),
+    timeout,
+  ]).finally(() => clearTimeout(timer));
+}
+
 export class McpBridgeClient {
   constructor({
     handlers, onState = () => {}, onCommand = null, onProposal = null,
     getConfig = () => ({}), getCommandContext = () => ({}), asyncApproval = false,
     requireApprovalHandshake = false, now = () => Date.now(), commandTimeoutMs = 45_000,
+    connectionTimeoutMs = 15_000, nativeBridgeTimeoutMs = 3_000,
     transactionManager = null, getTransactionOptions = null, approvedOperationExecutor = null,
   } = {}) {
     this.handlers = handlers;
@@ -112,6 +139,8 @@ export class McpBridgeClient {
     this.approvedOperationExecutor = typeof approvedOperationExecutor === 'function' ? approvedOperationExecutor : null;
     this.serverApprovalProtocol = null;
     this.commandTimeoutMs = commandTimeoutMs;
+    this.connectionTimeoutMs = Number.isFinite(connectionTimeoutMs) && connectionTimeoutMs > 0 ? connectionTimeoutMs : 15_000;
+    this.nativeBridgeTimeoutMs = Number.isFinite(nativeBridgeTimeoutMs) && nativeBridgeTimeoutMs > 0 ? nativeBridgeTimeoutMs : 3_000;
     this.proposalCommands = new Map(); // proposalId -> { ws, commandId, method, startedAt }
     const proposalStore = new ProposalStore({ now, onChange: (proposal) => this.handleProposalStatus(proposal) });
     this.actionService = new AssistantActionService({
@@ -132,6 +161,8 @@ export class McpBridgeClient {
     this.sessionStartedAt = null;
     this.pingTimer = null;
     this.retryTimer = null;
+    this.connectionTimer = null;
+    this.connectGeneration = 0;
     this.wantOpen = false;
     this.retryCount = 0;
     this.connecting = false;
@@ -444,8 +475,15 @@ export class McpBridgeClient {
     this.syncNative(`Bağlı · ${fg ? 'Ön plan' : 'Arka plan'} · v${APP_VERSION}`);
   }
 
+  clearConnectionTimer() {
+    if (this.connectionTimer !== null) clearTimeout(this.connectionTimer);
+    this.connectionTimer = null;
+  }
+
   async connect() {
     if (this.connecting) return;
+    const generation = ++this.connectGeneration;
+    const retrying = this.wantOpen;
     const cfg = this.getConfig();
     const base = cleanBaseUrl(cfg.url);
     const token = String(cfg.token ?? '').trim();
@@ -454,31 +492,68 @@ export class McpBridgeClient {
       this.wantOpen = false;
       this.state = 'error';
       this.lastError = 'Güvenli HTTPS/WSS sunucu URL ve MCP Token gerekli.';
-      const nb = await nativeBridge().catch(() => null);
-      if (nb) {
-        try { await nb.stop(); } catch { /* yoksay */ }
-      }
-      this.emit();
+      this.clearConnectionTimer();
+      const nb = await settleNativeCall(nativeBridge(), this.nativeBridgeTimeoutMs);
+      if (nb) await settleNativeCall(nb.stop(), this.nativeBridgeTimeoutMs);
+      if (generation === this.connectGeneration) this.emit();
       return;
     }
     this.connecting = true;
     this.wantOpen = true;
     clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.clearConnectionTimer();
     this.state = 'connecting';
-    this.lastError = '';
+    // Otomatik yeniden denemede önceki hata metni kaybolmasın; kullanıcı
+    // token/URL sorununu görebilsin. Açık soket başarılı olunca temizlenir.
+    if (!retrying) this.lastError = '';
     this.emit();
 
-    const nb = await nativeBridge().catch(() => null);
+    let nb = null;
+    try { nb = await settleNativeCall(nativeBridge(), this.nativeBridgeTimeoutMs); } catch { /* native optional */ }
+    if (generation !== this.connectGeneration || !this.wantOpen) return;
     if (nb) {
-      try { await nb.start({ status: 'MCP sunucusuna bağlanılıyor…' }); } catch { /* yoksay */ }
+      try { await settleNativeCall(nb.start({ status: 'MCP sunucusuna bağlanılıyor…' }), this.nativeBridgeTimeoutMs); } catch { /* yoksay */ }
     }
+    if (generation !== this.connectGeneration || !this.wantOpen) return;
 
     try {
-      if (this.ws) { try { this.ws.close(1000, 'reconnect'); } catch { /* yoksay */ } }
+      // Eski soketin close/open olayları yeni soketin durumunu değiştirmesin.
+      const previous = this.ws;
+      this.ws = null;
+      if (previous) { try { previous.close(1000, 'reconnect'); } catch { /* yoksay */ } }
       const ws = new WebSocket(url);
       this.ws = ws;
 
+      const handleClose = (ev = {}) => {
+        if (this.ws !== ws || generation !== this.connectGeneration) return;
+        this.clearConnectionTimer();
+        this.connecting = false;
+        this.cancelProposalsForSocket(ws);
+        clearInterval(this.pingTimer);
+        this.pingTimer = null;
+        this.ws = null;
+        if (!this.wantOpen) {
+          this.state = 'off';
+          this.emit();
+          return;
+        }
+        this.state = 'connecting';
+        if (ev.reason !== 'connection_timeout') {
+          this.lastError = ev.code === 1006 ? 'Bağlantı koptu, yeniden deneniyor…' : (this.lastError || '');
+        }
+        this.emit();
+        this.syncNative('Yeniden bağlanıyor…');
+        const wait = Math.min(30_000, 2_000 * 2 ** Math.min(this.retryCount++, 4));
+        this.retryTimer = setTimeout(() => {
+          this.retryTimer = null;
+          if (this.wantOpen && generation === this.connectGeneration) this.connect();
+        }, wait);
+      };
+
       ws.onopen = () => {
+        if (this.ws !== ws || generation !== this.connectGeneration) return;
+        this.clearConnectionTimer();
         this.connecting = false;
         this.retryCount = 0;
         this.state = 'connected';
@@ -488,7 +563,7 @@ export class McpBridgeClient {
         this.emit();
         clearInterval(this.pingTimer);
         this.pingTimer = setInterval(() => {
-          if (ws.readyState === 1) {
+          if (this.ws === ws && ws.readyState === 1) {
             try {
               ws.send(JSON.stringify({
                 type: 'ping',
@@ -506,37 +581,32 @@ export class McpBridgeClient {
         }, 25_000);
       };
 
-      ws.onmessage = (ev) => this.handleMessage(ws, ev.data);
-
+      ws.onmessage = (ev) => {
+        if (this.ws === ws && generation === this.connectGeneration) this.handleMessage(ws, ev.data);
+      };
       ws.onerror = () => {
+        if (this.ws !== ws || generation !== this.connectGeneration) return;
         this.lastError = 'Bağlantı hatası (URL veya Token kontrol edin).';
-      };
-
-      ws.onclose = (ev) => {
-        this.connecting = false;
-        this.cancelProposalsForSocket(ws);
-        clearInterval(this.pingTimer);
-        if (this.ws === ws) this.ws = null;
-        if (!this.wantOpen) {
-          this.state = 'off';
-          this.emit();
-          return;
-        }
-        this.state = 'connecting';
-        this.lastError = ev.code === 1006 ? 'Bağlantı koptu, yeniden deneniyor…' : '';
         this.emit();
-        this.syncNative('Yeniden bağlanıyor…');
-        const wait = Math.min(30_000, 2_000 * 2 ** Math.min(this.retryCount++, 4));
-        this.retryTimer = setTimeout(() => { if (this.wantOpen) this.connect(); }, wait);
       };
+      ws.onclose = handleClose;
+
+      // Bazı WebView/network koşullarında open ve close olayı hiç gelmez.
+      // Bu durumda sonsuz connecting yerine görünür hata + kontrollü retry gerekir.
+      this.connectionTimer = setTimeout(() => {
+        if (this.ws !== ws || generation !== this.connectGeneration || ws.readyState === 1) return;
+        this.lastError = `Bağlantı zaman aşımı (${this.connectionTimeoutMs} ms). URL, tam MCP_TOKEN ve internet bağlantısını kontrol edin.`;
+        try { ws.close(); } catch { /* yoksay */ }
+        handleClose({ code: 1006, reason: 'connection_timeout' });
+      }, this.connectionTimeoutMs);
     } catch (e) {
+      if (generation !== this.connectGeneration) return;
+      this.clearConnectionTimer();
       this.connecting = false;
       this.wantOpen = false;
       this.state = 'error';
       this.lastError = e.message || String(e);
-      if (nb) {
-        try { await nb.stop(); } catch { /* yoksay */ }
-      }
+      if (nb) await settleNativeCall(nb.stop(), this.nativeBridgeTimeoutMs);
       this.emit();
     }
   }
@@ -554,8 +624,10 @@ export class McpBridgeClient {
   }
 
   async disconnect({ fromNotification = false } = {}) {
+    this.connectGeneration += 1;
     this.wantOpen = false;
     this.connecting = false;
+    this.clearConnectionTimer();
     // Bağlantı kapanırken onay bekleyen iş kesinlikle çalıştırılmaz; uygulanan işlem abort signal'ına bağlanır.
     for (const [id, record] of this.proposalCommands) {
       const current = this.actionService.get(id);
@@ -566,16 +638,19 @@ export class McpBridgeClient {
       } catch { /* terminal durum zaten güvenlik sınırını korur */ }
     }
     clearTimeout(this.retryTimer);
+    this.retryTimer = null;
     clearInterval(this.pingTimer);
-    if (this.ws) {
-      try { this.ws.close(1000, 'user_stop'); } catch { /* yoksay */ }
-      this.ws = null;
+    this.pingTimer = null;
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) {
+      try { ws.close(1000, 'user_stop'); } catch { /* yoksay */ }
     }
     this.state = 'off';
     this.lastError = '';
-    const nb3 = await nativeBridge().catch(() => null);
+    const nb3 = await settleNativeCall(nativeBridge(), this.nativeBridgeTimeoutMs);
     if (!fromNotification && nb3) {
-      try { await nb3.stop(); } catch { /* yoksay */ }
+      await settleNativeCall(nb3.stop(), this.nativeBridgeTimeoutMs);
     }
     this.emit();
   }
