@@ -1675,7 +1675,6 @@ async function executeToolRaw(name, args = {}, ctx = {}) {
         const meta = {
           asOf: res.chartClock ?? res.asOf ?? null,
           fetchedAt: new Date(now).toISOString(),
-          delayed: true,
           timezone: res.timezone ?? 'Europe/Istanbul',
           source: 'Borsam Telefon Grafik Köprüsü',
           scoringProfile: 'full-v1',
