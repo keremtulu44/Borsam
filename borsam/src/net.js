@@ -23,7 +23,9 @@ let capHttpPromise = null;
 async function capacitorHttp() {
   if (!isApp) return null;
   capHttpPromise ??= import('@capacitor/core')
-    .then((m) => m.CapacitorHttp ?? null)
+    // CapacitorHttp de thenable plugin proxy'sidir; Promise assimilation'ından
+    // koruyacak düz bir sarmalayıcı içinde iade edilir.
+    .then((m) => ({ http: m.CapacitorHttp ?? null }))
     .catch(() => null);
   return capHttpPromise;
 }
@@ -34,7 +36,8 @@ const UA = 'Borsam/1.0';
 
 export async function request(url, { method = 'GET', headers = {}, data, timeout = 20_000 } = {}) {
   if (isApp) {
-    const http = await capacitorHttp();
+    const wrapped = await capacitorHttp();
+    const http = wrapped?.http ?? null;
     if (http) {
       const r = await http.request({ url, method, headers, data, connectTimeout: 15_000, readTimeout: timeout });
       let body = r.data;
