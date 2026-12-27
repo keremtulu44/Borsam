@@ -19,7 +19,9 @@ function fakeWs() {
 function clientWith(handlers, permission = 'chart_alert', onCommand = null) {
   const states = [];
   const client = new McpBridgeClient({
+    asyncApproval: true,
     getConfig: () => ({ permission, url: 'https://ornek.workers.dev', token: 'tok' }),
+    getCommandContext: () => ({ symbol: 'BIST:THYAO', timeframe: 'D' }),
     handlers,
     onState: (st) => states.push(st),
     onCommand,
@@ -45,6 +47,13 @@ test('AJAN-UI-1: sürüm kimliği uygulama/worker/package dosyalarında aynı', 
   assert.equal(grab(worker, /WORKER_VERSION = '([^']+)'/), appVer);
   assert.equal(JSON.parse(read('../package.json')).version, appVer);
   assert.equal(JSON.parse(read('../../package.json')).version, appVer);
+  const rootLock = JSON.parse(read('../../package-lock.json'));
+  assert.equal(rootLock.version, appVer);
+  assert.equal(rootLock.packages[''].version, appVer);
+  const gradle = read('../android/app/build.gradle');
+  assert.ok(gradle.includes(`SURUM') ?: '${appBuild}'`), 'Android varsayılan versionCode APP_BUILD ile aynı olmalı');
+  const workflow = read('../../.github/workflows/android-apk.yml');
+  assert.ok(workflow.includes(`inputs.surum || '${appBuild}'`), 'CI varsayılan sürüm kodu APP_BUILD ile aynı olmalı');
   assert.match(app, /v75p0/);
 });
 
@@ -57,12 +66,17 @@ test('AJAN-UI-2: köprü günlüğü araç, süre, hata kodu ve çizim doğrulam
   });
 
   await client.handleMessage(ws, JSON.stringify({ type: 'cmd', id: '1', method: 'draw_layer', params: { layer: 'destek' } }));
+  const pending = ws.sent[0].result;
+  assert.equal(pending.status, 'approval_required');
+  await client.approveProposal(pending.proposalId, { scopeKey: 'BIST:THYAO#D' });
   await client.handleMessage(ws, JSON.stringify({ type: 'cmd', id: '2', method: 'capture_chart_image', params: {} }));
   await client.handleMessage(ws, JSON.stringify({ type: 'cmd', id: '3', method: 'toggle_watchlist', params: { symbol: 'THYAO' } }));
 
-  assert.equal(ws.sent[0].ok, true);
-  assert.equal(ws.sent[1].ok, false);
-  assert.equal(ws.sent[2].ok, false, 'chart_alert profili takip listesi yazamaz');
+  const replies = ws.sent.filter((message) => message.type === 'reply');
+  assert.equal(replies[0].ok, true);
+  assert.equal(replies[0].result.status, 'approval_required');
+  assert.equal(replies[1].ok, false);
+  assert.equal(replies[2].ok, false, 'chart_alert profili takip listesi yazamaz');
 
   const [rejected, timeout, drawn] = client.logs; // en yeni önce
   assert.equal(rejected.code, 'permission_denied');
@@ -185,7 +199,10 @@ test('AJAN-UI-6: ajan komutu kullanıcıya bildirilir, geri bildirim hatası kö
   const ws = fakeWs();
   await client.handleMessage(ws, JSON.stringify({ type: 'cmd', id: '1', method: 'draw_layer', params: { layer: 'trend' } }));
   assert.equal(ws.sent[0].ok, true, 'onCommand hatası komut yanıtını bozdu');
+  await client.approveProposal(ws.sent[0].result.proposalId, { scopeKey: 'BIST:THYAO#D' });
   await client.handleMessage(ws, JSON.stringify({ type: 'cmd', id: '2', method: 'draw_layer', params: { layer: 'trend' } }));
+  const second = ws.sent.find((message) => message.type === 'reply' && message.id === '2');
+  await client.approveProposal(second.result.proposalId, { scopeKey: 'BIST:THYAO#D' });
   assert.equal(seen.length, 1);
   assert.equal(seen[0].tool, 'draw_layer');
   assert.equal(seen[0].verified, true);

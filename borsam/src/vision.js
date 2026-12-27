@@ -1,5 +1,6 @@
 // Vela grafiğinden vision modeli için sıkıştırılmış JPEG ekran görüntüsü üretir.
 // Sunucunun 4 MiB gövde sınırını ve base64'ün ~%33 boyut artışını güvenli payla gözetir.
+import { drawVelaAttribution } from './attribution.js';
 
 export const MAX_IMAGE_BASE64_BYTES = 2_400_000; // ~1.8 MB ikili JPEG ≈ 2.4 MB base64 (4 MiB JSON sınırı için geniş pay)
 export const MAX_IMAGE_WIDTH = 1280;
@@ -17,6 +18,8 @@ export function compressCanvasToJpeg(srcCanvas, {
   maxWidth = MAX_IMAGE_WIDTH,
   maxBase64Bytes = MAX_IMAGE_BASE64_BYTES,
   qualities = [0.84, 0.72, 0.60, 0.48],
+  attribution = false,
+  theme = bgColor === '#f6f7f9' ? 'light' : 'dark',
 } = {}) {
   if (!srcCanvas || !srcCanvas.width || !srcCanvas.height) return null;
   const widths = [Math.min(srcCanvas.width, maxWidth), Math.min(srcCanvas.width, 1024), Math.min(srcCanvas.width, 800)];
@@ -32,6 +35,9 @@ export function compressCanvasToJpeg(srcCanvas, {
     ctx.fillStyle = bgColor;
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(srcCanvas, 0, 0, w, h);
+    // Yalnız grafik capture'ında attribution:true verilir. Her JPEG sürümünde
+    // Vela adı + proje adresi + NOTICE etiketi aynı piksellerde kalır.
+    if (attribution) drawVelaAttribution(ctx, w, h, { theme });
     for (const q of qualities) {
       const url = work.toDataURL('image/jpeg', q);
       if (estimateBase64Bytes(url) <= maxBase64Bytes) return url;
@@ -86,10 +92,10 @@ export function captureChartJpeg(chart, { hostEl = null, theme = 'dark', maxWidt
           mctx.fillRect(0, 0, merged.width, merged.height);
           mctx.drawImage(nativeCanvas, 0, 0, merged.width, merged.height);
           mctx.drawImage(vecCv, 0, 0, merged.width, merged.height);
-          return compressCanvasToJpeg(merged, { bgColor, maxWidth });
+          return compressCanvasToJpeg(merged, { bgColor, maxWidth, attribution: true, theme });
         } catch { /* doğrudan nativeCanvas */ }
       }
-      return compressCanvasToJpeg(nativeCanvas, { bgColor, maxWidth });
+      return compressCanvasToJpeg(nativeCanvas, { bgColor, maxWidth, attribution: true, theme });
     }
   } catch { /* yedek birleştirmeye düş */ }
   // Yedek: #chart içindeki tüm canvas katmanlarını sırayla birleştir.
@@ -108,5 +114,5 @@ export function captureChartJpeg(chart, { hostEl = null, theme = 'dark', maxWidt
     const r = cv.getBoundingClientRect();
     try { ctx.drawImage(cv, r.left - hr.left, r.top - hr.top, r.width, r.height); } catch { /* tainted canvas atlanır */ }
   }
-  return compressCanvasToJpeg(out, { bgColor, maxWidth });
+  return compressCanvasToJpeg(out, { bgColor, maxWidth, attribution: true, theme });
 }

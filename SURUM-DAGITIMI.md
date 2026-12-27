@@ -2,15 +2,17 @@
 
 Her sürüm **iki yerde birden** yayınlanır. Drive'a yükleyip GitHub'ı atlamak yasak; GitHub'a tag/asset koyup Drive'ı atlamak da yasak.
 
+> Not: Aşağıdaki `13` / `7.5.0` değerleri eski yayın örnekleridir; güncel kimlik için yukarıdaki tablo ve `src/lib/version.js` esas alınır.
+
 ## 1. Sürüm kimliği
 Tek kaynak: `src/lib/version.js` (worker) + `borsam/src/version.js` (uygulama) + iki `package.json`.
 
 | Alan | Şu anki değer |
 |---|---|
-| Sürüm | `7.5.0` |
-| Build (versionCode) | `13` |
-| Şema | `2026-12-25.v5` |
-| Ajan sözleşmesi | `2026-12-25.a1` (`/contract.json`) |
+| Sürüm | `7.7.0` |
+| Build (versionCode) | `18` |
+| Şema | `2026-12-26.v7` |
+| Ajan sözleşmesi | `2026-12-26.a4` (`/contract.json`) |
 | Skor profili | `full-v2` (legacy `full-v1`) |
 
 Sürüm yükseltirken bu 4 dosya **birlikte** güncellenir; `CHANGELOG` kaydı zorunludur (kaldırma/yeniden adlandırma varsa `deprecated` + şema artışı + changelog).
@@ -50,7 +52,7 @@ bash scripts/yayinla.sh --cihaz-yok --surumle # APK yoksa yalnız zip'ler
 bash scripts/yayinla.sh --asset-dene         # GitHub Release asset yüklemesini de dene
 ```
 Betik sırayla:
-1. sürüm kimliğini okur (`7.5.0` / `13` / `2026-12-25.v5`),
+1. sürüm kimliğini okur (`7.7.0` / `18` / `2026-12-26.v7`),
 2. `dagitim/v<ver>/` altında iki zip üretir (`borsam-v<ver>-kaynak.zip`, `borsam-worker-<ver>.zip`) ve varsa APK'yı kopyalar,
 3. `SHA256SUMS.txt` (sha256 + md5) ve `OKUBENI.md` yazar,
 4. **git'e ekleyip commit + push eder** (`git add -f dagitim/v<ver>`) — GitHub'daki asıl kopya budur,

@@ -1,15 +1,33 @@
 // Yerel fiyat alarmları (TradingView/Midas tarzı): saf kurallar, UI main.js'te.
 // Alarm tek seferliktir: tetiklenince listeden düşer, kullanıcı isterse yenisini kurar.
 
+const validCondition = (condition) => condition === 'above' || condition === 'below';
+const newAlertId = () => `al_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+
 export function makeAlert({ assetId, condition, price }) {
-  const p = +price;
-  if (!assetId || !['above', 'below'].includes(condition) || !(p > 0)) return null;
-  return { id: `al_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`, assetId: String(assetId), condition, price: p, createdAt: Date.now() };
+  const id = String(assetId ?? '').trim();
+  const p = Number(price);
+  if (!id || !validCondition(condition) || !Number.isFinite(p) || p <= 0) return null;
+  return { id: newAlertId(), assetId: id, condition, price: p, createdAt: Date.now() };
+}
+
+/** Bulut yedeğinden gelen alarmı da aynı kurallarla normalize eder; bozuk kayıtları sessizce kabul etmez. */
+export function normalizeAlert(alert, { isAssetValid = () => true } = {}) {
+  if (!alert || typeof alert !== 'object') return null;
+  const assetId = String(alert.assetId ?? '').trim();
+  const condition = alert.condition;
+  const price = Number(alert.price);
+  if (!assetId || !validCondition(condition) || !Number.isFinite(price) || price <= 0 || !isAssetValid(assetId)) return null;
+  const base = makeAlert({ assetId, condition, price });
+  const id = typeof alert.id === 'string' && alert.id.trim() ? alert.id.trim() : base.id;
+  const createdAt = Number.isFinite(Number(alert.createdAt)) && Number(alert.createdAt) > 0 ? Number(alert.createdAt) : base.createdAt;
+  return { ...base, id, createdAt };
 }
 
 export function isTriggered(alert, price) {
-  if (price == null || !(+price > 0)) return false;
-  return alert.condition === 'above' ? +price >= alert.price : +price <= alert.price;
+  const p = Number(price), threshold = Number(alert?.price);
+  if (!alert || !validCondition(alert.condition) || !Number.isFinite(p) || p <= 0 || !Number.isFinite(threshold) || threshold <= 0) return false;
+  return alert.condition === 'above' ? p >= threshold : p <= threshold;
 }
 
 /** Fiyat haritasına ({assetId: fiyat}) göre tetiklenenleri ayırır: {fired, remaining}. */

@@ -1,4 +1,4 @@
-// Borsam v7.6.0 — MCP Özgürlük Paketi regresyon kapısı (39 araç).
+// Borsam v7.6.0 — MCP Özgürlük Paketi regresyon kapısı (40 araç).
 // Testler ağa çıkmaz: fetchFn enjekte edilir (yatay/sinüs serisi 240 bar).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,13 +24,13 @@ const okFetch = async () => yahoo();
 const parse = (res) => JSON.parse(res.content.find((c) => c.type === 'text').text);
 const ctx = (extra = {}) => ({ role: 'full', fetchFn: okFetch, phoneStatus: async () => ({}), phoneCall: async () => ({ ok: true }), sessionId: 'v76', ...extra });
 
-test('v7.6: 39 araç ve 10 yeni araç tools/list içinde', () => {
-  assert.equal(MCP_TOOLS.length, 39);
+test('v7.6: 40 araç ve 10 yeni araç tools/list içinde', () => {
+  assert.equal(MCP_TOOLS.length, 40);
   const names = MCP_TOOLS.map((t) => t.name);
   for (const n of ['get_chart_state', 'set_viewport', 'manage_replay', 'manage_indicators', 'run_pine', 'get_pine_output', 'test_signal', 'get_indicator_series', 'measure', 'get_confluence']) {
     assert.ok(names.includes(n), `${n} eksik`);
   }
-  assert.equal(CONTRACT_VERSION, '2026-12-26.a4');
+  assert.equal(CONTRACT_VERSION, '2026-12-27.1');
   assert.equal(AGENT_LIMITS.phoneCostPerMinute, 90);
 });
 

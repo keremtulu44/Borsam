@@ -4,7 +4,7 @@ import { parse } from '../src/commands.js';
 import { findAsset, assetsMentioned, storageKeyOf, ALL_ASSETS } from '../src/assets.js';
 import { gramFrom, aggregate, toRawBars, barsOf, quoteAsset } from '../src/yahoo.js';
 import * as A from '../src/analysis.js';
-import { makeAlert, isTriggered, checkAlerts } from '../src/alerts.js';
+import { makeAlert, normalizeAlert, isTriggered, checkAlerts } from '../src/alerts.js';
 import { ask, clearCache, createAskParser, parseAskStream, dailyLimitWaitMs, parseRetryAfter, AIProblem, pickModel } from '../src/ai.js';
 
 const enc = new TextEncoder();
@@ -92,6 +92,20 @@ test('alarm kuralları', () => {
   const { fired, remaining } = checkAlerts([a, b], { 'FX:USDTRY': 56, 'EMTIA:GRAMALTIN': 6100 });
   assert.equal(fired.length, 1); assert.equal(remaining.length, 1);
   assert.equal(makeAlert({ assetId: 'X', condition: 'above', price: -1 }), null);
+  assert.equal(makeAlert({ assetId: 'X', condition: 'above', price: Infinity }), null);
+});
+
+test('yedekten gelen alarm kayıtları sıkı normalize edilir', () => {
+  const valid = normalizeAlert({ id: 'al_test', assetId: 'BIST:THYAO', condition: 'above', price: '123.45', createdAt: 123 }, {
+    isAssetValid: (id) => id === 'BIST:THYAO',
+  });
+  assert.equal(valid.id, 'al_test');
+  assert.equal(valid.price, 123.45);
+  assert.equal(valid.createdAt, 123);
+  assert.equal(normalizeAlert({ assetId: 'BIST:THYAO', condition: 'sideways', price: 10 }), null);
+  assert.equal(normalizeAlert({ assetId: 'BIST:THYAO', condition: 'below', price: Infinity }), null);
+  assert.equal(normalizeAlert({ assetId: 'BIST:UNKNOWN', condition: 'below', price: 10 }, { isAssetValid: () => false }), null);
+  assert.equal(isTriggered({ condition: 'sideways', price: 10 }, 5), false);
 });
 
 test('SSE ayrıştırıcı: wait/done, data olmayan satır yok sayılır, parçalı besleme', () => {

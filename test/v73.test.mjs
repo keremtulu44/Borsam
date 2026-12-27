@@ -9,9 +9,12 @@ import { scorecard } from '../src/lib/scorecard.js';
 import { APP_VERSION, WORKER_VERSION, APP_BUILD, SCHEMA_VERSION } from '../src/lib/version.js';
 
 const DAY = 86_400_000;
+// Live-bar contract için seansın açık olduğu deterministik bir Çarşamba saati kullanılır.
+// Date.now() ile hafta sonu/akşam çalıştırıldığında fixture kapanmış bir pazar barı üretir.
+const NOW_MS = Date.parse('2026-12-23T12:00:00Z'); // 23 Aralık 2026 Çarşamba, 15:00 TRT
 
-/** BIST günlük mum üreteci: son bar BUGÜN (canlı), kapanışı yarın 09:30 TRT. */
-function dailySeries({ n = 240, nowMs = Date.now(), base = 330 } = {}) {
+/** BIST günlük mum üreteci: son bar seans içindeki bugünün canlı barı. */
+function dailySeries({ n = 240, nowMs = NOW_MS, base = 330 } = {}) {
   const ts = [], o = [], h = [], l = [], c = [], v = [];
   // Bugünün BIST günlük barı 09:30 TRT = 06:30Z'de açılır.
   const todayBistOpen = Math.floor((nowMs + 3 * 3600_000) / DAY) * DAY - 3 * 3600_000 + 9.5 * 3600_000;
@@ -53,7 +56,8 @@ const call = async (name, args, over) => {
   return { isError: Boolean(res.isError), body: JSON.parse(text) };
 };
 
-test('v7.3.0 P0: get_quote ve get_candles AYNI seriden okur (canlı günlük bar dahil, asOf == son bar)', async () => {
+test('v7.3.0 P0: get_quote ve get_candles AYNI seriden okur (canlı günlük bar dahil, asOf == son bar)', async (t) => {
+  t.mock.method(Date, 'now', () => NOW_MS);
   const quote = await call('get_quote', { symbol: 'ASELS' });
   const candles = await call('get_candles', { symbol: 'ASELS', timeframe: 'D', limit: 240 });
   assert.equal(quote.isError, false, JSON.stringify(quote.body));

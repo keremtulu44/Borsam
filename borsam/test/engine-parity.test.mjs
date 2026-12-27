@@ -42,6 +42,11 @@ test('TEK MOTOR: uygulama ve Worker analiz motorları birebir aynı çıktıyı 
   // Saf göstergeler
   assert.deepEqual(AppA.cleanTail(bars), W.cleanTail(bars), 'cleanTail');
   assert.deepEqual(AppA.closedBars(bars, 'D', now), W.closedBars(bars, 'D', now), 'closedBars');
+  const sessionNow = bars.at(-1).time + 9 * 3600_000;
+  assert.deepEqual(AppA.closedBars(bars, 'D', sessionNow, true), W.closedBars(bars, 'D', sessionNow, true), 'BIST seans kapanışı');
+  assert.equal(AppA.closedBars(bars, 'D', sessionNow, true).length, bars.length);
+  assert.equal(AppA.closedBars(bars, 'D', sessionNow, false).length, bars.length - 1);
+  assert.equal(AppA.BIST_DAILY_SPAN_MS, W.BIST_DAILY_SPAN_MS);
   assert.equal(AppA.rsi(bars.map((b) => b.close)), W.rsi(bars.map((b) => b.close)), 'rsi');
   assert.equal(AppA.atr(bars), W.atr(bars), 'atr');
   assert.deepEqual(AppA.emaSeries(bars.map((b) => b.close), 20), W.emaSeries(bars.map((b) => b.close), 20), 'emaSeries');

@@ -8,7 +8,10 @@
 // Durum (oturum defteri) Worker isolate belleğinde tutulur: en-iyi-çaba (best effort)
 // ve sessionKey ile izole edilir. Kalıcı denetim gerektiğinde relay DO'ya taşınabilir.
 
-export const CONTRACT_VERSION = '2026-12-26.a4';
+import { APPROVAL_PROTOCOL_VERSION } from '../../shared/approval-contract.js';
+
+// Telefon async approval sözleşmesiyle Worker sözleşmesi tek kaynaktan beslenir.
+export const CONTRACT_VERSION = APPROVAL_PROTOCOL_VERSION;
 
 /** Bütçe/eşik ayarları (test ve kurulum için dışarıdan geçersiz kılınabilir). */
 export const AGENT_LIMITS = {
@@ -52,6 +55,7 @@ export const TOOL_CONTRACT = {
   get_session_digest: { title: 'Ajan oturum özeti', cost: 0 },
   get_agent_contract: { title: 'Ajan sözleşmesi', cost: 0 },
   get_phone_status: { title: 'Telefon durumu', cost: 1, bucket: 'phone' },
+  get_proposal_status: { title: 'Onay proposal durumu', cost: 0, bucket: 'phone' },
   open_asset: { title: 'Grafiği aç', cost: 3, bucket: 'phone' },
   draw_layer: { title: 'Katman çiz', cost: 4, bucket: 'phone' },
   draw_custom_sketch: { title: 'Serbest çizim', cost: 4, bucket: 'phone' },
@@ -99,7 +103,9 @@ export const costBucket = (name, mutating) =>
 export function annotationsFor(spec = {}) {
   const name = spec.name;
   const override = ANNOTATION_OVERRIDES[name] ?? {};
-  const readOnly = override.readOnlyHint ?? !(spec.mutating || spec.group === 'phone');
+  // Telefon grubu tek başına mutasyon anlamına gelmez. Salt-okunur telefon
+  // araçları da readOnlyHint:true olmalı; bilinmeyen bayrak ise fail-closed.
+  const readOnly = override.readOnlyHint ?? spec.mutating === false;
   return {
     title: TOOL_CONTRACT[name]?.title ?? name,
     readOnlyHint: readOnly,
@@ -271,6 +277,17 @@ export const ERROR_CODES = {
   pine_failed: { retryable: false, guidance: 'Hata mesajını okuyup kodu düzeltin; aynı kodu aynen tekrarlamayın.' },
   pine_busy: { retryable: true, guidance: 'Önceki Pine koşumu bitmedi; birkaç saniye bekleyip tekrar deneyin.' },
   signal_rule_invalid: { retryable: false, guidance: 'Kuralı variables/templates listesinden geçerli bir ifadeye çevirin.' },
+  approval_required: { retryable: true, guidance: 'Kullanıcı onay kartını bekleyin; get_proposal_status ile korelasyonlu durumu sorgulayın.' },
+  approval_unsupported: { retryable: false, stopRepeat: true, guidance: 'Telefon async approval kanalı desteklenmiyor; mutating komutu tekrar çalıştırmayın.' },
+  proposal_not_found: { retryable: true, guidance: 'proposalId ve sessionId eşleşmesini kontrol edin.' },
+  proposal_session_mismatch: { retryable: false, stopRepeat: true, guidance: 'Proposal başka bir oturuma ait; yeni command oluşturmayın.' },
+  proposal_command_mismatch: { retryable: false, stopRepeat: true, guidance: 'Proposal commandId korelasyonu eşleşmiyor; sonucu kullanmayın.' },
+  proposal_mutation_unconfirmed: { retryable: false, stopRepeat: true, guidance: 'Mutation Applied durumu doğrulanamadı; başarı veya rollback iddia etmeyin.' },
+  proposal_invalid: { retryable: false, stopRepeat: true, guidance: 'Proposal zarfı geçersiz; get_proposal_status ile korelasyonu kontrol edin.' },
+  proposal_rejected: { retryable: false, stopRepeat: true, guidance: 'Kullanıcı proposal’ı reddetti; kalıcı değişiklik uygulanmadı. Yeni bir command oluşturmadan tekrar etmeyin.' },
+  proposal_cancelled: { retryable: false, stopRepeat: true, guidance: 'Proposal iptal edildi; kalıcı değişiklik uygulanmadı.' },
+  proposal_expired: { retryable: false, stopRepeat: true, guidance: 'Proposal süresi doldu; kalıcı değişiklik uygulanmadı. Yeni onay isteyin.' },
+  proposal_rolled_back: { retryable: false, stopRepeat: true, guidance: 'Transaction geri alındı; kalıcı değişiklik başarı olarak sayılmaz.' },
   internal_error: { retryable: true, guidance: 'Geçici hata; bir kez sonra tekrar dene.' },
 };
 

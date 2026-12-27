@@ -9,6 +9,7 @@ import { scanBist, validateScanRequest, resolveTf } from './market.js';
 import { findAsset, ONS_GRAM } from './lib/assets.js';
 import { bistStatus } from './lib/market-status.js';
 import { versionInfo, CHANGELOG, WORKER_VERSION, APP_VERSION, APP_BUILD, SCHEMA_VERSION } from './lib/version.js';
+import { userBlobError } from './lib/user-state.js';
 
 export { PhoneRelay };
 
@@ -208,16 +209,28 @@ export default {
         return { phoneConnected: false, phoneForeground: false };
       }
     };
-    const phoneCall = async (method, params = {}, timeoutMs = 15_000) => {
+    const phoneCall = async (method, params = {}, timeoutMs = 15_000, sessionId = '') => {
       if (!relayStub) throw new Error('Telefon Relay Durable Object bağlı değil.');
       const r = await relayStub.fetch('https://relay.internal/internal/call', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ method, params, timeoutMs }),
+        body: JSON.stringify({ method, params, timeoutMs, sessionId }),
       });
       const data = await r.json();
       if (!data.ok) throw new Error(data.error || `Telefon hatası (${r.status})`);
       return data.result;
+    };
+    const getProposalResult = async (proposalId, sessionId) => {
+      if (!relayStub) throw new Error('Telefon Relay Durable Object bağlı değil.');
+      const query = new URLSearchParams({ proposalId: String(proposalId ?? ''), sessionId: String(sessionId ?? '') });
+      const r = await relayStub.fetch(`https://relay.internal/internal/proposal?${query}`);
+      const data = await r.json().catch(() => ({ ok: false, error: 'Proposal yanıtı okunamadı.' }));
+      if (!data.ok) throw new Error(data.error || 'Proposal sonucu bulunamadı.');
+      // Relay üst düzey status/commandId/mutationApplied alanlarını hesaplar;
+      // yalnız data.result döndürmek bu güvenlik alanlarını kaybeder.
+      // mcp tarafındaki canonical normalizasyon hem bu zarfı hem de eski
+      // data.result-only adapter'ları aynı fail-closed kurallarla okur.
+      return data;
     };
 
     // ---------- Herkese açık doküman & sağlık uçları ----------
@@ -301,7 +314,12 @@ export default {
     }
 
     const sessionId = await sessionKeyFor(request);
-    const ctx = { origin, role, sessionId, phoneCall, phoneStatus, fetchFn: env?.FETCH_FN ?? null };
+    const ctx = {
+      origin, role, sessionId,
+      phoneCall: (method, params, timeoutMs) => phoneCall(method, params, timeoutMs, sessionId),
+      getProposalResult: (proposalId) => getProposalResult(proposalId, sessionId),
+      phoneStatus, fetchFn: env?.FETCH_FN ?? null,
+    };
 
     // MCP Streamable HTTP (JSON-RPC 2.0, tekil + batch istekler)
     if (p === '/mcp') {
@@ -387,7 +405,8 @@ export default {
         if (request.method === 'PUT') {
           if (role !== 'full') return json({ error: 'Kullanıcı durumu yalnızca tam yetkili MCP_TOKEN ile yazılabilir.' }, 403);
           const body = await request.json().catch(() => null);
-          if (!body?.blob || typeof body.blob !== 'object') return json({ error: 'blob nesnesi gerekli.' }, 400);
+          const blobError = userBlobError(body?.blob);
+          if (blobError) return json({ ok: false, error: blobError }, 400);
           if (JSON.stringify(body.blob).length > 512_000) return json({ error: 'blob çok büyük (en fazla ~512 KB).' }, 413);
           const r = await relayStub.fetch('https://relay.internal/internal/user-state', {
             method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ blob: body.blob }),
@@ -412,7 +431,7 @@ export default {
       if (p === '/api/phone/command' && request.method === 'POST') {
         if (role !== 'full') return json({ error: 'Telefon komutu için tam yetkili MCP_TOKEN gerekir.' }, 403);
         const body = await request.json();
-        const result = await phoneCall(body.method, body.params ?? {}, body.timeoutMs ?? 15_000);
+        const result = await phoneCall(body.method, body.params ?? {}, body.timeoutMs ?? 15_000, sessionId);
         return json({ ok: true, result });
       }
       return json({ error: 'Uç nokta bulunamadı.', guide: `${origin}/guide` }, 404);

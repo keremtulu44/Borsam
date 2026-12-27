@@ -3,8 +3,10 @@
 import { ALL_ASSETS, findAsset, trPlain, ONS_GRAM } from './lib/assets.js';
 import {
   cleanTail, isSyntheticBar, barSpanMs, rsi, emaSeries, bollinger, performance, sma,
-  structure, supportResistance, round,
+  structure, supportResistance, round, closedBars, BIST_DAILY_SPAN_MS,
 } from './lib/analysis.js';
+
+export { closedBars, BIST_DAILY_SPAN_MS };
 import { scorecard } from './lib/scorecard.js';
 
 export const BIST30 = [
@@ -110,7 +112,6 @@ export const barCloseAt = (time, tf = 'D') => time + (FRAMES[normTf(tf)]?.[1] ??
  * `time + 24 saat` yazmak kapanışı ertesi güne (+~15 saat) taşıyordu. Günlük barlarda seans kapanışı,
  * diğer dilimlerde bar açılışı + dilim genişliği kullanılır.
  */
-export const BIST_DAILY_SPAN_MS = 8 * 3600_000 + 40 * 60_000; // 09:30 → 18:10 = 8s40dk
 export function barCloseEstimate(time, tf = 'D', isBist = true) {
   const f = normTf(tf);
   if (f === 'D' && isBist) return time + BIST_DAILY_SPAN_MS;
@@ -140,23 +141,15 @@ export function closeInfoOf(time, tf, isBist, now = Date.now()) {
   };
 }
 
-/** Son kapanmış (yer tutucu olmayan ve kapanış zamanı gelmiş) barlar. */
-export function closedBars(bars, tf = 'D', now = Date.now()) {
-  const real = bars.filter((b) => !isSyntheticBar(b));
-  const done = real.filter((b) => barCloseAt(b.time, tf) <= now);
-  return done.length >= 20 ? done : real;
-}
-
 /**
- * v7.3.0 (P0) — Son gerçek bar + canlı mı? BIST günlük barları 09:30 TRT'de açılır; kapanışı ertesi gün
- * 09:30 olduğu için `closedBars` işlem saatinde bugünün barını HER ZAMAN eliyordu (quote 7 saat bayat).
- * Artık quote/candles aynı seriden ve canlı bar dahil okunur.
+ * Son gerçek bar + canlı mı? BIST günlük barında kapanış 18:10 TRT'dir; küresel
+ * varlıklarda ise dilim genişliği (günlükte UTC gece yarısı) kullanılır.
  */
-export function liveBarOf(bars = [], tf = 'D', now = Date.now()) {
+export function liveBarOf(bars = [], tf = 'D', now = Date.now(), isBist = false) {
   const real = bars.filter((b) => !isSyntheticBar(b));
   const last = real.at(-1) ?? null;
   if (!last) return null;
-  const barClosedAt = barCloseAt(last.time, tf);
+  const barClosedAt = barCloseEstimate(last.time, tf, isBist);
   return { bar: last, live: barClosedAt > now, barClosedAt, spanMs: barClosedAt - last.time };
 }
 
@@ -320,12 +313,13 @@ export async function getQuote(query, opts = {}) {
   // v7.3.0 (P0): quote ve candles AYNI seriden okur (aynı limit, aynı cache anahtarı).
   const { asset, bars } = await getBars(query, 'D', ANALYSIS_LIMIT, opts);
   const now = Date.now();
-  const live = liveBarOf(bars, 'D', now);
+  const isBist = asset.market === 'BIST';
+  const live = liveBarOf(bars, 'D', now, isBist);
   if (!live) throw new Error(`Fiyat alınamadı: ${asset.code}`);
   const lastBar = live.bar;
   const real = bars.filter((b) => !isSyntheticBar(b));
   const prevBar = real.at(-2) ?? lastBar;
-  const closed = closedBars(bars, 'D', now);
+  const closed = closedBars(bars, 'D', now, isBist);
   const closedLast = closed.at(-1) ?? lastBar;
   const closedPrev = closed.at(-2) ?? closedLast;
   const change = prevBar.close > 0 ? round(((lastBar.close / prevBar.close) - 1) * 100) : 0;
@@ -344,6 +338,7 @@ export async function getQuote(query, opts = {}) {
       base: 'prevClose',
       live: live.live,
       asOf,
+      asOfConvention: 'live_bar_open',
       liveBarOpen: asOf,
       barCloseEstimated: ci.barCloseEstimated,
       barCloseInFuture: ci.barCloseInFuture,
@@ -388,7 +383,7 @@ export async function getQuote(query, opts = {}) {
     // BOR-19: canlı fiyat ile son KAPANMIŞ bar kapanışı açıkça ayrılır.
     // `price` geriye dönük uyum için SAYI kalır; ayrıntı `priceInfo` alanında.
     priceInfo: {
-      live: { value: round(lastBar.close), at: asOf, live: true },
+      live: { value: round(lastBar.close), at: asOf, live: live.live },
       lastClosedBar: { value: round(closedLast.close), at: new Date(closedLast.time).toISOString() },
     },
     // BOR-24: bulut serisinin sınırları (telefon bar indeksiyle karıştırılmasın).
@@ -501,14 +496,14 @@ export function validateScanRequest({ universe, preset, filters } = {}) {
 export function computeScanRow(code, allBars, tf = 'D') {
   const asset = findAsset(`BIST:${code}`);
   if (!asset || !Array.isArray(allBars) || allBars.length < 30) return null;
-  const { bars } = cleanTail(closedBars(allBars, tf));
+  const { bars } = cleanTail(closedBars(allBars, tf, Date.now(), true));
   if (bars.length < 25) return null;
   const closes = bars.map((b) => b.close);
   // v7.3.0 (P0): göstergeler kapanmış seriden, FİYAT ve değişim canlı bardan (quote ile aynı).
   const realAll = allBars.filter((b) => !isSyntheticBar(b));
   const liveBar = realAll.at(-1) ?? null;
   const livePrev = realAll.at(-2) ?? liveBar;
-  const liveInfo = liveBarOf(allBars, tf);
+  const liveInfo = liveBarOf(allBars, tf, Date.now(), true);
   const price = Number.isFinite(liveBar?.close) ? liveBar.close : closes.at(-1);
   const prev = Number.isFinite(livePrev?.close) ? livePrev.close : closes.at(-2);
   const dayPct = prev > 0 ? round(((price / prev) - 1) * 100) : null;
@@ -575,7 +570,14 @@ export async function scanBist(universe = 'bist30', filters = {}, opts = {}) {
     return { ok: false, ...req.error, warnings: [], matched: 0, returned: 0, results: [] };
   }
   const u = req.universe;
-  const tf = resolveTf(opts.timeframe ?? filters?.timeframe) ?? 'D';
+  const rawTimeframe = opts.timeframe ?? filters?.timeframe ?? 'D';
+  const tf = resolveTf(rawTimeframe);
+  if (!tf) {
+    return {
+      ok: false, reason: 'invalid_enum', code: 'invalid_timeframe', field: 'timeframe',
+      value: String(rawTimeframe), allowed: Object.keys(FRAMES), warnings: [], matched: 0, returned: 0, results: [],
+    };
+  }
   const codes = u.codes;
   const rows = [];
   let idx = 0;

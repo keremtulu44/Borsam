@@ -86,6 +86,7 @@ function makeEnv({ configured = true, capture = null } = {}) {
     async fetch(u, init) {
       const url = String(u);
       if (url.includes('/internal/status')) return Response.json({ phoneConnected: true, phoneForeground: true, permissions: 'chart_alert', activeAsset: 'BIST:THYAO' });
+      if (url.includes('/internal/proposal')) return Response.json({ ok: true, result: { status: 'approval_required', proposalId: 'f12-proposal', mutationApplied: false } });
       if (url.includes('/internal/call')) {
         const body = JSON.parse(init.body);
         return Response.json({ ok: true, result: await phoneCall(body.method, body.params ?? {}) });
@@ -115,14 +116,14 @@ async function tool(env, name, args = {}, token = TOKEN, sessionId = null) {
   return { status: r.status, isError: r.json?.result?.isError === true, data: JSON.parse(text), content: r.json?.result?.content };
 }
 
-test('F1: initialize + tools/list = 39 araç, HTTP 200', async () => {
+test('F1: initialize + tools/list = 40 araç, HTTP 200', async () => {
   const { env } = makeEnv();
   const init = await rpc(env, 'initialize', { protocolVersion: '2025-06-18' });
   const list = await rpc(env, 'tools/list');
   assert.equal(init.status, 200);
   assert.equal(list.status, 200);
-  assert.equal(list.json.result.tools.length, 39);
-  assert.equal(MCP_TOOLS.length, 39);
+  assert.equal(list.json.result.tools.length, 40);
+  assert.equal(MCP_TOOLS.length, 40);
 });
 
 test('F2: /health configured:true + doğru kod; configured:false ise 503', async () => {
@@ -264,10 +265,11 @@ test('F11: skor bileşenlerinde negatif değer yok, penalty ayrı raporlanır', 
   assert.ok(sc.score >= 0 && sc.score <= 100);
 });
 
-test('F12: tüm 39 araç ok:true yanıtında meta alanı taşır', async () => {
+test('F12: tüm 40 araç ok:true yanıtında meta alanı taşır', async () => {
   const { env } = makeEnv();
   for (const spec of MCP_TOOLS) {
     const args = spec.name === 'search_assets' ? { query: 'THYAO' }
+      : spec.name === 'get_proposal_status' ? { proposalId: 'f12-proposal' }
       : spec.name === 'scan_bist' ? { universe: 'bist30', limit: 1 }
         : spec.name === 'draw_custom_sketch' ? { items: [{ kind: 'level', points: [{ bar: 100, price: 300 }] }] }
           : spec.name === 'draw_layer' ? { layer: 'destek' }

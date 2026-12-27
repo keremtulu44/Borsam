@@ -2,7 +2,7 @@
 // Açılışta sıfır ağ isteği; kullanıcı veya AI istediğinde paralel kuyrukla tarayıp önbelleğe alır.
 import { barsOf } from './yahoo.js';
 import { findAsset } from './assets.js';
-import { cleanTail, rsi, emaSeries, bollinger, performance, sma, structure, supportResistance, round } from './analysis.js';
+import { cleanTail, closedBars, isSyntheticBar, rsi, emaSeries, bollinger, performance, sma, structure, supportResistance, round } from './analysis.js';
 import { scorecard } from './scorecard.js';
 import { plain } from './commands.js';
 
@@ -24,14 +24,26 @@ export const UNIVERSES = {
   bist50: { id: 'bist50', label: 'BIST 50', codes: BIST50 },
 };
 
+// Worker `src/market.js` PRESET_CONFIG ile aynı eşikler kullanılır. Uygulama ve bulut
+// taraması aynı preset seçildiğinde farklı hisse listesi döndürmemeli.
+export const PRESET_CONFIG = {
+  oversoldRsi: 30,
+  overboughtRsi: 70,
+  volumeRatio: 1.5,
+  score: 65,
+  squeezeWidthPct: 9,
+  gainersMinChangePct: 0,
+  losersMaxChangePct: 0,
+};
+
 export const PRESETS = [
   ['all', 'Tümü'],
   ['gainers', 'Yükselen / Tavan'],
   ['losers', 'Düşen / Dip'],
-  ['volume', 'Hacim ≥1,5×'],
-  ['score', 'Skor ≥65'],
-  ['oversold', 'RSI <35'],
-  ['overbought', 'RSI >70'],
+  ['volume', `Hacim ≥${String(PRESET_CONFIG.volumeRatio).replace('.', ',')}×`],
+  ['score', `Skor ≥${PRESET_CONFIG.score}`],
+  ['oversold', `RSI ≤${PRESET_CONFIG.oversoldRsi}`],
+  ['overbought', `RSI ≥${PRESET_CONFIG.overboughtRsi}`],
   ['ema', 'EMA20>50'],
   ['squeeze', 'Sıkışma'],
 ];
@@ -39,36 +51,49 @@ export const PRESETS = [
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const memCache = new Map();
 
-const cacheKey = (u) => `borsam.scan.${u}`;
+// Yerel ve bulut taramaları aynı evrende farklı sonuç kümeleri üretir. Ayrı önbellek
+// anahtarları, bulutun yalnızca 30 satırını yerel tam taramanın yerine yazmaması için gerekir.
+const cacheKey = (u, scope = 'local') => `borsam.scan.${scope}.${u}`;
+const legacyCacheKey = (u) => `borsam.scan.${u}`;
+const memKey = (u, scope) => `${scope}:${u}`;
 
-/** Önbellekte taze tarama varsa döndürür. */
-export function loadScanCache(universe = 'bist30', maxAgeMs = CACHE_TTL_MS) {
-  const m = memCache.get(universe);
+/** Önbellekte taze tarama varsa döndürür. `scope` geriye dönük uyumluluk için varsayılan local. */
+export function loadScanCache(universe = 'bist30', maxAgeMs = CACHE_TTL_MS, scope = 'local') {
+  const key = memKey(universe, scope);
+  const m = memCache.get(key);
   if (m && Date.now() - m.at <= maxAgeMs) return m;
   try {
-    const raw = JSON.parse(localStorage.getItem(cacheKey(universe)) || 'null');
-    if (raw?.rows?.length && Date.now() - raw.at <= maxAgeMs) {
-      memCache.set(universe, raw);
+    // Eski yerel önbellekleri koru; eski bulut kaydı yerel tam tarama olarak kullanılmasın.
+    const stored = localStorage.getItem(cacheKey(universe, scope)) ?? localStorage.getItem(legacyCacheKey(universe));
+    const raw = JSON.parse(stored || 'null');
+    const storedScope = raw?.source === 'cloud' ? 'cloud' : 'local';
+    if (raw?.rows?.length && storedScope === scope && Date.now() - raw.at <= maxAgeMs) {
+      memCache.set(key, raw);
       return raw;
     }
-  } catch { /* yok */ }
+  } catch { /* depolama yok veya bozuk */ }
   return null;
 }
 
-export function saveScanCache(universe, payload) {
-  memCache.set(universe, payload);
-  try { localStorage.setItem(cacheKey(universe), JSON.stringify(payload)); } catch { /* depolama dolu */ }
+export function saveScanCache(universe, payload, scope = payload?.source === 'cloud' ? 'cloud' : 'local') {
+  memCache.set(memKey(universe, scope), payload);
+  try { localStorage.setItem(cacheKey(universe, scope), JSON.stringify(payload)); } catch { /* depolama dolu */ }
 }
 
 /** Tek bir hissenin mumlarından tüm radar indikatörlerini üretir. */
 export function computeScanRow(code, allBars) {
   const asset = findAsset(`BIST:${code}`);
   if (!asset || !Array.isArray(allBars) || allBars.length < 30) return null;
-  const { bars } = cleanTail(allBars);
+  // Worker ile aynı kural: göstergeler kapanmış/temiz seriden, fiyat ve günlük
+  // değişim ise son gerçek (canlı dahil) barın kapanışından hesaplanır.
+  const { bars } = cleanTail(closedBars(allBars, 'D', Date.now(), true));
   if (bars.length < 25) return null;
   const closes = bars.map((b) => b.close);
-  const price = closes.at(-1);
-  const prev = closes.at(-2);
+  const realAll = allBars.filter((b) => !isSyntheticBar(b));
+  const liveBar = realAll.at(-1) ?? null;
+  const livePrev = realAll.at(-2) ?? liveBar;
+  const price = Number.isFinite(liveBar?.close) ? liveBar.close : closes.at(-1);
+  const prev = Number.isFinite(livePrev?.close) ? livePrev.close : closes.at(-2);
   const dayPct = prev > 0 ? round(((price / prev) - 1) * 100) : null;
   const perf = performance(bars);
   const r14 = rsi(closes, 14);
@@ -97,7 +122,7 @@ export function computeScanRow(code, allBars) {
     ema50: e50 == null ? null : round(e50),
     emaBull: e20 != null && e50 != null ? e20 >= e50 : null,
     bollingerGenislik: bol?.genislikYuzde ?? null,
-    sikisma: bol?.genislikYuzde != null ? bol.genislikYuzde < 9 : false,
+    sikisma: bol?.genislikYuzde != null ? bol.genislikYuzde < PRESET_CONFIG.squeezeWidthPct : false,
     skor: sc?.score ?? null,
     skorEtiket: sc?.label ?? null,
     skorTon: sc?.tone ?? 'mid',
@@ -118,7 +143,7 @@ export async function scanUniverse(universe = 'bist30', {
   concurrency = 4,
   signal = null,
   onProgress = () => {},
-  fetchBars = (id) => barsOf(id, 'D', 120),
+  fetchBars = (id) => barsOf(id, 'D', 220),
   force = false,
 } = {}) {
   if (!force) {
@@ -146,8 +171,11 @@ export async function scanUniverse(universe = 'bist30', {
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, codes.length) }, worker));
   if (signal?.aborted) throw new DOMException('Tarama durduruldu.', 'AbortError');
-  const payload = { universe: u.id, label: u.label, at: Date.now(), total: codes.length, rows };
-  if (rows.length) saveScanCache(u.id, payload);
+  const payload = {
+    universe: u.id, label: u.label, at: Date.now(), total: codes.length, rows,
+    source: 'local', timeframe: 'D', presetConfig: PRESET_CONFIG,
+  };
+  if (rows.length) saveScanCache(u.id, payload, 'local');
   return { ...payload, fromCache: false };
 }
 
@@ -179,12 +207,18 @@ export function filterScanRows(rows = [], preset = 'all', custom = {}) {
     return true;
   });
 
-  if (preset === 'gainers') out = [...out].sort((a, b) => (b.gunluk ?? -999) - (a.gunluk ?? -999));
-  else if (preset === 'losers') out = [...out].sort((a, b) => (a.gunluk ?? 999) - (b.gunluk ?? 999));
-  else if (preset === 'volume') out = out.filter((r) => (r.hacimKati ?? 0) >= 1.5).sort((a, b) => (b.hacimKati ?? 0) - (a.hacimKati ?? 0));
-  else if (preset === 'score') out = out.filter((r) => (r.skor ?? 0) >= 65).sort((a, b) => (b.skor ?? 0) - (a.skor ?? 0));
-  else if (preset === 'oversold') out = out.filter((r) => r.rsi14 != null && r.rsi14 < 35).sort((a, b) => a.rsi14 - b.rsi14);
-  else if (preset === 'overbought') out = out.filter((r) => r.rsi14 != null && r.rsi14 > 70).sort((a, b) => b.rsi14 - a.rsi14);
+  if (preset === 'gainers') out = out.filter((r) => r.gunluk != null && r.gunluk > PRESET_CONFIG.gainersMinChangePct)
+    .sort((a, b) => b.gunluk - a.gunluk);
+  else if (preset === 'losers') out = out.filter((r) => r.gunluk != null && r.gunluk < PRESET_CONFIG.losersMaxChangePct)
+    .sort((a, b) => a.gunluk - b.gunluk);
+  else if (preset === 'volume') out = out.filter((r) => (r.hacimKati ?? 0) >= PRESET_CONFIG.volumeRatio)
+    .sort((a, b) => (b.hacimKati ?? 0) - (a.hacimKati ?? 0));
+  else if (preset === 'score') out = out.filter((r) => (r.skor ?? 0) >= PRESET_CONFIG.score)
+    .sort((a, b) => (b.skor ?? 0) - (a.skor ?? 0));
+  else if (preset === 'oversold') out = out.filter((r) => r.rsi14 != null && r.rsi14 <= PRESET_CONFIG.oversoldRsi)
+    .sort((a, b) => a.rsi14 - b.rsi14);
+  else if (preset === 'overbought') out = out.filter((r) => r.rsi14 != null && r.rsi14 >= PRESET_CONFIG.overboughtRsi)
+    .sort((a, b) => b.rsi14 - a.rsi14);
   else if (preset === 'ema') out = out.filter((r) => r.emaBull === true).sort((a, b) => (b.skor ?? 0) - (a.skor ?? 0));
   else if (preset === 'squeeze') out = out.filter((r) => r.sikisma).sort((a, b) => (a.bollingerGenislik ?? 99) - (b.bollingerGenislik ?? 99));
   else out = [...out].sort((a, b) => (b.skor ?? -1) - (a.skor ?? -1));
@@ -202,6 +236,53 @@ export function isScannerQuery(text) {
 /** Kullanıcı sorusundan hedef evreni (`bist30` | `bist50`) çıkarır. */
 export function detectUniverse(text) {
   return /bist\s*50|50\s*hisse/.test(plain(text)) ? 'bist50' : 'bist30';
+}
+
+/**
+ * Worker `scan_bist` satırını yerel radar alanlarına çevirir. Bulut yanıtında fiyat,
+ * hafta/ay performansı ve destek/direnç de varsa yerel liste boş sayı göstermez.
+ * Bilinmeyen varlıklar AI'a asla aday olarak gönderilmez.
+ */
+export function cloudRowsToLocal(rows = []) {
+  if (!Array.isArray(rows)) return [];
+  return rows.map((r) => {
+    r = r && typeof r === 'object' ? r : {};
+    const rawId = r?.id ?? r?.symbol ?? (r?.code ? `${r.market ?? 'BIST'}:${r.code}` : null);
+    const asset = findAsset(rawId);
+    if (!asset) return null;
+    const numberOrNull = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+    const fiyat = numberOrNull(r.fiyat ?? r.price);
+    const destek = numberOrNull(r.destek ?? r.support);
+    const direnc = numberOrNull(r.direnc ?? r.resistance);
+    return {
+      id: asset.id,
+      code: asset.code,
+      name: asset.name ?? r.name ?? asset.code,
+      fiyat,
+      gunluk: numberOrNull(r.gunluk ?? r.changePct ?? r.change),
+      hafta: numberOrNull(r.hafta ?? r.weekPct),
+      ay: numberOrNull(r.ay ?? r.monthPct),
+      rsi14: numberOrNull(r.rsi14 ?? r.rsi),
+      hacimKati: numberOrNull(r.hacimKati ?? r.volumeRatio),
+      ema20: numberOrNull(r.ema20),
+      ema50: numberOrNull(r.ema50),
+      emaBull: r.emaBull == null ? null : Boolean(r.emaBull),
+      bollingerGenislik: numberOrNull(r.bollingerGenislik ?? r.bollingerWidthPct),
+      sikisma: Boolean(r.sikisma ?? r.squeeze),
+      skor: numberOrNull(r.skor ?? r.score),
+      skorEtiket: r.skorEtiket ?? r.scoreLabel ?? null,
+      skorTon: r.skorTon ?? 'mid',
+      yapiYon: r.yapiYon ?? r.structureTrend ?? null,
+      destek,
+      direnc,
+      destekUzaklik: numberOrNull(r.destekUzaklik) ?? (fiyat > 0 && destek != null ? round(((fiyat - destek) / fiyat) * 100) : null),
+      direncUzaklik: numberOrNull(r.direncUzaklik) ?? (fiyat > 0 && direnc != null ? round(((direnc - fiyat) / fiyat) * 100) : null),
+      isTavan: Boolean(r.isTavan),
+      isTaban: Boolean(r.isTaban),
+      source: 'cloud',
+      timeframe: r.timeframe ?? 'D',
+    };
+  }).filter(Boolean);
 }
 
 /** AI'a gönderilecek ilk 10–12 doğrulanmış adayı seçer (sıfır halüsinasyon!). */
