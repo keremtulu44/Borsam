@@ -83,13 +83,14 @@ export function isSyntheticBar(b) {
 }
 
 const TF_MS = { 1: 60_000, 5: 300_000, 15: 900_000, 30: 1_800_000, 60: 3_600_000, 120: 7_200_000, 240: 14_400_000, D: 86_400_000, W: 604_800_000, M: 2_592_000_000 };
+export const BIST_DAILY_SPAN_MS = 8 * 3600_000 + 40 * 60_000; // 09:30 → 18:10 TRT
 
-/** Son kapanmış (yer tutucu olmayan ve kapanış zamanı gelmiş) barlar. Bulut ve telefon birebir aynı filtreyi kullanır (B1). */
-export function closedBars(bars, tf = 'D', now = Date.now()) {
+/** Son kapanmış barlar. BIST günlük barında 24 saat değil, gerçek seans kapanışı esas alınır. */
+export function closedBars(bars, tf = 'D', now = Date.now(), isBist = false) {
   const t = String(tf ?? 'D').toUpperCase().replace(/^1([DWM])$/, '$1');
   const step = TF_MS[t] ?? 86_400_000;
   const real = (Array.isArray(bars) ? bars : []).filter((b) => !isSyntheticBar(b));
-  const done = real.filter((b) => b.time + step <= now);
+  const done = real.filter((b) => b.time + (isBist && t === 'D' ? BIST_DAILY_SPAN_MS : step) <= now);
   return done.length >= 20 ? done : real;
 }
 

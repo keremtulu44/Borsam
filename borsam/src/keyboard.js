@@ -2,7 +2,7 @@
 // ekran daraldığı için yazı kaybolur. Çizimde yazarken grafiğin boyutu sabit tutulur, yazılan yer
 // klavyenin üstünde kalacak şekilde grafik yukarı kaydırılır.
 const editable = (e) => e?.matches?.('input:not([type=range]):not([type=checkbox]), textarea, [contenteditable=true]');
-const inline = (e) => editable(e) && !e.closest('.vela-dialog, .vela-drawer');
+const inline = (e) => editable(e) && !e.closest?.('.vela-dialog, .vela-drawer');
 
 export function keepEditorOpen(host) {
   let frozen = false, timer;
@@ -23,9 +23,11 @@ export function keepEditorOpen(host) {
     const { width, height } = host.getBoundingClientRect();
     Object.assign(host.style, { flex: 'none', width: `${width}px`, height: `${height}px` });
   };
-  const release = () => {
-    if (!frozen || (inline(document.activeElement) && host.contains(document.activeElement))) return;
+  const release = (force = false) => {
+    const active = document.activeElement;
+    if (!frozen || (!force && inline(active) && active && host.contains(active))) return;
     frozen = false;
+    clearTimeout(timer);
     Object.assign(host.style, { flex: '', width: '', height: '', transform: '' });
   };
   host.addEventListener('focusin', (e) => { if (inline(e.target)) { freeze(); requestAnimationFrame(place); } });
@@ -33,9 +35,15 @@ export function keepEditorOpen(host) {
   host.addEventListener('focusout', () => { clearTimeout(timer); timer = setTimeout(release, 700); place(); });
   // Yazıya basılı tutunca telefonun kopyala-yapıştır menüsü açılır, grafiğin menüsü araya girip odağı almaz.
   host.addEventListener('contextmenu', (e) => { if (inline(e.target)) e.stopPropagation(); }, true);
-  addEventListener('resize', () => {
-    // Telefon yana döndüyse eski boyutu tutmanın anlamı kalmaz.
-    if (frozen && Math.abs(host.parentElement.clientWidth - host.offsetWidth) > 40) { document.activeElement.blur?.(); release(); }
+  globalThis.addEventListener?.('resize', () => {
+    // Telefon yana döndüyse eski boyutu tutmanın anlamı kalmaz. Odak blur
+    // olamasa bile zorla serbest bırak; aksi halde sabit boyut kalabilir.
+    const parent = host.parentElement;
+    const rotated = frozen && parent && Math.abs(parent.clientWidth - host.offsetWidth) > 40;
+    if (rotated) {
+      document.activeElement?.blur?.();
+      release(true);
+    }
     place();
   });
 }

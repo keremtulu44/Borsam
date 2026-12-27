@@ -5,6 +5,11 @@
 // bu modül Node testlerinde paketsiz import edilebilmeli (net.js ile aynı desen).
 import { isApp } from './net.js';
 import { APP_VERSION, APP_BUILD, SCHEMA_VERSION } from './version.js';
+import {
+  APPROVAL_PROTOCOL_VERSION, approvalRequiredPayload, classifyOperation,
+  normalizeScope, proposalStatusPayload,
+} from '../../shared/approval-contract.js';
+import { AssistantActionService, ProposalStore } from './assistant-actions.js';
 
 let nativePromise = null;
 let nativePlugin = null;
@@ -85,12 +90,39 @@ export function mcpConfigJson(baseUrl, token = '<MCP_TOKEN>') {
 }
 
 export class McpBridgeClient {
-  constructor({ handlers, onState = () => {}, onCommand = null, getConfig = () => ({}) } = {}) {
+  constructor({
+    handlers, onState = () => {}, onCommand = null, onProposal = null,
+    getConfig = () => ({}), getCommandContext = () => ({}), asyncApproval = false,
+    requireApprovalHandshake = false, now = () => Date.now(), commandTimeoutMs = 45_000,
+    transactionManager = null, getTransactionOptions = null, approvedOperationExecutor = null,
+  } = {}) {
     this.handlers = handlers;
     this.onState = onState;
     // Ajanın grafikte yaptığı değişiklikleri kullanıcıya anında bildirmek için (v7.5.0).
     this.onCommand = typeof onCommand === 'function' ? onCommand : null;
+    this.onProposal = typeof onProposal === 'function' ? onProposal : null;
     this.getConfig = getConfig;
+    this.getCommandContext = typeof getCommandContext === 'function' ? getCommandContext : () => ({});
+    // Async kanal açıkça etkinleştirilmedikçe mutating komut fail-closed reddedilir.
+    this.asyncApproval = asyncApproval === true;
+    this.approvalProtocol = this.asyncApproval ? APPROVAL_PROTOCOL_VERSION : null;
+    this.requireApprovalHandshake = requireApprovalHandshake === true;
+    this.transactionManager = transactionManager;
+    this.getTransactionOptions = typeof getTransactionOptions === 'function' ? getTransactionOptions : null;
+    this.approvedOperationExecutor = typeof approvedOperationExecutor === 'function' ? approvedOperationExecutor : null;
+    this.serverApprovalProtocol = null;
+    this.commandTimeoutMs = commandTimeoutMs;
+    this.proposalCommands = new Map(); // proposalId -> { ws, commandId, method, startedAt }
+    const proposalStore = new ProposalStore({ now, onChange: (proposal) => this.handleProposalStatus(proposal) });
+    this.actionService = new AssistantActionService({
+      store: proposalStore,
+      executor: (operations, context) => this.executeApprovedOperations(operations, context),
+      onResult: (proposal, result) => this.handleProposalResult(proposal, result),
+    });
+    this.expiryTimer = setInterval(() => {
+      try { this.expireDue(); } catch { /* bir bozuk kayıt diğer proposal'ları kilitlemez */ }
+    }, 30_000);
+    this.expiryTimer.unref?.();
     this.ws = null;
     this.state = 'off'; // 'off' | 'connecting' | 'connected' | 'error'
     this.lastError = '';
@@ -184,6 +216,207 @@ export class McpBridgeClient {
     this.emit();
   }
 
+  /** Onaylanan MCP operation'larını, ilk request'ten ayrı bir executor'da çalıştırır. */
+  async executeApprovedOperations(operations, { signal = null, proposal = null, source = 'mcp' } = {}) {
+    const list = Array.isArray(operations) ? operations : [operations];
+    const callHandler = async (operation, { signal: callSignal = signal } = {}) => {
+      const aborted = (reason) => Object.assign(new Error('Onaylanan komut iptal edildi.', { cause: reason }), { name: 'AbortError', code: 'aborted' });
+      if (callSignal?.aborted) throw aborted(callSignal.reason);
+      const fn = this.handlers[operation.method];
+      if (typeof fn !== 'function') throw new Error(`Desteklenmeyen komut: ${operation.method}`);
+      const controller = new AbortController();
+      let timer = null;
+      let rejectAbort = null;
+      let handlerSettled = false;
+      let timeoutError = null;
+      const onExternalAbort = () => {
+        const error = aborted(callSignal?.reason);
+        controller.abort(error);
+        rejectAbort?.(error);
+      };
+      if (callSignal?.aborted) onExternalAbort();
+      else callSignal?.addEventListener('abort', onExternalAbort, { once: true });
+      const abortPromise = new Promise((_, reject) => { rejectAbort = reject; });
+      const handlerPromise = Promise.resolve().then(() => fn(operation.params ?? {}, { signal: controller.signal }));
+      const trackedHandler = handlerPromise.then((value) => {
+        handlerSettled = true;
+        return value;
+      }, (error) => {
+        handlerSettled = true;
+        throw error;
+      });
+      try {
+        const result = await Promise.race([
+          trackedHandler,
+          abortPromise,
+          new Promise((_, reject) => {
+            timer = setTimeout(() => {
+              timeoutError = Object.assign(new Error(`Onaylanan komut zaman aşımı (${this.commandTimeoutMs} ms).`), { code: 'timeout' });
+              controller.abort(timeoutError);
+              reject(timeoutError);
+            }, this.commandTimeoutMs);
+          }),
+        ]);
+        if (controller.signal.aborted) throw controller.signal.reason ?? aborted(callSignal?.reason);
+        if (result?.ok === false) {
+          const error = new Error(result.error || `${operation.method} başarısız.`);
+          error.code = result.code;
+          throw error;
+        }
+        return result;
+      } catch (error) {
+        // Timeout/abort sonrası handler hâlâ çalışıyorsa rollback'i hemen
+        // yapmayız: geç gelen bir mutation, rollback'ten sonra state'e sızabilir.
+        // Handler signal'ı desteklese bile settle olması beklenir; bu, timeout
+        // yanıtını geciktirse de kalıcı state'in güvenliği timeout gecikmesinden
+        // önceliklidir.
+        if (!handlerSettled) {
+          try { await trackedHandler; } catch { /* orijinal timeout/abort hatası korunur */ }
+        }
+        if (timeoutError && error !== timeoutError) error.timeoutCause = timeoutError;
+        throw error;
+      } finally {
+        clearTimeout(timer);
+        callSignal?.removeEventListener?.('abort', onExternalAbort);
+      }
+    };
+
+    // Uygulama, drawing ve drawing-dışı işlemler için kendi kapsam policy'sini
+    // seçebilir. Handler timeout'u aynı callHandler üzerinden korunur.
+    if (this.approvedOperationExecutor) {
+      return this.approvedOperationExecutor(list, { proposal, source, signal }, callHandler);
+    }
+
+    // Adapter enjekte edilmediyse eski, test edilebilir doğrudan executor korunur.
+    // Uygulamada transactionManager + getTransactionOptions birlikte verilir; böylece
+    // onay sonrası handler, snapshot/verify/commit/rollback kapısından geçer.
+    if (!this.transactionManager) {
+      const results = [];
+      for (const operation of list) results.push(await callHandler(operation));
+      return results.length === 1 ? results[0] : { ok: true, results };
+    }
+    if (!this.getTransactionOptions) {
+      throw Object.assign(new Error('MCP transaction kapsam adapter’ı gerekli.'), { code: 'transaction_scope_required' });
+    }
+    const options = await this.getTransactionOptions(list, { proposal, source, signal });
+    if (!options?.scopeKey) {
+      throw Object.assign(new Error('Onaylanan işlem için hedef kapsam belirlenemedi.'), { code: 'scope_unknown' });
+    }
+    return this.transactionManager.execute({
+      ...options,
+      operations: list,
+      source,
+      proposal,
+      signal,
+      apply: async () => {
+        const results = [];
+        for (const operation of list) results.push(await callHandler(operation));
+        return {
+          ok: true,
+          results,
+          drawn: results.reduce((sum, item) => sum + Number(item?.drawn ?? item?.drawnNow ?? 0), 0),
+          rendered: results.reduce((sum, item) => sum + Number(item?.rendered ?? 0), 0),
+        };
+      },
+    });
+  }
+
+  currentScopeKey() {
+    const context = this.getCommandContext() ?? {};
+    if (context.scopeKey) return String(context.scopeKey);
+    if (!context.symbol) return null;
+    // main.js kapsamı symbol#TF biçimindedir; burada da aynı canonical biçim kullanılır.
+    return normalizeScope(context.symbol, context.timeframe ?? 'D');
+  }
+
+  handleProposalStatus(proposal) {
+    if (!['awaiting_approval', 'approved', 'applying'].includes(proposal?.status)) return;
+    const record = this.proposalCommands.get(proposal.id);
+    if (!record || record.ws?.readyState !== 1) return;
+    try {
+      record.ws.send(JSON.stringify({
+        type: 'proposal:status', id: record.commandId, commandId: record.commandId,
+        proposalId: proposal.id, result: proposalStatusPayload(proposal),
+      }));
+    } catch { /* soket kapanmış olabilir */ }
+  }
+
+  /** Proposal sonucunu aynı soketten, ilk RPC reply'sinden bağımsız iletir. */
+  handleProposalResult(proposal, payload) {
+    const record = this.proposalCommands.get(proposal.id);
+    if (!record) return;
+    const result = proposalStatusPayload(proposal, payload?.result ?? payload);
+    if (payload?.status) result.status = payload.status;
+    if (payload?.ok !== undefined) result.ok = payload.ok;
+    if (payload?.error) result.error = payload.error;
+    if (payload?.reason) result.reason = payload.reason;
+    const actual = result?.result && typeof result.result === 'object' ? result.result : {};
+    const applied = proposal.status === 'applied' && result?.mutationApplied === true;
+    const partial = payload?.partial === true || actual?.partial === true || result?.partial === true;
+    if (partial) result.partial = true;
+    if (record.ws?.readyState === 1) {
+      try {
+        record.ws.send(JSON.stringify({
+          type: 'proposal:result', id: record.commandId, commandId: record.commandId,
+          proposalId: proposal.id, ok: result?.ok !== false, result,
+        }));
+      } catch { /* soket kapanmış olabilir; durum serviste kalır */ }
+    }
+    this.pushLog({
+      method: record.method, tool: record.method, ok: applied && !partial,
+      ms: Math.max(0, Date.now() - record.startedAt), note: partial ? 'applied_partial' : proposal.status,
+      code: partial ? 'render_partial' : (applied ? null : proposal.status), approvalResult: true,
+      status: proposal.status, proposalId: proposal.id, mutationApplied: applied === true,
+      ...(partial ? { partial: true } : {}),
+      ...(typeof actual.verified === 'boolean' ? { verified: actual.verified } : {}),
+      ...(Number.isFinite(Number(actual.rendered)) ? { rendered: Number(actual.rendered) } : {}),
+      ...(Number.isFinite(Number(actual.drawn)) ? { drawn: Number(actual.drawn) } : {}),
+    });
+  }
+
+  /** UI onay kartındaki butonlar bu metodu kullanır; approvalHash karttan alınmaz. */
+  async approveProposal(id, options = {}) {
+    const key = String(id ?? '');
+    const record = this.proposalCommands.get(key);
+    if (!record) throw Object.assign(new Error('Proposal bulunamadı.'), { code: 'proposal_not_found' });
+    const scopeKey = options.scopeKey ?? this.currentScopeKey();
+    if (!scopeKey) throw Object.assign(new Error('Onay için aktif grafik kapsamı gerekli.'), { code: 'scope_unknown' });
+    record.controller = new AbortController();
+    try {
+      return await this.actionService.approve(key, { ...options, scopeKey, signal: record.controller.signal });
+    } finally {
+      record.controller = null;
+    }
+  }
+
+  rejectProposal(id, reason) { return this.actionService.reject(String(id ?? ''), reason); }
+  cancelProposal(id, reason) { return this.actionService.cancel(String(id ?? ''), reason); }
+  getProposal(id) { return this.actionService.get(String(id ?? '')); }
+  listProposals() { return this.actionService.list(); }
+  expireDue() { return this.actionService.expireDue(); }
+
+  /** Bir mutating command için proposal oluşturur; handler bu metodda çağrılmaz. */
+  async requestMcpProposal(ws, msg, startedAt) {
+    const pending = await this.actionService.request(
+      { method: msg.method, params: msg.params ?? {} },
+      { source: 'mcp', commandId: msg.id, context: this.getCommandContext() ?? {} },
+    );
+    const previous = this.proposalCommands.get(pending.proposalId);
+    if (previous && previous.ws !== ws) {
+      throw Object.assign(new Error('Proposal başka bir telefon oturumuna ait.'), { code: 'proposal_session_mismatch' });
+    }
+    this.proposalCommands.set(pending.proposalId, {
+      ws, commandId: String(msg.id), method: msg.method, startedAt,
+      scopeKey: pending.proposal?.scopeKey ?? null, controller: null,
+    });
+    if (pending.status === 'approval_required') {
+      const payload = approvalRequiredPayload(pending.proposal);
+      try { this.onProposal?.(payload, pending.proposal); } catch { /* UI hatası protokolü bozmaz */ }
+      return { status: 'approval_required', payload };
+    }
+    return { status: pending.status, payload: proposalStatusPayload(pending.proposal, pending.result ?? null) };
+  }
+
   async syncNative(statusText) {
     const nb = await nativeBridge().catch(() => null);
     if (!nb) return;
@@ -203,6 +436,7 @@ export class McpBridgeClient {
         appVersion: APP_VERSION,
         build: APP_BUILD,
         schemaVersion: SCHEMA_VERSION,
+        approvalProtocol: this.approvalProtocol,
         lastRttMs: this.lastRttMs,
         lastClockSkewMs: this.lastClockSkewMs,
       }));
@@ -220,8 +454,9 @@ export class McpBridgeClient {
       this.wantOpen = false;
       this.state = 'error';
       this.lastError = 'Güvenli HTTPS/WSS sunucu URL ve MCP Token gerekli.';
-      if (McpBridgeNative) {
-        try { await McpBridgeNative.stop(); } catch { /* yoksay */ }
+      const nb = await nativeBridge().catch(() => null);
+      if (nb) {
+        try { await nb.stop(); } catch { /* yoksay */ }
       }
       this.emit();
       return;
@@ -233,8 +468,9 @@ export class McpBridgeClient {
     this.lastError = '';
     this.emit();
 
-    if (McpBridgeNative) {
-      try { await McpBridgeNative.start({ status: 'MCP sunucusuna bağlanılıyor…' }); } catch { /* yoksay */ }
+    const nb = await nativeBridge().catch(() => null);
+    if (nb) {
+      try { await nb.start({ status: 'MCP sunucusuna bağlanılıyor…' }); } catch { /* yoksay */ }
     }
 
     try {
@@ -263,6 +499,7 @@ export class McpBridgeClient {
                 appVersion: APP_VERSION,
                 build: APP_BUILD,
                 schemaVersion: SCHEMA_VERSION,
+                approvalProtocol: this.approvalProtocol,
               }));
             } catch { /* yoksay */ }
           }
@@ -277,6 +514,7 @@ export class McpBridgeClient {
 
       ws.onclose = (ev) => {
         this.connecting = false;
+        this.cancelProposalsForSocket(ws);
         clearInterval(this.pingTimer);
         if (this.ws === ws) this.ws = null;
         if (!this.wantOpen) {
@@ -296,16 +534,37 @@ export class McpBridgeClient {
       this.wantOpen = false;
       this.state = 'error';
       this.lastError = e.message || String(e);
-      if (McpBridgeNative) {
-        try { await McpBridgeNative.stop(); } catch { /* yoksay */ }
+      if (nb) {
+        try { await nb.stop(); } catch { /* yoksay */ }
       }
       this.emit();
+    }
+  }
+
+  cancelProposalsForSocket(ws) {
+    for (const [id, record] of this.proposalCommands) {
+      if (record.ws !== ws) continue;
+      const current = this.actionService.get(id);
+      if (!current) continue;
+      try {
+        if (['awaiting_approval', 'approved'].includes(current.status)) this.actionService.cancel(id, 'Telefon bağlantısı kapandı.');
+        else if (current.status === 'applying') record.controller?.abort('Telefon bağlantısı kapandı.');
+      } catch { /* terminal durum zaten güvenlik sınırını korur */ }
     }
   }
 
   async disconnect({ fromNotification = false } = {}) {
     this.wantOpen = false;
     this.connecting = false;
+    // Bağlantı kapanırken onay bekleyen iş kesinlikle çalıştırılmaz; uygulanan işlem abort signal'ına bağlanır.
+    for (const [id, record] of this.proposalCommands) {
+      const current = this.actionService.get(id);
+      if (!current) continue;
+      try {
+        if (['awaiting_approval', 'approved'].includes(current.status)) this.actionService.cancel(id, 'Telefon bağlantısı kapandı.');
+        else if (current.status === 'applying') record.controller?.abort('Telefon bağlantısı kapandı.');
+      } catch { /* terminal durum zaten güvenlik sınırını korur */ }
+    }
     clearTimeout(this.retryTimer);
     clearInterval(this.pingTimer);
     if (this.ws) {
@@ -324,6 +583,11 @@ export class McpBridgeClient {
   async handleMessage(ws, raw) {
     let msg;
     try { msg = JSON.parse(String(raw)); } catch { return; }
+    if (msg?.type === 'capabilities') {
+      this.serverApprovalProtocol = msg.approvalProtocol ? String(msg.approvalProtocol) : null;
+      this.emit();
+      return;
+    }
     if (msg?.type === 'pong') {
       const now = Date.now();
       const sentAt = Number(msg.clientSentAt);
@@ -353,6 +617,24 @@ export class McpBridgeClient {
       this.stats.denied += 1;
       this.pushLog({ method: msg.method, tool: msg.method, ok: false, ms: 0, note: 'izin', code: 'permission_denied' });
       return reply(false, err);
+    }
+
+    const classification = classifyOperation({ method: msg.method, params: msg.params ?? {} });
+    if (classification.mutating) {
+      if (!this.asyncApproval || (this.requireApprovalHandshake && this.serverApprovalProtocol !== APPROVAL_PROTOCOL_VERSION)) {
+        const note = 'approval_unsupported: Telefon async approval kanalı etkin değil veya sürüm eşleşmiyor; mutating komut çalıştırılmadı.';
+        this.pushLog({ method: msg.method, tool: msg.method, ok: false, ms: 0, note, code: 'approval_unsupported' });
+        return reply(false, note);
+      }
+      try {
+        const pending = await this.requestMcpProposal(ws, msg, t0);
+        return reply(true, pending.payload);
+      } catch (e) {
+        const note = e?.message || String(e);
+        const code = e?.code || 'approval_error';
+        this.pushLog({ method: msg.method, tool: msg.method, ok: false, ms: Date.now() - t0, note, code });
+        return reply(false, `${code}: ${note}`);
+      }
     }
 
     let timer;

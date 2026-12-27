@@ -1,8 +1,15 @@
-# Borsam v7.5.1 / APK 14.0 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
+# Borsam v7.7.0 / Build 18 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
 
-Bu klasör, **Borsam v7.5.1** (build 14, şema `2026-12-25.v6`) için **7/24 çalışan ücretsiz bulut MCP sunucusu + telefon WebSocket köprüsüdür**. Sürümün ana hedefi: **güçlü bir ajana güvenli, öngörülebilir ve manipülasyonsuz bir araç yüzeyi** vermek (ajan sözleşmesi + bütçe/tekrar/döngü korumaları) ve **Ajan Konsolu** ile telefonda şeffaf denetim.
+Bu klasör, **Borsam v7.7.0** (build 18, şema `2026-12-26.v7`) için **7/24 çalışan bulut MCP sunucusu + telefon WebSocket köprüsüdür**. Sürümün ana hedefi: **güçlü bir ajana güvenli, öngörülebilir ve manipülasyonsuz bir araç yüzeyi** vermek (ajan sözleşmesi + bütçe/tekrar/döngü korumaları) ve **Ajan Konsolu** ile telefonda şeffaf denetim.
 
 > **Dağıtım kuralı (yeni sistem):** Her sürümün çıktısı **iki yerde birden** durur — **GitHub Releases** (APK + kaynak zip + worker zip, sha256 listesiyle) ve **Google Drive** (aynı dosyalar). Drive tek başına yeterli sayılmaz; GitHub'da sürüm etiketi + asset yoksa sürüm "yayınlanmış" kabul edilmez.
+
+## 27.12.2026 v7.7.0 Sürümü (mevcut kimlik)
+
+- **Veri zinciri:** Uygulama mum/kota isteklerinde Worker REST → TradingView beslemesi → Yahoo → son iyi önbellek sırasını kullanır; ETag ile değişmeyen seriler 304 döner.
+- **Analiz ve tarama:** `get_full_analysis`, skor kartı, destek/direnç ve `scan_bist` ortak 220 barlık temiz seri ve `full-v2` skor profilini kullanır. Tarama zaman dilimi, preset eşikleri ve filtre sınırları yanıtta açıklanır.
+- **Kullanıcı durumu ve alarmlar:** İzleme listesi, alarmlar, son varlıklar, görünüm ayarları ve Pine kütüphanesi token/anahtar içermeden Worker Durable Object'te yedeklenir; kaçırılmış alarm olayları ayrı uçtan okunabilir.
+- **Sürüm kimliği:** Worker ve uygulama `7.7.0`, build `18`, şema `2026-12-26.v7`; kök ve uygulama `package-lock.json` dosyaları da aynı sürümü taşır.
 
 ## 26.12.2026 v7.5.1 Sürümü (Dış test bulguları: çizim iddiası = ölçülen nesne sayısı)
 
@@ -70,7 +77,7 @@ Bu klasör, **Borsam v7.5.1** (build 14, şema `2026-12-25.v6`) için **7/24 ça
 > **Not:** `borsam-v7.apk` değiştirilmedi; telefon tarafı düzeltmeleri yeni APK derlenip yüklendiğinde etkinleşir. Temiz kaynak paketi Google Drive'da (`borsam-v7-kaynak.zip`) güncellendi.
 
 ## Özellikler
-- **7/24 Bulut Araçları:** `search_assets`, `get_market_status`, `get_quote`, `get_candles`, `get_full_analysis`, `get_scorecard`, `get_support_resistance`, `get_structure`, `get_fvg`, `get_order_blocks`, `get_patterns`, `get_fibonacci`, `get_trendlines`, `scan_bist` (`BIST 30` / `BIST 50`), `get_data_health`, `get_session_digest`, `get_agent_contract` — toplam **29 araç**.
+- **7/24 Bulut Araçları:** `search_assets`, `get_market_status`, `get_quote`, `get_candles`, `get_full_analysis`, `get_scorecard`, `get_support_resistance`, `get_structure`, `get_fvg`, `get_order_blocks`, `get_patterns`, `get_fibonacci`, `get_trendlines`, `scan_bist` (`BIST 30` / `BIST 50`), `get_data_health`, `get_session_digest`, `get_agent_contract` — bulut ve telefon araçlarıyla toplam **39 araç**.
 - **Telefon Canlı Kontrol Araçları (`wss://.../ws/phone`):** `open_asset`, `draw_layer`, `draw_custom_sketch`, `clear_drawings`, `capture_chart_image`, `get_watchlist`, `toggle_watchlist`, `manage_alerts`.
 - **Otomatik Yahoo Yedeği:** Cloudflare IP'si Yahoo'da kısıtlanırsa istek otomatik olarak bağlı telefon üzerinden geçirilir.
 - **Kendinden Açıklamalı Kılavuzlar:** `/llms.txt`, `/llms-full.txt`, `/guide`, `/openapi.json`, `/contract.json`, `/skill.md`, `/changelog`, `/health`.
@@ -82,9 +89,9 @@ Her sürümde aşağıdaki üç dosya **hem GitHub Releases** etiketine **hem Go
 
 | Dosya | GitHub | Drive |
 |---|---|---|
-| `borsam-v14.apk` (imzalı, versionCode 14) | Release + `dagitim/v7.5.1/` | Drive dosyası |
-| `borsam-v7.5.1-kaynak.zip` | Release + `dagitim/v7.5.1/` | Drive dosyası |
-| `borsam-worker-7.5.1.zip` | Release + `dagitim/v7.5.1/` | Drive dosyası |
+| `borsam-v<build>.apk` (varsa imzalı APK) | Release + `dagitim/v<version>/` | Drive dosyası |
+| `borsam-v<version>-kaynak.zip` | Release + `dagitim/v<version>/` | Drive dosyası |
+| `borsam-worker-<version>.zip` | Release + `dagitim/v<version>/` | Drive dosyası |
 
 **v7.5.0 APK:** `borsam-v13.apk` · 5.279.059 bayt · sha256 `e1acc3a8a0d3366fb6659054c95b5621f3b630520fdf9901837d06f507bbb0c8` · paket `tr.borsam.app` · versionCode 13 / versionName 13.0 · v1+v2+v3 imza doğrulandı.
 
@@ -127,7 +134,7 @@ curl https://borsam-mcp.SENINADIN.workers.dev/contract.json   # ajan sözleşmes
 curl https://borsam-mcp.SENINADIN.workers.dev/skill.md        # skill paketi (ne zaman + protokol + tarifler)
 ```
 
-Yerel testler: kök `npm test` (75 test), uygulama `cd borsam && npm test` (115 test).
+Yerel testler: kök `npm test`; uygulama testleri için `cd borsam && npm test`.
 
 ## APK İmza Kimliği (Signing) — KALICI KURAL
 

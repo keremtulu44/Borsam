@@ -3,11 +3,25 @@
 // Bekleyen RPC komutları SQLite + Alarm ile korunur: hibernasyon olsa bile güvenli zaman aşımı çalışır.
 import { getQuote } from './market.js';
 import { bistStatus } from './lib/market-status.js';
+import { userBlobError } from './lib/user-state.js';
+import {
+  APPROVAL_PROTOCOL_VERSION, canonicalProposalPayload, isApprovalRequiredPayload,
+} from '../shared/approval-contract.js';
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const MIN_TIMEOUT_MS = 2_000;
 const MAX_TIMEOUT_MS = 30_000;
 const PENDING_KEY = 'pendingCalls';
+const PROPOSAL_KEY = 'proposalResults';
+const PROPOSAL_RETENTION_MS = 24 * 60 * 60 * 1000;
+const PROPOSAL_PENDING_STATUSES = new Set(['approval_required', 'awaiting_approval', 'approved']);
+const PROPOSAL_TERMINAL_STATUSES = new Set(['applied', 'rejected', 'cancelled', 'expired', 'rolled_back']);
+const proposalMutationApplied = (payload, proposalId = null) => {
+  const canonical = canonicalProposalPayload(payload);
+  if (!canonical || canonical.proposalError) return false;
+  if (proposalId && String(canonical.proposalId) !== String(proposalId)) return false;
+  return canonical.status === 'applied' && canonical.mutationApplied === true;
+};
 // v7.7 (P2-11/P2-12): kullanıcı durumu yedeği + kaçırılmış alarm olayları.
 const USER_STATE_KEY = 'userState';
 const ALARM_EVENTS_KEY = 'alarmEvents';
@@ -42,9 +56,141 @@ export class PhoneRelay {
     const now = Date.now();
     const list = rows ?? [...this.pending.entries()]
       .filter(([, p]) => p.expiresAt > now)
-      .map(([id, p]) => ({ id, wsTag: p.wsTag, method: p.method, expiresAt: p.expiresAt }));
+      .map(([id, p]) => ({ id, wsTag: p.wsTag, method: p.method, sessionId: p.sessionId ?? '', expiresAt: p.expiresAt }));
     if (list.length) await this.ctx.storage.put(PENDING_KEY, list);
     else await this.ctx.storage.delete(PENDING_KEY);
+  }
+
+  /** Mutation izi varsa pending kaydı expired/cancelled diye kapatma. */
+  proposalUncertainty(row) {
+    const canonical = canonicalProposalPayload(row?.result);
+    return row?.status === 'applying' || Boolean(canonical?.proposalError)
+      || canonical?.mutationApplied === true || canonical?.statusUnconfirmed === true;
+  }
+
+  unconfirmedProposalRecord(row, reason, extra = {}) {
+    const canonical = canonicalProposalPayload(row?.result);
+    const previousResult = row?.result && typeof row.result === 'object' ? row.result : {};
+    return {
+      ...row,
+      statusUnconfirmed: true,
+      result: {
+        ...previousResult,
+        status: row.status,
+        proposalId: row.proposalId,
+        commandId: row.commandId,
+        // statusUnconfirmed varken false bir kanıt değil, bilinmeyenli bir
+        // kayıt olarak taşınır; Worker bunu başarıya çeviremez.
+        mutationApplied: canonical?.mutationApplied === true,
+        statusUnconfirmed: true,
+        reason,
+        ...extra,
+      },
+      updatedAt: Date.now(),
+    };
+  }
+
+  async readProposalRecords() {
+    const rows = await this.ctx.storage.get(PROPOSAL_KEY);
+    const now = Date.now();
+    const source = Array.isArray(rows) ? rows : [];
+    const list = [];
+    let changed = false;
+    for (const row of source) {
+      const unconfirmed = row?.status === 'applying' || row?.statusUnconfirmed === true
+        || row?.result?.statusUnconfirmed === true;
+      const stale = !(row?.updatedAt > now - PROPOSAL_RETENTION_MS);
+      if (!row?.proposalId || (stale && !unconfirmed)) {
+        changed = true;
+        continue;
+      }
+      const expired = row.expiresAt && Number(row.expiresAt) <= now;
+      if (expired && PROPOSAL_PENDING_STATUSES.has(row.status)) {
+        if (this.proposalUncertainty(row)) {
+          // approved/approval_required kaydıyla eşzamanlı bir applied izi
+          // varsa TTL, gerçek sonucu uydurup expired demez.
+          list.push(this.unconfirmedProposalRecord(row, 'proposal_ttl_unconfirmed', { ttlExpired: true }));
+        } else {
+          list.push({
+            ...row,
+            status: 'expired',
+            result: {
+              ...(row.result && typeof row.result === 'object' ? row.result : {}),
+              status: 'expired', proposalId: row.proposalId, commandId: row.commandId,
+              mutationApplied: false, reason: 'proposal_expired',
+            },
+            updatedAt: now,
+          });
+        }
+        changed = true;
+      } else if (expired && row.status === 'applying') {
+        // Applying, mutation sonucu belirsiz olduğu için expired/rolled_back
+        // yapılamaz. TTL açık unconfirmed işareti ve alarmla korunur.
+        if (!row.statusUnconfirmed && !row.result?.statusUnconfirmed) {
+          list.push(this.unconfirmedProposalRecord(row, 'proposal_ttl_unconfirmed', { ttlExpired: true }));
+          changed = true;
+        } else list.push(row);
+      } else {
+        list.push(row);
+      }
+    }
+    if (changed || list.length !== source.length) await this.ctx.storage.put(PROPOSAL_KEY, list);
+    return list;
+  }
+
+  async writeProposalRecord(record) {
+    const rows = await this.readProposalRecords();
+    const previous = rows.find((row) => row.proposalId === record.proposalId);
+    // Terminal kayıt immutable: aynı status'la gelen late/duplicate result bile
+    // ilk kanıtlanmış sonucu overwrite edemez.
+    if (previous && PROPOSAL_TERMINAL_STATUSES.has(previous.status)) return previous;
+    const next = [...rows.filter((row) => row.proposalId !== record.proposalId), record];
+    await this.ctx.storage.put(PROPOSAL_KEY, next.slice(-100));
+    if (!PROPOSAL_TERMINAL_STATUSES.has(record.status)) {
+      await this.scheduleProposalAlarm(record).catch(() => {});
+    }
+    return record;
+  }
+
+  /** Socket kapandığında onay bekleyen kayıtları cancel; mutation izi varsa
+   *  applying/approved kaydını sessizce rolled_back saymaz. */
+  async closeProposalRecordsForSocket(tag) {
+    if (!tag) return;
+    const rows = await this.readProposalRecords();
+    for (const row of rows) {
+      if (row.wsTag !== tag) continue;
+      if (PROPOSAL_PENDING_STATUSES.has(row.status) && !this.proposalUncertainty(row)) {
+        await this.writeProposalRecord({
+          ...row,
+          status: 'cancelled',
+          result: {
+            ...(row.result && typeof row.result === 'object' ? row.result : {}),
+            status: 'cancelled', proposalId: row.proposalId, commandId: row.commandId,
+            mutationApplied: false, reason: 'phone_connection_closed',
+          },
+          updatedAt: Date.now(),
+        });
+      } else if (!PROPOSAL_TERMINAL_STATUSES.has(row.status)
+        && (row.status === 'applying' || this.proposalUncertainty(row))) {
+        await this.writeProposalRecord(this.unconfirmedProposalRecord(
+          row, 'phone_connection_closed', { connectionClosed: true },
+        ));
+      }
+    }
+  }
+
+  /** Proposal TTL'ini pending RPC alarmından ayrı olarak DO alarmına bağla. */
+  async scheduleProposalAlarm(record) {
+    const expiresAt = Number(record?.expiresAt);
+    if (!Number.isFinite(expiresAt) || PROPOSAL_TERMINAL_STATUSES.has(record?.status)
+      || typeof this.ctx.storage.setAlarm !== 'function') return;
+    const existing = typeof this.ctx.storage.getAlarm === 'function'
+      ? await this.ctx.storage.getAlarm().catch(() => null)
+      : null;
+    const at = Math.max(Date.now() + 1000, expiresAt);
+    if (existing == null || !Number.isFinite(Number(existing)) || at < Number(existing)) {
+      await this.ctx.storage.setAlarm(at);
+    }
   }
 
   async dropPending(id, entry = null) {
@@ -70,11 +216,19 @@ export class PhoneRelay {
       }
     }
     await this.persistPending();
+    let proposalRows = [];
+    try { proposalRows = await this.readProposalRecords(); } catch { /* proposal alarmı diğer temizliği engellemez */ }
     // v7.7 (P2-12): yedeklenmiş alarmlar için tarama da bu alarm zemininde koşar.
     try { await this.sweepAlarms(); } catch { /* tarama hatası bekleyen komutları etkilemez */ }
     const candidates = [];
     if (this.pending.size) {
       candidates.push(Math.min(...[...this.pending.values()].map((p) => p.expiresAt)));
+    }
+    for (const row of proposalRows) {
+      const expiresAt = Number(row?.expiresAt);
+      if (!PROPOSAL_TERMINAL_STATUSES.has(row?.status) && Number.isFinite(expiresAt) && expiresAt > now) {
+        candidates.push(expiresAt);
+      }
     }
     const state = await this.ctx.storage.get(USER_STATE_KEY).catch(() => null);
     if (Array.isArray(state?.blob?.alerts) && state.blob.alerts.length) {
@@ -138,6 +292,7 @@ export class PhoneRelay {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server, ['phone']);
+      try { server.send(JSON.stringify({ type: 'capabilities', approvalProtocol: APPROVAL_PROTOCOL_VERSION })); } catch { /* soket kapanmış olabilir */ }
       const meta = {
         wsTag: `ws_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
         connectedAt: Date.now(),
@@ -164,6 +319,7 @@ export class PhoneRelay {
         appVersion: meta?.appVersion ?? null,
         build: meta?.build ?? null,
         schemaVersion: meta?.schemaVersion ?? null,
+        approvalProtocol: meta?.approvalProtocol ?? null,
         lastRttMs: meta?.lastRttMs ?? null,
         lastClockSkewMs: meta?.lastClockSkewMs ?? null,
         lastSeen: meta?.lastSeen ? new Date(meta.lastSeen).toISOString() : null,
@@ -181,7 +337,7 @@ export class PhoneRelay {
         );
       }
       const body = await request.json();
-      const { method, params = {}, timeoutMs = DEFAULT_TIMEOUT_MS } = body ?? {};
+      const { method, params = {}, timeoutMs = DEFAULT_TIMEOUT_MS, sessionId = '' } = body ?? {};
       const effectiveTimeout = Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Number(timeoutMs) || DEFAULT_TIMEOUT_MS));
       const wsTag = ws.deserializeAttachment()?.wsTag ?? '';
       const id = `r_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -194,7 +350,7 @@ export class PhoneRelay {
           this.persistPending().catch(() => {});
           reject(new Error(`Telefon yanıt süresi doldu (${effectiveTimeout} ms): ${method}`));
         }, effectiveTimeout);
-        this.pending.set(id, { resolve, reject, timer, wsTag, method, expiresAt });
+        this.pending.set(id, { resolve, reject, timer, wsTag, method, sessionId: String(sessionId ?? ''), expiresAt });
         try {
           ws.send(JSON.stringify({ id, type: 'cmd', method, params }));
         } catch (sendErr) {
@@ -222,13 +378,37 @@ export class PhoneRelay {
       }
     }
 
+    // 3b) Telefon proposal sonucu: yalnız aynı MCP sessionId + proposalId ile okunur.
+    // Bu endpoint relay'in internal stub'udur; Worker herkese açık bir URL açmaz.
+    if (url.pathname === '/internal/proposal' && request.method === 'GET') {
+      const proposalId = String(url.searchParams.get('proposalId') ?? '');
+      const sessionId = String(url.searchParams.get('sessionId') ?? '');
+      if (!proposalId || !sessionId) return Response.json({ ok: false, error: 'proposalId ve sessionId gerekli.' }, { status: 400 });
+      const rows = await this.readProposalRecords();
+      const row = rows.find((item) => item.proposalId === proposalId && item.sessionId === sessionId);
+      if (!row) return Response.json({ ok: false, error: 'proposal_not_found' }, { status: 404 });
+      const canonical = canonicalProposalPayload(row.result);
+      const statusUnconfirmed = row.statusUnconfirmed === true || row.result?.statusUnconfirmed === true
+        || Boolean(canonical?.proposalError) || row.status === 'applying'
+        || (row.status !== 'applied' && canonical?.mutationApplied === true);
+      if (!PROPOSAL_TERMINAL_STATUSES.has(row.status)) {
+        await this.scheduleProposalAlarm(row).catch(() => {});
+      }
+      return Response.json({
+        ok: true, proposalId: row.proposalId, commandId: row.commandId,
+        status: row.status, result: row.result,
+        statusUnconfirmed,
+        mutationApplied: row.status === 'applied' && !statusUnconfirmed
+          && proposalMutationApplied(row.result, row.proposalId),
+      });
+    }
+
     // 4) Kullanıcı durumu yedeği (v7.7, P2-11): blob DO depolamasında saklanır.
     if (url.pathname === '/internal/user-state') {
       if (request.method === 'PUT') {
         const body = await request.json().catch(() => null);
-        if (!body?.blob || typeof body.blob !== 'object') {
-          return Response.json({ ok: false, error: 'blob gerekli.' }, { status: 400 });
-        }
+        const blobError = userBlobError(body?.blob);
+        if (blobError) return Response.json({ ok: false, error: blobError }, { status: 400 });
         const state = { blob: body.blob, updatedAt: new Date().toISOString() };
         await this.ctx.storage.put(USER_STATE_KEY, state);
         const alertCount = Array.isArray(body.blob.alerts) ? body.blob.alerts.length : 0;
@@ -276,6 +456,7 @@ export class PhoneRelay {
         ...(msg.appVersion ? { appVersion: String(msg.appVersion) } : {}),
         ...(msg.build !== undefined ? { build: Number(msg.build) || msg.build } : {}),
         ...(msg.schemaVersion ? { schemaVersion: String(msg.schemaVersion) } : {}),
+        ...(msg.approvalProtocol !== undefined ? { approvalProtocol: String(msg.approvalProtocol ?? '') } : {}),
         ...(msg.lastRttMs !== undefined ? { lastRttMs: msg.lastRttMs } : {}),
         ...(msg.lastClockSkewMs !== undefined ? { lastClockSkewMs: msg.lastClockSkewMs } : {}),
       };
@@ -294,10 +475,55 @@ export class PhoneRelay {
       return;
     }
 
+    // Async proposal ara durumu (approved/applying); mutationApplied kesinlikle false olmalı.
+    if (msg?.type === 'proposal:status' && msg.proposalId) {
+      const rows = await this.readProposalRecords();
+      const row = rows.find((item) => item.proposalId === msg.proposalId);
+      if (!row || String(row.commandId ?? '') !== String(msg.commandId ?? '') || row.wsTag !== tag) return;
+      const result = canonicalProposalPayload(msg.result);
+      if (!result || result.proposalError || result.statusUnconfirmed === true) return;
+      if (String(result.proposalId ?? '') !== String(msg.proposalId)) return;
+      if (String(result.commandId ?? '') !== String(msg.commandId ?? '')) return;
+      if (!['awaiting_approval', 'approved', 'applying'].includes(result.status) || result.mutationApplied !== false) return;
+      await this.writeProposalRecord({ ...row, status: result.status, result, updatedAt: Date.now() });
+      return;
+    }
+
+    // Async proposal sonucu (ilk reply zaten pending RPC'yi kapatmış olur).
+    if (msg?.type === 'proposal:result' && msg.proposalId) {
+      const rows = await this.readProposalRecords();
+      const row = rows.find((item) => item.proposalId === msg.proposalId);
+      if (!row || String(row.commandId ?? '') !== String(msg.commandId ?? '') || row.wsTag !== tag) return;
+      const result = canonicalProposalPayload(msg.result);
+      if (!result || result.proposalError || result.statusUnconfirmed === true) return;
+      if (String(result.proposalId ?? '') !== String(msg.proposalId)) return;
+      if (String(result.commandId ?? '') !== String(msg.commandId ?? '')) return;
+      const status = result.status;
+      if (!PROPOSAL_TERMINAL_STATUSES.has(status)) return;
+      if (status === 'applied' ? result.mutationApplied !== true : result.mutationApplied !== false) return;
+      await this.writeProposalRecord({ ...row, status, result, updatedAt: Date.now() });
+      return;
+    }
+
     // RPC yanıtı (yalnızca komutu gönderdiğimiz soketten gelirse geçerli)
     if (msg?.type === 'reply' && msg.id) {
       const entry = this.pending.get(msg.id);
       if (!entry || (entry.wsTag && tag && entry.wsTag !== tag)) return;
+      if (msg.ok && isApprovalRequiredPayload(msg.result)) {
+        const proposal = canonicalProposalPayload(msg.result);
+        if (!proposal || proposal.proposalError || proposal.status !== 'approval_required'
+          || !proposal.proposalId || String(proposal.commandId ?? '') !== String(msg.id)) {
+          await this.dropPending(msg.id, entry);
+          entry.reject?.(new Error('approval_required: proposal/command korelasyonu geçersiz.'));
+          return;
+        }
+        await this.writeProposalRecord({
+          proposalId: String(proposal.proposalId), commandId: String(msg.id),
+          sessionId: String(entry.sessionId ?? ''), wsTag: entry.wsTag ?? tag,
+          method: entry.method, status: 'approval_required', result: proposal,
+          updatedAt: Date.now(), expiresAt: Date.parse(proposal.expiresAt) || entry.expiresAt,
+        });
+      }
       await this.dropPending(msg.id, entry);
       if (msg.ok) entry.resolve?.(msg.result);
       else entry.reject?.(new Error(msg.error || 'Telefon komutu başarısız.'));
@@ -306,6 +532,7 @@ export class PhoneRelay {
 
   async webSocketClose(ws) {
     const tag = ws.deserializeAttachment()?.wsTag ?? '';
+    await this.closeProposalRecordsForSocket(tag);
     for (const [id, p] of this.pending.entries()) {
       if (tag && p.wsTag && p.wsTag !== tag) continue; // başka (yeni) soketin komutuna dokunma
       if (p.timer) clearTimeout(p.timer);

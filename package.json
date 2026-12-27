@@ -3,7 +3,7 @@
   "version": "7.7.0",
   "private": true,
   "type": "module",
-  "description": "Borsam v7.4 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object Telefon Relay + REST + AI Kullanım Kılavuzu)",
+  "description": "Borsam v7.7.0 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object Telefon Relay + REST + AI Kullanım Kılavuzu)",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",

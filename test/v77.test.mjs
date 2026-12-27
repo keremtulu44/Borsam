@@ -108,6 +108,21 @@ test('v7.7 /api/user-state: PUT yalnız tam token, GET her rolde (P2-11)', async
   assert.equal(gotBody.state.blob.settings.theme, 'dark');
 });
 
+test('v7.7 /api/user-state: diziler ve gizli bağlantı alanları kaydedilmez', async () => {
+  const { env, store } = makeEnv();
+  const sensitive = await call(env, '/api/user-state', {
+    method: 'PUT', headers: { ...FULL, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ blob: { settings: { theme: 'dark', key: 'secret' } } }),
+  });
+  assert.equal(sensitive.status, 400);
+  const array = await call(env, '/api/user-state', {
+    method: 'PUT', headers: { ...FULL, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ blob: [] }),
+  });
+  assert.equal(array.status, 400);
+  assert.equal(store.has('userState'), false);
+});
+
 test('v7.7 /api/alarms/events + ack: olay listesi ve tam-token onayı (P2-12)', async () => {
   const { env, store } = makeEnv();
   store.set('alarmEvents', [{ id: 'a1', assetId: 'BIST:THYAO', condition: 'above', price: 300, seenPrice: 305, at: new Date().toISOString() }]);

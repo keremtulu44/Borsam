@@ -6,6 +6,8 @@
 // bu dosyayı paket kurulu olmadan da import edebilmeli (test bağımsızlığı). CapacitorHttp
 // ilk native istekte tembel (lazy) yüklenir; tarayıcı/Node yolunda hiç yüklenmez.
 
+import { validateYahooPath } from './yahoo-path.js';
+
 const capGlobal = globalThis.Capacitor ?? null;
 
 export const isApp = (() => {
@@ -46,6 +48,12 @@ export async function request(url, { method = 'GET', headers = {}, data, timeout
   let body = text;
   try { body = JSON.parse(text); } catch { /* düz metin */ }
   return { status: r.status, body };
+}
+
+/** MCP üzerinden gelen Yahoo chart isteğini aynı allowlist'ten geçirir. */
+export async function proxyYahoo(path) {
+  if (!validateYahooPath(path)) throw new Error('Geçersiz Yahoo yolu.');
+  return getJson(path);
 }
 
 /** Yahoo yolu; birinci sunucu yanıt vermezse ikincisi denenir. Tarayıcıda /yahoo vekili, Node'da (test) doğrudan. */

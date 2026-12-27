@@ -70,7 +70,8 @@ function makeEnv({ phoneCall = null, statusObj = null, fetchFn = null } = {}) {
       if (params.timeframe) activeTf = params.timeframe;
       const y = yahooByTf(`?interval=${activeTf === '15' ? '15m' : activeTf === '60' ? '60m' : '1d'}`);
       const raw = buildBarsFromYahoo(y, activeTf);
-      const clean = cleanTail(closedBars(raw, activeTf)).bars;
+      const isBist = !String(activeSym).includes(':') || String(activeSym).startsWith('BIST:');
+      const clean = cleanTail(closedBars(raw, activeTf, Date.now(), isBist)).bars;
       if (params.layer === 'destek') {
         const zones = Array.isArray(params.sharedZones) ? params.sharedZones : zoneSet(clean, params).zones;
         return {
@@ -389,7 +390,7 @@ test('P2: barsAvailable aktif timeframe\'e göre doğrulanır; eksik channel nee
 
 test('P3: sürüm ve gözlemlenebilirlik alanları tüm uçlarda ayrı ve tutarlı (v7.3.0 / build 18 / schema 2026-12-26.v7)', async () => {
   const env = makeEnv();
-  assert.equal(MCP_TOOLS.length, 39);
+  assert.equal(MCP_TOOLS.length, 40);
   const h = await worker.fetch(new Request(`${BASE}/health`), env);
   const hj = await h.json();
   assert.equal(hj.version, WORKER_VERSION);

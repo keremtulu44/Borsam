@@ -1,5 +1,5 @@
 // Borsam v7 MCP Streamable HTTP (JSON-RPC 2.0) motoru.
-// 23 araç (Bulut: piyasa + teknik analiz + BIST tarayıcı, Telefon: çizim + ekran görüntüsü + takip/alarm)
+// 40 araç (Bulut: piyasa + teknik analiz + BIST tarayıcı, Telefon: çizim + ekran görüntüsü + takip/alarm + proposal durumu)
 // + 4 Resource + 2 Prompt.
 import {
   getBars, getQuote, searchAssets, scanBist, ANALYSIS_LIMIT, normTf, resolveTf,
@@ -24,6 +24,9 @@ import {
   claimPolicyFor, analysisSeen, frameSeen, tfScopeOf, TRUST_PROTOCOL, symbolKey, timeframeKey,
 } from './lib/agent.js';
 import { APP_VERSION, WORKER_VERSION, APP_BUILD, SCHEMA_VERSION, MIN_COMPAT_APP_VERSION, CHANGELOG, versionInfo } from './lib/version.js';
+import {
+  canonicalProposalPayload, isProposalStatusPayload, PROPOSAL_STATUSES,
+} from '../shared/approval-contract.js';
 
 export const MCP_TOOLS = [
   // ---------- Piyasa (Bulut 7/24) ----------
@@ -261,7 +264,7 @@ export const MCP_TOOLS = [
       type: 'object',
       properties: {
         universe: { type: 'string', enum: ['bist30', 'bist50'], default: 'bist30' },
-        preset: { type: 'string', enum: ['all', 'gainers', 'losers', 'volume', 'score', 'oversold', 'overbought', 'ema', 'squeeze', 'breakout'], default: 'all' },
+        preset: { type: 'string', enum: SCAN_PRESETS, default: 'all' },
         timeframe: { type: 'string', enum: ['1', '5', '15', '30', '60', '120', '240', 'D', 'W', 'M'], default: 'D', description: 'Tarama zaman dilimi (göstergeler bu dilimden hesaplanır).' },
         minRsi: { type: 'number', minimum: 0, maximum: 100 },
         maxRsi: { type: 'number', minimum: 0, maximum: 100 },
@@ -279,6 +282,17 @@ export const MCP_TOOLS = [
     group: 'phone',
     mutating: false,
     inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'get_proposal_status',
+    description: 'Telefon async onay proposalının korelasyonlu durumunu sorgular. Salt okunurdur; mutation yapmaz, sonucu cache’lemez. proposalId ve aynı MCP sessionId gerekir.',
+    group: 'phone',
+    mutating: false,
+    inputSchema: {
+      type: 'object',
+      properties: { proposalId: { type: 'string', description: 'İlk approval_required yanıtındaki proposalId' } },
+      required: ['proposalId'],
+    },
   },
   {
     name: 'open_asset',
@@ -585,7 +599,7 @@ const NUMERIC_KINDS = new Set(['quote']);
 /** Aynı girdiyle tekrar edilirse yeniden çizilmemesi gereken komutlar. */
 const DRAW_TOOLS = new Set(['draw_layer', 'draw_custom_sketch']);
 const NO_REUSE = new Set([
-  'get_session_digest', 'get_agent_contract', 'get_market_status', 'get_phone_status',
+  'get_session_digest', 'get_agent_contract', 'get_market_status', 'get_phone_status', 'get_proposal_status',
   // v7.5.1: çizim yaşam döngüsü araçları ASLA önbellekten yanıtlanmaz — liste/sayı her çağrıda taze olmalı.
   'list_drawings', 'undo_drawing', 'delete_drawings', 'clear_drawings',
   // v7.6: canlı durum araçları asla önbelleklenmez (durum her çağrıda taze).
@@ -614,9 +628,9 @@ const MCP_PROMPTS = [
 ];
 
 // Tek mum serisi + tek skor profili: tüm analiz araçları aynı kapanmış, temizlenmiş 220 mum penceresini kullanır (B1).
-const analysisBars = (bars, tf) => closedBars(bars, tf);
+const analysisBars = (bars, tf, isBist = false) => closedBars(bars, tf, Date.now(), isBist);
 const analysisMeta = (bars, { tf = 'D', clean, scorecard: sc, isBist = true, rawBars = null, extra = {} } = {}) => {
-  const c = clean ?? cleanTail(analysisBars(bars, tf));
+  const c = clean ?? cleanTail(analysisBars(bars, tf, isBist));
   return seriesMeta(rawBars ?? bars, {
     tf, clean: c, scorecard: sc, isBist, seriesLimit: ANALYSIS_LIMIT,
     extra: {
@@ -673,6 +687,99 @@ function timeframeGuard(args = {}) {
 
 const okData = (data, meta = {}, warnings = []) => okEnvelope(data, meta, warnings);
 const failData = (error, extra = {}, meta = {}, warnings = []) => failEnvelope(error, extra, meta, warnings);
+
+function proposalPayloadOf(value) {
+  return canonicalProposalPayload(value);
+}
+
+class ProposalEnvelopeSignal extends Error {
+  constructor(payload) {
+    super('Telefon proposal yanıtı.');
+    this.name = 'ProposalEnvelopeSignal';
+    this.payload = payload;
+  }
+}
+
+const UNSUCCESSFUL_TERMINAL_STATUSES = new Set(['rejected', 'cancelled', 'expired', 'rolled_back']);
+
+/**
+ * Proposal durumunu yalnız `applied` olarak başarıya çevirme. Nested relay /
+ * telefon zarflarında çelişki varsa canonical payload proposalError taşır.
+ * Reddedilmiş/iptal edilmiş/süresi dolmuş/geri alınmış işlem de başarı değildir.
+ */
+function proposalMutationError(payload) {
+  if (payload?.proposalError) return payload.proposalError;
+  const status = payload?.status;
+  if (!payload?.proposalId || !status || status === 'draft'
+    || !['approval_required', ...PROPOSAL_STATUSES].includes(status)) return 'proposal_invalid';
+  if (payload.statusUnconfirmed === true || payload.connectionClosed === true
+    || payload.result?.statusUnconfirmed === true || payload.result?.connectionClosed === true) {
+    return 'proposal_mutation_unconfirmed';
+  }
+  const applied = status === 'applied';
+  if (applied !== (payload?.mutationApplied === true)) return 'proposal_mutation_unconfirmed';
+  if (UNSUCCESSFUL_TERMINAL_STATUSES.has(status)) return `proposal_${status}`;
+  return null;
+}
+
+/** Pending/applied proposal zarfı; normal draw/finalize/rememberResult yoluna girmez. */
+function proposalToolEnvelope(payload, name) {
+  const status = payload?.status ?? 'approval_required';
+  const pending = ['approval_required', 'awaiting_approval', 'approved', 'applying'].includes(status);
+  const mutationError = proposalMutationError(payload);
+  if (mutationError) {
+    const unsuccessful = UNSUCCESSFUL_TERMINAL_STATUSES.has(status);
+    const unconfirmed = mutationError === 'proposal_mutation_unconfirmed'
+      || mutationError === 'proposal_invalid' || mutationError === 'proposal_command_mismatch';
+    return {
+      proposalAsync: true,
+      ...failEnvelope(
+        unsuccessful
+          ? `Proposal ${status} olarak tamamlandı; kalıcı değişiklik başarı olarak sayılmaz.`
+          : 'Proposal mutation durumu doğrulanamadı.',
+        {
+          tool: name, code: mutationError, status, proposalId: payload?.proposalId ?? null,
+          commandId: payload?.commandId ?? null, mutationApplied: false,
+          errorInfo: errorContract(mutationError),
+          render: {
+            status: unsuccessful ? `proposal_${status}` : 'proposal_unconfirmed',
+            drawn: 0, rendered: 0, verifiedAll: false,
+          },
+        },
+        {
+          source: 'Borsam Telefon Grafik Köprüsü', proposalAsync: true,
+          ...(unconfirmed ? { mutationUnconfirmed: true } : {}),
+        },
+      ),
+    };
+  }
+  const partial = payload?.partial === true || payload?.result?.partial === true;
+  const body = {
+    ok: true,
+    status,
+    proposalId: payload?.proposalId ?? null,
+    commandId: payload?.commandId ?? null,
+    expiresAt: payload?.expiresAt ?? null,
+    mutationApplied: status === 'applied' && payload?.mutationApplied === true,
+    newDraw: false,
+    ...(partial ? { partial: true } : {}),
+    render: {
+      status: partial ? 'partial' : (pending ? 'pending_approval' : `proposal_${status}`),
+      drawn: 0, rendered: 0, verifiedAll: false,
+      means: partial
+        ? 'Proposal kısmi uygulama raporladı; kalıcı state ve doğrulama sonucu ayrıca incelenmeli.'
+        : (pending ? 'Kullanıcı onayı bekleniyor; kalıcı çizim yapılmadı.' : 'Bu çağrı yeni bir çizim üretmedi; proposal durumu ayrı kanalda.'),
+    },
+    proposal: payload,
+    meta: { source: 'Borsam Telefon Grafik Köprüsü', approvalRequired: pending, newDraw: false, ...(partial ? { partial: true } : {}) },
+    warnings: [...(pending ? ['approval_required'] : []), ...(partial ? ['render_partial'] : [])],
+    error: null,
+  };
+  return {
+    proposalAsync: true,
+    ...okEnvelope(body, { source: 'Borsam Telefon Grafik Köprüsü', tool: name, approvalRequired: pending, newDraw: false }),
+  };
+}
 
 const SKETCH_KINDS = new Set(['zone', 'line', 'level', 'arrow', 'note', 'path', 'channel', 'fib', 'scenario', 'measure', 'highlight']);
 const KIND_ALIAS = { box: 'zone', rect: 'zone', trend: 'line', hline: 'level', hray: 'level', polyline: 'path', fibonacci: 'fib', range: 'highlight', measurement: 'measure' };
@@ -977,12 +1084,66 @@ const drawEnvelope = (res, { tool, args, symbol, timeframe, barsAvailable = null
 };
 
 async function executeToolRaw(name, args = {}, ctx = {}) {
-  const { phoneCall, phoneStatus, role = 'full', fetchFn = null } = ctx;
+  const { phoneStatus, role = 'full', fetchFn = null, getProposalResult = null } = ctx;
+  let { phoneCall } = ctx;
+  const rawPhoneCall = phoneCall;
+  if (typeof rawPhoneCall === 'function') {
+    phoneCall = async (...callArgs) => {
+      const result = await rawPhoneCall(...callArgs);
+      const proposal = proposalPayloadOf(result);
+      if (proposal) throw new ProposalEnvelopeSignal(proposal);
+      return result;
+    };
+  }
   const spec = MCP_TOOLS.find((t) => t.name === name);
   if (!spec) return failEnvelope(`Bilinmeyen araç: ${name}`, { tool: name });
   // Telefon köprüsü (okuma dahil: ekran görüntüsü/takip listesi) yalnızca tam yetkili MCP_TOKEN ile açılır.
   if (role !== 'full' && (spec.group === 'phone' || spec.mutating)) {
     return failEnvelope(`Bu araç (${name}) tam yetkili MCP_TOKEN ister. READONLY_TOKEN ile çağrılamaz.`, { tool: name });
+  }
+
+  if (name === 'get_proposal_status') {
+    const proposalId = String(args.proposalId ?? '').trim();
+    if (!proposalId) return failData('proposalId gerekli.', { tool: name, code: 'invalid_value' });
+    if (typeof getProposalResult !== 'function') return failData('async proposal kanalı desteklenmiyor.', { tool: name, code: 'approval_unsupported' });
+    try {
+      const result = await getProposalResult(proposalId);
+      const payload = proposalPayloadOf(result);
+      if (!payload || String(payload.proposalId) !== String(proposalId)) {
+        return failData('Proposal korelasyonu doğrulanamadı.', { tool: name, code: 'proposal_invalid' });
+      }
+      const mutationError = proposalMutationError(payload);
+      if (mutationError) {
+        const unsuccessful = UNSUCCESSFUL_TERMINAL_STATUSES.has(payload.status);
+        return failData(
+          unsuccessful
+            ? `Proposal ${payload.status} olarak tamamlandı; kalıcı değişiklik başarı olarak sayılmaz.`
+            : 'Proposal mutation durumu doğrulanamadı.',
+          {
+            tool: name, code: mutationError, status: payload.status, proposalId,
+            commandId: payload.commandId ?? null, mutationApplied: false,
+            errorInfo: errorContract(mutationError),
+            render: {
+              status: unsuccessful ? `proposal_${payload.status}` : 'proposal_unconfirmed',
+              drawn: 0, rendered: 0, verifiedAll: false,
+            },
+          },
+        );
+      }
+      const partial = payload?.partial === true || payload?.result?.partial === true;
+      return {
+        ...okData({
+          ...payload,
+          ...(partial ? { partial: true } : {}),
+        }, {
+          source: 'Borsam Telefon Proposal Kanalı', proposalId,
+          approvalProtocol: '2026-12-27.1', ...(partial ? { partial: true } : {}),
+        }),
+        proposalStatus: true,
+      };
+    } catch (e) {
+      return failData(e?.message || String(e), { tool: name, code: e?.code ?? 'proposal_not_found' });
+    }
   }
 
   const mOpts = { phoneCall, fetchFn };
@@ -1022,7 +1183,7 @@ async function executeToolRaw(name, args = {}, ctx = {}) {
       fetchLimit = Math.min(barsCapFor(timeframe), Math.max(ANALYSIS_LIMIT, Math.round(Number(args.asOfBar)) + 30));
     }
     const { asset, tf, bars } = await getBars(symbol, timeframe, fetchLimit, mOpts);
-    const fullClean = cleanTail(analysisBars(bars, tf));
+    const fullClean = cleanTail(analysisBars(bars, tf, asset.market === 'BIST'));
     const idx = hasAsOf ? resolveAsOfIndex(fullClean.bars, args) : null;
     if (idx == null) return { asset, tf, bars: fullClean.bars, clean: fullClean, rawBars: bars, asOfInfo: null };
     const sliced = fullClean.bars.slice(0, idx + 1);
@@ -1077,7 +1238,7 @@ async function executeToolRaw(name, args = {}, ctx = {}) {
       const isBist = asset.market === 'BIST';
       const synthetic = bars.filter(isSyntheticBar).length;
       const real = bars.filter((b) => !isSyntheticBar(b));
-      const clean = cleanTail(closedBars(real, tf));
+      const clean = cleanTail(closedBars(real, tf, Date.now(), isBist));
       const used = clean.bars;
       const span = used.length > 1 ? barSpanMs(used) : spanFromTf(tf);
       const gaps = [];
@@ -1305,7 +1466,7 @@ async function executeToolRaw(name, args = {}, ctx = {}) {
     }
     if (name === 'test_signal') {
       const { asset, tf, bars: raw } = await getBars(args.symbol, args.timeframe, args.limit ?? 800, mOpts);
-      const clean = cleanTail(closedBars(raw, tf));
+      const clean = cleanTail(closedBars(raw, tf, Date.now(), asset.market === 'BIST'));
       let result;
       try {
         result = runSignalTest(clean.bars, { rule: args.rule, horizonBars: args.horizonBars, direction: args.direction });
@@ -1337,7 +1498,7 @@ async function executeToolRaw(name, args = {}, ctx = {}) {
         });
       }
       const { asset, tf, bars: raw } = await getBars(args.symbol, args.timeframe, args.limit ?? 500, mOpts);
-      const clean = cleanTail(closedBars(raw, tf));
+      const clean = cleanTail(closedBars(raw, tf, Date.now(), asset.market === 'BIST'));
       const bars = clean.bars;
       const series = buildSeries(bars);
       const tailN = Math.min(250, Math.max(5, Math.round(Number(args.tail) || 50)));
@@ -1371,7 +1532,7 @@ async function executeToolRaw(name, args = {}, ctx = {}) {
       const needBar = Math.max(Number(args.from?.bar ?? args.from?.index ?? 0) || 0, Number(args.to?.bar ?? args.to?.index ?? 0) || 0);
       const lim = Math.min(barsCapFor(args.timeframe), Math.max(Number(args.limit) || 800, needBar + 30));
       const { asset, tf, bars: raw } = await getBars(args.symbol, args.timeframe, lim, mOpts);
-      const clean = cleanTail(closedBars(raw, tf));
+      const clean = cleanTail(closedBars(raw, tf, Date.now(), asset.market === 'BIST'));
       let m;
       try {
         m = signalMeasureMove(clean.bars, { from: args.from, to: args.to });
@@ -1846,6 +2007,7 @@ async function executeToolRaw(name, args = {}, ctx = {}) {
     const res = await phoneCall(name, args, 18_000);
     return okData(res, { source: 'Borsam Telefon Grafik Köprüsü' });
   } catch (e) {
+    if (e instanceof ProposalEnvelopeSignal) return proposalToolEnvelope(e.payload, name);
     return failEnvelope(e.message || String(e), { tool: name, ...(e?.code ? { code: e.code } : {}) });
   }
 }
@@ -1929,6 +2091,23 @@ function reuseEnvelope(stored, { ageMs, reason, sessionKey, tool, limits }) {
 
 /** Zarfı ajan sözleşmesi alanlarıyla zenginleştirir ve deftere yazar. */
 function finalizeToolResult(raw, { name, sessionKey, args, startedAt, cost, limits }) {
+  if (raw?.proposalAsync || raw?.proposalStatus) {
+    // Approval pending/terminal zarfı asla normal render sonucu, dedupe veya rememberResult değildir.
+    const ti = Array.isArray(raw?.content) ? raw.content.findIndex((c) => c?.type === 'text') : -1;
+    let obj = null;
+    if (ti >= 0) { try { obj = JSON.parse(raw.content[ti].text); } catch { obj = null; } }
+    if (obj) {
+      obj.meta = {
+        ...(obj.meta ?? {}), tool: name, sessionId: sessionKey,
+        requestId: `r${Date.now().toString(36)}`, tookMs: Math.max(0, Date.now() - startedAt),
+        contractVersion: CONTRACT_VERSION, approvalRequired: obj.status === 'approval_required' || obj.status === 'awaiting_approval',
+        proposalStatus: raw.proposalStatus === true, newDraw: false, deduplicated: false, dedupeReason: null,
+      };
+      raw.content[ti] = { type: 'text', text: JSON.stringify(obj) };
+      raw.structuredContent = obj;
+    }
+    return raw;
+  }
   const endedAt = Date.now();
   const ti = Array.isArray(raw?.content) ? raw.content.findIndex((c) => c?.type === 'text') : -1;
   let obj = null;
@@ -2120,13 +2299,17 @@ export async function runTool(name, args = {}, ctx = {}) {
       hint: 'get_agent_contract ile araç listesini okuyun.',
     });
   }
-  const mutating = Boolean(spec.mutating) || spec.group === 'phone';
+  // Telefon grubundaki salt okunur status araçları mutation cooldown'unun
+  // öznesi değildir; gerçek mutating bayrağı tool sözleşmesinden gelir.
+  const mutating = Boolean(spec.mutating);
   const cost = toolCost(name);
   const startedAt = Date.now();
   // Çizim komutları daha uzun süre bastırılır (aynı çizim 20 sn içinde yeniden çizilmesin).
   const cooldownMs = DRAW_TOOLS.has(name) ? limits.drawCooldownMs : null;
   const plan = planToolCall({
     sessionKey, tool: name, args, mutating, cost,
+    // Pending proposal zarfı özel finalize dalında rememberResult'a girmez;
+    // daha önce onaylanmış normal sonuçların mevcut dedupe davranışı korunur.
     reusable: !noReuse(name), cooldownMs, now: startedAt, limits,
   });
 
@@ -2167,6 +2350,10 @@ export async function runTool(name, args = {}, ctx = {}) {
     raw = failEnvelope(e?.message ?? String(e), {
       tool: name, code: 'internal_error', errorInfo: errorContract('internal_error'),
     });
+  }
+  if (!raw?.proposalAsync && !raw?.proposalStatus) {
+    const proposal = proposalPayloadOf(raw);
+    if (proposal && isProposalStatusPayload(raw)) raw = proposalToolEnvelope(proposal, name);
   }
   return finalizeToolResult(raw, { name, sessionKey, args, startedAt, cost, limits });
 }

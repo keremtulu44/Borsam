@@ -5,7 +5,8 @@ import { suppressOverlaps, fairValueGaps, orderBlocks, supportResistance } from 
 import { declutter2D, fixZoneLabel } from '../src/draw.js';
 import {
   BIST30, BIST50, computeScanRow, scanUniverse, scanBreadth,
-  filterScanRows, isScannerQuery, detectUniverse, shortlistForAi,
+  filterScanRows, cloudRowsToLocal, loadScanCache, saveScanCache, PRESET_CONFIG,
+  isScannerQuery, detectUniverse, shortlistForAi,
 } from '../src/scanner.js';
 
 const syms = new Set(JSON.parse(fs.readFileSync(new URL('../src/symbols.json', import.meta.url), 'utf8')).map((x) => x[0]));
@@ -107,6 +108,59 @@ test('scanner computes indicators, runs parallel scan with abort, computes bread
   const ac = new AbortController();
   ac.abort();
   await assert.rejects(() => scanUniverse('bist30', { force: true, signal: ac.signal, fetchBars: async () => makeBars(80) }), /durdu/i);
+});
+
+test('scanner presets use the same thresholds as the Worker and filter gainers/losers', () => {
+  const rows = [
+    { code: 'A', gunluk: 1, rsi14: 30, hacimKati: 1.5, skor: 65 },
+    { code: 'B', gunluk: 0, rsi14: 31, hacimKati: 1.4, skor: 64 },
+    { code: 'C', gunluk: -1, rsi14: 70, hacimKati: 2, skor: 70 },
+    { code: 'D', gunluk: null, rsi14: null, hacimKati: null, skor: null },
+  ];
+  assert.deepEqual(filterScanRows(rows, 'gainers').map((r) => r.code), ['A']);
+  assert.deepEqual(filterScanRows(rows, 'losers').map((r) => r.code), ['C']);
+  assert.deepEqual(filterScanRows(rows, 'oversold').map((r) => r.code), ['A']);
+  assert.deepEqual(filterScanRows(rows, 'overbought').map((r) => r.code), ['C']);
+  assert.deepEqual(filterScanRows(rows, 'volume').map((r) => r.code), ['C', 'A']);
+  assert.deepEqual(filterScanRows(rows, 'score').map((r) => r.code), ['C', 'A']);
+  assert.equal(PRESET_CONFIG.oversoldRsi, 30);
+  assert.equal(PRESET_CONFIG.overboughtRsi, 70);
+});
+
+test('local and cloud scan caches stay isolated and cloud rows retain radar fields', () => {
+  const previousStorage = globalThis.localStorage;
+  const values = new Map();
+  globalThis.localStorage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, String(value)),
+  };
+  try {
+    const local = { universe: 'cache-test', source: 'local', at: Date.now(), rows: [{ code: 'LOCAL' }] };
+    const cloud = { universe: 'cache-test', source: 'cloud', at: Date.now(), rows: [{ code: 'CLOUD' }] };
+    saveScanCache('cache-test', local, 'local');
+    saveScanCache('cache-test', cloud, 'cloud');
+    assert.equal(loadScanCache('cache-test', undefined, 'local').rows[0].code, 'LOCAL');
+    assert.equal(loadScanCache('cache-test', undefined, 'cloud').rows[0].code, 'CLOUD');
+
+    const mapped = cloudRowsToLocal([
+      { id: 'BIST:THYAO', price: 123.45, changePct: 1.2, weekPct: 4.5, monthPct: -2,
+        rsi: 30, volumeRatio: 1.5, score: 65, squeeze: true, support: 100, resistance: 150 },
+      { id: 'BIST:NOT_A_REAL_ASSET', price: 1 },
+      null,
+    ]);
+    assert.equal(mapped.length, 1);
+    assert.equal(mapped[0].id, 'BIST:THYAO');
+    assert.equal(mapped[0].fiyat, 123.45);
+    assert.equal(mapped[0].gunluk, 1.2);
+    assert.equal(mapped[0].hafta, 4.5);
+    assert.equal(mapped[0].ay, -2);
+    assert.equal(mapped[0].rsi14, 30);
+    assert.equal(mapped[0].sikisma, true);
+    assert.equal(mapped[0].destekUzaklik, 19);
+  } finally {
+    if (previousStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = previousStorage;
+  }
 });
 
 test('scanner query detection, universe selection, and shortlistForAi work cleanly', () => {

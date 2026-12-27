@@ -1515,7 +1515,7 @@ export class AutoDraw {
    * Aynı karede tüm çizilen nesneleri ekran koordinatına çevirir (bar→x, price→y),
    * vektörel tuvale boyar ve nesne/piksel doğrulaması yapar (P0).
    */
-  verifyAndPaintFrame(toolKey, specs, bars, { frameVerifier = null, projOverride = null } = {}) {
+  verifyAndPaintFrame(toolKey, specs, bars, { frameVerifier = null, projOverride = null, ownedIds = null } = {}) {
     const view = this.view();
     const proj = projOverride ?? this.projector() ?? createLinearProjector(bars, view);
     const width = Number(proj?.width) || 360;
@@ -1536,7 +1536,7 @@ export class AutoDraw {
 
     const chart = this.getChart();
     const createdObjects = [];
-    const ids = this.owned[toolKey] ?? (this.owned[toolKey] = []);
+    const ids = ownedIds ?? this.owned[toolKey] ?? (this.owned[toolKey] = []);
     const prevVec = this.vectorObjects.filter((o) => o.tool !== toolKey);
 
     for (const item of specs) {
@@ -1572,15 +1572,18 @@ export class AutoDraw {
       frameVerifier,
       viewport: { width, height, paneTop, paneHeight },
     });
-    // Yalnızca canlı Vela nesneleri ve doğrulanmış vektörel nesneler sayılır.
-    if (!ids.length) delete this.owned[toolKey];
+    // ownedIds yeni işlem ID'lerini verirse önceki append kayıtlarını silme.
+    if (!ids.length && ownedIds == null) delete this.owned[toolKey];
     this.lastReport = { ...ver, ids: [...ids], createdCount: createdObjects.length };
     return this.lastReport;
   }
 
   /** Eski/test çağrıları için doğrudan senkron çalıştırma. */
-  run(tool, allBars, { clipToViewport = true, options = {}, frameVerifier = null } = {}) {
-    this.remove(tool);
+  run(tool, allBars, { clipToViewport = true, options = {}, frameVerifier = null, append = true, replace = false } = {}) {
+    const shouldAppend = append !== false && replace !== true;
+    const previousIds = shouldAppend ? [...(this.owned[tool] ?? [])] : [];
+    const ids = [];
+    if (!shouldAppend) this.remove(tool);
     const bars = A.cleanTail(allBars).bars;
     if (bars.length < 20) {
       this.lastReport = { drawn: 0, rendered: 0, verified: false, reason: 'no_pattern', failures: [{ reason: 'no_pattern', field: 'bars' }] };
@@ -1601,9 +1604,12 @@ export class AutoDraw {
     const specs = [];
     for (const p of items) {
       const x = this._addVela(p.type, { anchors: p.anchors, ...(p.style ? { style: p.style } : {}), ...(p.extra ? { extra: p.extra } : {}) });
+      if (x) ids.push(x.id);
       specs.push({ ...p, kind: p.type, velaId: x?.id ?? null });
     }
-    const ver = this.verifyAndPaintFrame(tool, specs, bars, { frameVerifier, projOverride: proj });
+    this.owned[tool] = [...previousIds, ...ids];
+    const ver = this.verifyAndPaintFrame(tool, specs, bars, { frameVerifier, projOverride: proj, ownedIds: ids });
+    if (!ids.length && !shouldAppend) delete this.owned[tool];
     this.lastReport = { ...ver, zones: emittedZones, summary: text };
     return text;
   }
@@ -1611,8 +1617,11 @@ export class AutoDraw {
   /**
    * Hem UI (canlı imleçli) hem MCP (instant:true ile hızlı + imleçsiz + aynı kare doğrulamalı) çalıştırma.
    */
-  async runAnimated(tool, allBars, cursor = null, { signal = null, onProgress = null, clipToViewport = true, options = {}, instant = false, frameVerifier = null } = {}) {
-    this.remove(tool);
+  async runAnimated(tool, allBars, cursor = null, { signal = null, onProgress = null, clipToViewport = true, options = {}, instant = false, frameVerifier = null, append = true, replace = false } = {}) {
+    const shouldAppend = append !== false && replace !== true;
+    const previousIds = shouldAppend ? [...(this.owned[tool] ?? [])] : [];
+    const ids = [];
+    if (!shouldAppend) this.remove(tool);
     if (cursor && (instant || !cursor.calm)) cursor.clear?.();
     const bars = A.cleanTail(allBars).bars;
     if (bars.length < 20) {
@@ -1634,7 +1643,6 @@ export class AutoDraw {
 
     const shapes = drawings.filter((p) => p.type !== 'text');
     const labels = drawings.filter((p) => p.type === 'text');
-    const ids = [];
     const specs = [];
     const d = () => this.getChart().drawings;
 
@@ -1707,8 +1715,9 @@ export class AutoDraw {
         const x = this._addVela(l.type, { anchors: l.anchors, ...(l.style ? { style: l.style } : {}), ...(l.extra ? { extra: l.extra } : {}) });
         if (x) { ids.push(x.id); specs.push({ ...l, kind: l.type, velaId: x.id }); }
       }
-      if (ids.length) this.owned[tool] = ids;
-      const ver = this.verifyAndPaintFrame(tool, specs, bars, { frameVerifier, projOverride: proj });
+      this.owned[tool] = [...previousIds, ...ids];
+      const ver = this.verifyAndPaintFrame(tool, specs, bars, { frameVerifier, projOverride: proj, ownedIds: ids });
+      if (!ids.length && !shouldAppend) delete this.owned[tool];
       this.lastReport = { ...ver, zones: emittedZones, summary: text };
       return text;
     } catch (e) {
@@ -1759,8 +1768,10 @@ export class AutoDraw {
     // replace:true verilirse (veya append:false) eski 'ozel' katmanı temizlenir.
     const replace = hooks?.replace === true || hooks?.append === false;
     const toolKey = hooks?.toolKey ?? 'ozel';
+    const previousIds = replace ? [] : [...(this.owned[toolKey] ?? [])];
     if (replace) this.remove(toolKey);
-    else if (this.owned[toolKey]?.length) this.keptPrevious = this.owned[toolKey].length;
+    else if (previousIds.length) this.keptPrevious = previousIds.length;
+    this.owned[toolKey] = [...previousIds];
     if (hooks?.cursor) hooks.cursor.clear?.();
     const bars = A.cleanTail(allBars).bars;
     const report = {
@@ -1780,7 +1791,7 @@ export class AutoDraw {
     const proj = hooks?.projector ?? this.projector();
     const at = new Map((points ?? []).map((p) => [String(p.id ?? '').trim().toUpperCase(), p]));
     const P = (id) => (id == null ? null : at.get(String(id).trim().toUpperCase()));
-    const ids = (this.owned[toolKey] ??= []), said = [], specs = [];
+    const ids = [], said = [], specs = [];
     const signal = hooks?.signal ?? null;
     const cursor = hooks?.instant === true ? null : (hooks?.cursor ?? null);
 
@@ -2101,9 +2112,11 @@ export class AutoDraw {
     }
 
     // P0: Aynı karede ekran koordinatına çevir, EKRAN DIŞI doğrulama tuvaline boya ve piksel/nesne doğrula!
-    const ver = this.verifyAndPaintFrame('ozel', specs, bars, {
+    this.owned[toolKey] = [...previousIds, ...ids];
+    const ver = this.verifyAndPaintFrame(toolKey, specs, bars, {
       frameVerifier: hooks?.frameVerifier ?? null,
       projOverride: proj,
+      ownedIds: ids,
     });
     report.ok = Boolean(ver.ok);
     report.drawn = ver.drawn;
@@ -2120,7 +2133,7 @@ export class AutoDraw {
       }
     }
     report.skipped = Math.max(report.skipped, (items ?? []).length - report.processed);
-    if (!report.drawn && !ids.length) delete this.owned[toolKey];
+    if (!ids.length && replace) delete this.owned[toolKey];
     if (replace) this.lastReplaceCount = report.drawn;
     return said;
   }
@@ -2159,7 +2172,17 @@ export class AutoDraw {
   undo() {
     try {
       const d = this.getChart().drawings;
-      if (typeof d.undo === 'function') { d.undo(); return { ok: true, undo: true }; }
+      if (typeof d.undo === 'function') {
+        const result = d.undo();
+        if (result === false || result?.ok === false) {
+          return {
+            ok: false, undo: false,
+            error: result?.error || 'Vela geri alma işlemini tamamlayamadı.',
+            ...(result?.code ? { code: result.code } : {}),
+          };
+        }
+        return { ...(result && typeof result === 'object' ? result : {}), ok: true, undo: true };
+      }
       return { ok: false, undo: false, error: 'undo desteklenmiyor' };
     } catch (e) { return { ok: false, undo: false, error: e?.message || String(e) }; }
   }

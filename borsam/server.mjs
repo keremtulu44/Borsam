@@ -4,6 +4,7 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
+import { validateYahooPath } from './src/yahoo-path.js';
 
 const ROOT = new URL('./www/', import.meta.url).pathname, PORT = process.env.PORT || 8080;
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.webp': 'image/webp', '.woff2': 'font/woff2' };
@@ -37,7 +38,8 @@ createServer(async (req, res) => {
     }
     if (req.url.startsWith('/yahoo/')) {
       const path = req.url.slice(6);
-      const m = path.match(/^\/v8\/finance\/chart\/([^?]+)\?([\w=&%]+)$/);
+      if (!validateYahooPath(path)) { res.writeHead(400).end(); return; }
+      const m = path.match(/^\/v8\/finance\/chart\/([^?]+)\?/);
       const sym = m ? decodeURIComponent(m[1]) : '';
       if (!m || !SYMBOL.test(sym)) { res.writeHead(400).end(); return; }
       const r = await fetch('https://query1.finance.yahoo.com' + path, { headers: { 'User-Agent': 'Borsam/1.0' }, signal: AbortSignal.timeout(15000) });

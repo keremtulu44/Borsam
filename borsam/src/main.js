@@ -4,7 +4,7 @@ import tr from '@luxalgo/vela/locales/tr';
 import { PineWorkerEngine } from '@luxalgo/vela-pinets';
 import { App } from '@capacitor/app';
 import { SystemBars } from '@capacitor/core';
-import { isApp, getJson } from './net.js';
+import { isApp, proxyYahoo } from './net.js';
 import { McpBridgeClient, PERMISSIONS, cleanBaseUrl, mcpConfigJson } from './mcp-bridge.js';
 import { MarketProvider, findSymbol, normTf, quoteAsset, barsOf, setDataChain, isBistSessionOpen } from './yahoo.js';
 import {
@@ -17,8 +17,8 @@ import { DrawCursor } from './cursor.js';
 import { captureChartJpeg, compressImageFile } from './vision.js';
 import { orchestrate, extractJson } from './orchestrator.js';
 import {
-  PRESETS, UNIVERSES, loadScanCache, scanUniverse, scanBreadth,
-  filterScanRows, isScannerQuery, detectUniverse, shortlistForAi, PICKER_SYSTEM,
+  PRESETS, UNIVERSES, loadScanCache, saveScanCache, scanUniverse, scanBreadth,
+  filterScanRows, cloudRowsToLocal, isScannerQuery, detectUniverse, shortlistForAi, PICKER_SYSTEM,
 } from './scanner.js';
 import { bistStatus, computeFreshness } from './market-status.js';
 import { facts, anchors, cleanTail, closedBars, barSpanMs, performance, sparkPath, zoneSet, tradePlan } from './analysis.js';
@@ -26,10 +26,21 @@ import { APP_VERSION, APP_BUILD, SCHEMA_VERSION, RELEASE_NOTES } from './version
 import { scorecard } from './scorecard.js';
 import { INDICATOR_GROUPS, MA_PRESETS } from './indicators.js';
 import { parse, plain, INDICATORS } from './commands.js';
-import { makeAlert, checkAlerts, bigMoves } from './alerts.js';
+import { makeAlert, normalizeAlert, checkAlerts, bigMoves } from './alerts.js';
+import { userBlobError } from './user-state.js';
 import * as ai from './ai.js';
 import { keepEditorOpen } from './keyboard.js';
-import { $, el, load, save, sleep, num, pct, spanPrice, TF, TAPE, TAPE_SHORT, shortCode, svg, ICONS, avIcon } from './ui-helpers.js';
+import { renderActionCard } from './action-card.js';
+import { AssistantActionService } from './assistant-actions.js';
+import { DrawingTransactionManager } from './drawing-transaction.js';
+import { DrawingPreview } from './drawing-preview.js';
+import { DrawingStyleController, mountDrawingStyleUI } from './drawing-style-ui.js';
+import { DrawingTemplateStore } from './drawing-template-store.js';
+import { evaluateAlertHistorical, alertExecutionMode } from './alert-preview.js';
+import { newDrawingIds, normalizeDrawingSpec, toVelaPayload } from './drawing-model.js';
+import { VelaDrawingAdapter } from './drawing-runtime.js';
+import { classifyOperation, normalizeScope, stableStringify } from '../../shared/approval-contract.js';
+import { $, el, load, save as saveStorage, sleep, num, pct, spanPrice, TF, TAPE, TAPE_SHORT, shortCode, svg, ICONS, avIcon } from './ui-helpers.js';
 
 
 // ---------- Durum ----------
@@ -51,8 +62,10 @@ const migrateWatch = (w) => (Array.isArray(w) ? w : [])
   .map((x) => (String(x).includes(':') ? String(x).toUpperCase() : `BIST:${String(x).toUpperCase()}`))
   .filter((x) => findAsset(x));
 let watch = migrateWatch(load('watch', null) ?? ['BIST:XU100', 'FX:USDTRY', 'EMTIA:GRAMALTIN', 'BIST:THYAO', 'BIST:ASELS', 'BIST:GARAN']);
-let alerts = load('alerts', []);
-let recent = (load('recent', []) ?? []).filter((id) => findAsset(id));
+const storedAlerts = load('alerts', []);
+let alerts = Array.isArray(storedAlerts) ? storedAlerts : [];
+const storedRecent = load('recent', []);
+let recent = (Array.isArray(storedRecent) ? storedRecent : []).filter((id) => findAsset(id));
 const recordRecent = (id) => { if (!findAsset(id)) return; recent = [id, ...recent.filter((x) => x !== id)].slice(0, 6); save('recent', recent); };
 
 let activeAssetId = findAsset(load('lastAsset', 'BIST:THYAO'))?.id ?? 'BIST:THYAO';
@@ -109,6 +122,7 @@ let lastHubView = 'home';
 let scanUniv = 'bist30';
 let scanPreset = 'all';
 let scanState = loadScanCache('bist30'); // null ise açılışta sıfır ağ isteği!
+let scanCacheScope = 'local';
 let scanAbort = null;
 let scanRunning = false;
 let penArmed = false;
@@ -122,10 +136,97 @@ const paintTheme = () => {
 };
 paintTheme();
 
+function applyTheme(theme) {
+  if (!['dark', 'light'].includes(theme)) throw new Error('Desteklenen tema: dark veya light.');
+  settings.theme = theme;
+  save('settings', settings);
+  paintTheme();
+  if (ws) ws.setTheme(theme);
+  return theme;
+}
+
 // ---------- Lazy Vela Grafik Motoru (ilk açılışta yüklenmez!) ----------
 let ws = null;
 let auto = null;
 let cursor = null;
+let drawingTransaction = null;
+let drawingAdapter = null;
+let drawingPreview = null;
+let drawingStyleController = null;
+let drawingStyleUI = null;
+let drawingPersistenceDepth = 0;
+let drawingMetadata = {};
+
+// Named styles Vela DrawingToolDefaults şeklini kullanır; geometri/props/meta
+// şablona sızmaz. Native yazım doğrulanmadan localStorage yedek yazılmaz.
+const drawingTemplateStore = new DrawingTemplateStore({
+  loadLocal: () => load('drawingTemplates', []),
+  saveLocal: (value) => saveStorage('drawingTemplates', value),
+  nativeAvailable: () => {
+    const drawings = chart()?.drawings;
+    // ChartDrawingsControl facade'si tek item save/remove yerine yalnız
+    // setToolTemplates açığa çıkarabilir; full-map API yeterli capability'dir.
+    return ['toolTemplates', 'setToolTemplates'].every((method) => typeof drawings?.[method] === 'function');
+  },
+  getNative: () => chart()?.drawings?.toolTemplates?.() ?? {},
+  saveNative: (type, name, value) => {
+    const drawings = chart()?.drawings;
+    if (typeof drawings?.saveToolTemplate === 'function') return drawings.saveToolTemplate(type, name, value);
+    if (typeof drawings?.setToolTemplates !== 'function') throw Object.assign(new Error('Vela tool template write API’sı yok.'), { code: 'template_save_unsupported' });
+    const native = drawings.toolTemplates?.() ?? {};
+    const list = Array.isArray(native[type]) ? native[type] : [];
+    const entry = { name, settings: value };
+    const at = list.findIndex((item) => item?.name === name);
+    const next = at < 0 ? [...list, entry] : list.map((item, index) => index === at ? entry : item);
+    return drawings.setToolTemplates({ ...native, [type]: next });
+  },
+  removeNative: (type, name) => {
+    const drawings = chart()?.drawings;
+    if (typeof drawings?.removeToolTemplate === 'function') return drawings.removeToolTemplate(type, name);
+    if (typeof drawings?.setToolTemplates !== 'function') throw Object.assign(new Error('Vela tool template delete API’sı yok.'), { code: 'template_delete_unsupported' });
+    const native = drawings.toolTemplates?.() ?? {};
+    const list = Array.isArray(native[type]) ? native[type] : [];
+    const nextNative = { ...native };
+    const rest = list.filter((item) => item?.name !== name);
+    if (rest.length) nextNative[type] = rest;
+    else delete nextNative[type];
+    return drawings.setToolTemplates(nextNative);
+  },
+  replaceNative: (value) => chart()?.drawings?.setToolTemplates?.(value),
+});
+const drawingTemplates = () => drawingTemplateStore.list();
+async function saveDrawingTemplate(type, name, settings) {
+  return drawingTemplateStore.save(type, name, settings);
+}
+async function deleteDrawingTemplate(type, name) {
+  return drawingTemplateStore.remove(type, name);
+}
+
+// Transaction süresince main.js içindeki localStorage yazımları transaction'a
+// ait bir journal'da tutulur. Commit journal'ı flush eder, rollback siler.
+const writeTransactionByScope = new Map();
+const writeJournals = new Map();
+const currentWriteScope = () => loadedScope ?? storeKey();
+const save = (key, value) => {
+  const scope = currentWriteScope();
+  const transactionId = writeTransactionByScope.get(scope);
+  if (drawingPersistenceDepth > 0 && transactionId) {
+    if (!writeJournals.has(transactionId)) writeJournals.set(transactionId, new Map());
+    writeJournals.get(transactionId).set(key, value);
+    return;
+  }
+  if (drawingPersistenceDepth > 0) return;
+  saveStorage(key, value);
+};
+const flushWriteJournal = (transactionId) => {
+  const journal = writeJournals.get(transactionId);
+  if (!journal) return;
+  for (const [key, value] of journal) {
+    if (!/^(draw|auto|drawmeta)\./.test(key)) saveStorage(key, value);
+  }
+  writeJournals.delete(transactionId);
+};
+const discardWriteJournal = (transactionId) => { writeJournals.delete(transactionId); };
 let chartBooting = null;
 let currentChartAsset = activeAssetId;
 const scripts = new Map();
@@ -337,28 +438,748 @@ const getCursor = () => {
  */
 function restoreScope(scope, { migrateFrom = null } = {}) {
   if (!hasChart()) return;
-  if (loadedScope && loadedScope !== scope) {
-    try { save(`draw.${loadedScope}`, chart().drawings.toJSON()); save(`auto.${loadedScope}`, auto?.owned ?? {}); } catch { /* yoksay */ }
+  // market:changed zaten yeni kapsamdayken önceki kapsamın store'unu YENİ grafiğin
+  // içeriğiyle kaydetmek, eski TF'nin çizimlerini bozardı. Önceki state her drawing
+  // olayında keep ile zaten korunur; burada yalnızca aktif kapsamın eşitliğini kontrol ederiz.
+  if (loadedScope && loadedScope !== scope && loadedScope === storeKey()) {
+    try {
+      save(`draw.${loadedScope}`, chart().drawings.toJSON());
+      save(`auto.${loadedScope}`, auto?.owned ?? {});
+      save(`drawmeta.${loadedScope}`, drawingMetadata ?? {});
+    } catch { /* yoksay */ }
   }
   loadedScope = scope;
   auto = new AutoDraw(chart, load(`auto.${scope}`, {}));
+  const storedMetadata = load(`drawmeta.${scope}`, {});
+  drawingMetadata = storedMetadata && typeof storedMetadata === 'object' && !Array.isArray(storedMetadata) ? storedMetadata : {};
   let saved = load(`draw.${scope}`, null);
   if (!saved && migrateFrom) {
     // Eski sürüm çizimleri sembol bazlıydı: aktif TF'ye bir kez taşınır, sonra TF'ler ayrı kalır.
     saved = load(`draw.${migrateFrom}`, null);
     if (saved) save(`draw.${scope}`, saved);
   }
+  const previousDepth = drawingPersistenceDepth;
+  drawingPersistenceDepth += 1; // fromJSON/clear event'leri bu yüklemeyi keep'e çevirmez.
   try {
     if (saved) chart().drawings.fromJSON(saved);
     else if (typeof chart().drawings.clear === 'function') chart().drawings.clear();
   } catch { /* bozuk kayıt: sessizce boş başla */ }
+  finally { drawingPersistenceDepth = previousDepth; }
 }
 
 const keep = () => {
-  if (!hasChart() || !auto || assetId() !== currentChartAsset) return;
+  // Transaction/preview sırasında Vela event'leri kalıcı state yazamaz. Commit/rollback
+  // yalnızca DrawingTransactionManager.persist callback'ini çağırır.
+  if (drawingPersistenceDepth > 0 || !hasChart() || !auto || assetId() !== currentChartAsset) return;
+  if (loadedScope !== storeKey()) return;
   save(`draw.${storeKey()}`, chart().drawings.toJSON());
   save(`auto.${storeKey()}`, auto.owned);
+  save(`drawmeta.${storeKey()}`, drawingMetadata ?? {});
 };
+
+// ---------- Ortak drawing runtime (snapshot → apply → verify → commit/rollback) ----------
+const DRAWING_METHODS = new Set(['draw_layer', 'draw_custom_sketch', 'clear_drawings', 'delete_drawings', 'undo_drawing']);
+const DRAWING_ACTION_TYPES = new Set(['draw', 'sketch', 'erase', 'clear', 'level', 'style', 'visibility', 'lock', 'zorder', 'reorder', 'group', 'ungroup', 'delete']);
+const isDrawingOperation = (operation = {}) => {
+  const method = String(operation.method ?? '').toLowerCase();
+  const type = String(operation.type ?? operation.kind ?? '').toLowerCase();
+  return DRAWING_METHODS.has(method) || DRAWING_ACTION_TYPES.has(type);
+};
+
+function operationScopeKey(operation = {}) {
+  if (operation.scopeKey) return String(operation.scopeKey);
+  const params = operation.params ?? operation;
+  const symbol = operation.symbol ?? params.symbol ?? params.assetId ?? params.ticker ?? null;
+  const timeframe = operation.timeframe ?? params.timeframe ?? params.tf ?? null;
+  if (!symbol && !timeframe) return null;
+  return normalizeScope(symbol ?? assetId(), timeframe ?? tf());
+}
+
+function operationCreatesIndicator(operation = {}) {
+  const type = String(operation.type ?? '').toLowerCase();
+  const method = String(operation.method ?? '').toLowerCase();
+  const action = String(operation.params?.action ?? operation.action ?? '').toLowerCase();
+  return type === 'indicator' || type === 'pine' || method === 'run_pine'
+    || (method === 'manage_indicators' && action === 'add');
+}
+
+function assertAppOperationAllowed(operation = {}, { source = 'manual', proposalId = null } = {}) {
+  if (source === 'manual') return true;
+  const type = String(operation.type ?? '').toLowerCase();
+  const method = String(operation.method ?? '').toLowerCase();
+  const params = operation.params ?? operation;
+  const action = String(params.action ?? '').toLowerCase();
+  let targets = [];
+  if (type === 'remove_indicator') {
+    const id = String(operation.id ?? params.id ?? '');
+    targets = safeListIndicators(chart()).filter((handle) => handle.nativeType === id || handle.type === id);
+  } else if (method === 'manage_indicators' && ['remove', 'set_visible', 'set_inputs'].includes(action)) {
+    const all = safeListIndicators(chart());
+    targets = params.indicatorId
+      ? all.filter((handle) => String(handle.id) === String(params.indicatorId))
+      : params.type ? all.filter((handle) => handle.nativeType === params.type || handle.type === params.type) : [];
+  }
+  for (const handle of targets) {
+    const metadata = agentIndicators.get(handle.id) ?? agentPineRuns.get(handle.id) ?? null;
+    const owner = String(metadata?.owner ?? (metadata ? 'agent' : 'user')).toLowerCase();
+    if (!['ai', 'assistant', 'mcp', 'agent'].includes(owner)) {
+      throw Object.assign(new Error('Bu indikatör kullanıcıya ait; AI/MCP değiştiremez.'), { code: 'forbidden_source' });
+    }
+    if (!proposalId || metadata?.proposalId !== proposalId) {
+      throw Object.assign(new Error('İndikatör farklı bir proposal’a veya onaylanmamış kayda ait; AI/MCP değiştiremez.'), { code: 'proposal_mismatch' });
+    }
+  }
+  return true;
+}
+
+// Drawing-dışı kalıcı işlemler için de aynı transaction manager'ın snapshot /
+// restore / persist kapısını kullanan app-state adapter'ı.
+const appClone = (value) => value == null ? value : JSON.parse(JSON.stringify(value));
+const appMapEntries = (map) => [...(map?.entries?.() ?? [])]
+  .sort(([left], [right]) => String(left).localeCompare(String(right)));
+const appIndicatorRows = () => hasChart() ? safeListIndicators(chart()).map((handle) => {
+  const pine = agentPineRuns.get(handle.id) ?? (scripts.has(handle.id) ? { code: scripts.get(handle.id) } : null);
+  const isPine = Boolean(pine || handle.source || handle.language);
+  return {
+    id: String(handle.id),
+    type: handle.nativeType ?? handle.type ?? null,
+    title: handle.title ?? null,
+    inputs: appClone(safeInputValues(handle)),
+    visible: handle.visible !== false,
+    source: sourceOfHandle(handle),
+    kind: isPine ? 'pine' : 'native',
+    code: pine?.code ?? handle.source ?? null,
+  };
+}) : [];
+const appJournalValue = (transactionId, key, fallback) => {
+  const journal = writeJournals.get(transactionId);
+  if (journal?.has(key)) return appClone(journal.get(key));
+  return appClone(load(key, fallback));
+};
+
+function captureAppMutationState(scopeKey) {
+  const indicatorRows = appIndicatorRows();
+  return {
+    scopeKey,
+    kind: 'app',
+    state: {
+      alerts: appClone(alerts),
+      watch: [...watch],
+      recent: [...recent],
+      scripts: new Map([...scripts.entries()]),
+      agentIndicators: new Map([...agentIndicators.entries()].map(([id, value]) => [id, appClone(value)])),
+      // run nesnesi referansı rollback'in in-memory compensating restore'ı için
+      // korunur; persistent alanlar JSON-safe kopyalanır.
+      agentPineRuns: new Map([...agentPineRuns.entries()]),
+      indicators: indicatorRows,
+      persistent: {
+        alerts: appClone(load('alerts', [])),
+        watch: appClone(load('watch', [])),
+        recent: appClone(load('recent', [])),
+        pine: appClone(load('pine', [])),
+        agentIndicators: appClone(load('agentIndicators', [])),
+        agentPine: appClone(load('agentPine', [])),
+      },
+    },
+  };
+}
+
+function restoreAppScalarState(state, { idMap = new Map(), preservePineRuns = false } = {}) {
+  const mappedId = (id) => idMap.get(String(id)) ?? String(id);
+  alerts = appClone(state.alerts ?? []);
+  watch = [...(state.watch ?? [])];
+  recent = [...(state.recent ?? [])];
+  scripts.clear();
+  for (const [id, code] of state.scripts ?? []) scripts.set(mappedId(id), code);
+  agentIndicators.clear();
+  for (const [id, value] of state.agentIndicators ?? []) agentIndicators.set(mappedId(id), appClone(value));
+  const livePineRuns = new Map(agentPineRuns.entries());
+  const liveIndicatorIds = new Set(safeListIndicators(chart()).map((handle) => String(handle.id)));
+  agentPineRuns.clear();
+  for (const [id, value] of state.agentPineRuns ?? []) {
+    const nextId = mappedId(id);
+    const liveEntry = livePineRuns.get(nextId);
+    agentPineRuns.set(nextId, preservePineRuns ? {
+      ...value,
+      run: liveIndicatorIds.has(nextId) ? (liveEntry?.run ?? value.run ?? null) : null,
+    } : value);
+  }
+  const persistent = state.persistent ?? {};
+  saveStorage('alerts', appClone(persistent.alerts ?? alerts));
+  saveStorage('watch', appClone(persistent.watch ?? watch));
+  saveStorage('recent', appClone(persistent.recent ?? recent));
+  saveStorage('pine', appClone(persistent.pine ?? [...scripts.values()]));
+  saveStorage('agentIndicators', appClone(persistent.agentIndicators ?? [...agentIndicators.values()]));
+  saveStorage('agentPine', appClone(persistent.agentPine ?? []));
+  syncAlarmBadge();
+}
+
+async function restoreAppMutationState(scopeKey, snapshot, context = {}) {
+  const state = snapshot?.state;
+  if (!state) return;
+  const targetScope = snapshot.scopeKey ?? scopeKey;
+  if ((loadedScope ?? storeKey()) !== targetScope) {
+    // Kapsam değişmişse hedef grafiğe kör fromJSON/indicator restore yapılmaz.
+    // Adapter scope restoration'ı desteklemediği sürece açık hata verir.
+    throw Object.assign(new Error('Uygulama rollback’i sırasında grafik kapsamı değişti; history-safe restore doğrulanamadı.'), { code: 'rollback_scope_unsafe' });
+  }
+  const chartInstance = chart();
+  if (!chartInstance) {
+    if ((state.indicators?.length ?? 0) > 0 || (state.agentPineRuns?.size ?? 0) > 0) {
+      throw Object.assign(new Error('Uygulama rollback’i için grafik hazır değil.'), { code: 'chart_not_ready' });
+    }
+    restoreAppScalarState(state);
+    return;
+  }
+  const restoreErrors = [];
+  const recordError = (error, message) => restoreErrors.push({ message, error: error?.message ?? String(error) });
+  const idMap = new Map();
+  const beforeRows = new Map((state.indicators ?? []).map((row) => [String(row.id), row]));
+  const createdIndicatorIds = context.createdIndicatorIds ?? new Set();
+  const deletedIndicatorIds = context.deletedIndicatorIds ?? new Set();
+  const modifiedIndicatorIds = context.modifiedIndicatorIds ?? new Set();
+  // Yalnız transaction'ın oluşturduğunu kanıtladığı handle'ları kaldır. Başka
+  // bir kullanıcı/event kaynaklı yeni handle sessizce silinmez; rollback açık
+  // şekilde başarısız olur.
+  for (const handle of safeListIndicators(chartInstance)) {
+    const id = String(handle.id);
+    if (beforeRows.has(id)) continue;
+    if (!createdIndicatorIds.has(id)) {
+      recordError(new Error('beklenmeyen indikatör'), `Rollback sırasında transaction dışı indikatör bulundu: ${id}`);
+      continue;
+    }
+    try { handle.remove?.(); } catch (error) { recordError(error, `Yeni indikatör kaldırılamadı: ${id}`); }
+  }
+  for (const row of state.indicators ?? []) {
+    const oldId = String(row.id);
+    let handle = safeListIndicators(chartInstance).find((item) => String(item.id) === oldId) ?? null;
+    const mayRecreate = !handle && deletedIndicatorIds.has(oldId) && row.source === 'agent';
+    if (!handle && !mayRecreate) {
+      recordError(new Error('handle bulunamadı'), `Önceki indikatör/Pine nesnesi güvenli biçimde geri yüklenemedi: ${oldId}`);
+      continue;
+    }
+    if (handle && deletedIndicatorIds.has(oldId) && !createdIndicatorIds.has(oldId)) {
+      recordError(new Error('aynı kimlikle yeni handle'), `Önceki indikatörün kimliği transaction sırasında değişti: ${oldId}`);
+      continue;
+    }
+    if (!handle && row.kind === 'pine' && row.code && typeof chartInstance.runScript === 'function') {
+      try {
+        const result = await chartInstance.runScript(row.code, { language: 'pine' });
+        const runId = result?.run?.id;
+        if (result?.ok && runId) {
+          idMap.set(oldId, String(runId));
+          handle = safeListIndicators(chartInstance).find((item) => String(item.id) === String(runId)) ?? null;
+        }
+      } catch (error) { recordError(error, `Önceki Pine scripti yeniden çalıştırılamadı: ${oldId}`); }
+    } else if (!handle && row.type && typeof chartInstance.addNativeIndicator === 'function') {
+      try {
+        handle = chartInstance.addNativeIndicator(row.type, { inputs: row.inputs ?? {} }) ?? null;
+        if (handle) idMap.set(oldId, String(handle.id));
+      } catch (error) { recordError(error, `Önceki native indikatör geri yüklenemedi: ${oldId}`); }
+    }
+    if (handle) {
+      const inputsDiffer = row.inputs && stableStringify(safeInputValues(handle)) !== stableStringify(row.inputs);
+      const visibilityDiffers = typeof row.visible === 'boolean' && handle.visible !== row.visible;
+      if (!modifiedIndicatorIds.has(oldId) && !mayRecreate && (inputsDiffer || visibilityDiffers)) {
+        recordError(new Error('transaction dışı input/visibility değişimi'), `Transaction dışı indikatör değişimi bulundu: ${oldId}`);
+      } else {
+        try {
+          if (inputsDiffer && typeof handle.setInputs === 'function') handle.setInputs(row.inputs);
+        } catch (error) { recordError(error, `İndikatör input'ları geri yüklenemedi: ${oldId}`); }
+        try {
+          if (visibilityDiffers && typeof handle.setVisible === 'function') handle.setVisible(row.visible);
+        } catch (error) { recordError(error, `İndikatör görünürlüğü geri yüklenemedi: ${oldId}`); }
+      }
+    } else if (row.kind === 'pine' || row.type) {
+      recordError(new Error('handle bulunamadı'), `Önceki indikatör/Pine nesnesi geri yüklenemedi: ${oldId}`);
+    }
+  }
+
+  restoreAppScalarState(state, { idMap, preservePineRuns: true });
+  const expectedRestoredRows = (state.indicators ?? []).map((row) => ({ ...row, id: idMap.get(String(row.id)) ?? String(row.id) }));
+  const expectedRestoredById = new Map(expectedRestoredRows.map((row) => [String(row.id), row]));
+  const restoredRows = appIndicatorRows();
+  const restoredById = new Map(restoredRows.map((row) => [String(row.id), row]));
+  const comparable = (row) => ({
+    id: String(row.id), type: row.type ?? null, inputs: row.inputs ?? {},
+    visible: row.visible !== false, kind: row.kind ?? 'native', code: row.code ?? null, source: row.source ?? 'user',
+  });
+  for (const row of expectedRestoredRows) {
+    const actual = restoredById.get(String(row.id));
+    if (!actual || stableStringify(comparable(actual)) !== stableStringify(comparable(row))) {
+      recordError(new Error('rollback state mismatch'), `Rollback sonrası indikatör state'i eşleşmiyor: ${row.id}`);
+    }
+  }
+  for (const row of restoredRows) {
+    if (!expectedRestoredById.has(String(row.id))) {
+      recordError(new Error('rollback extra indicator'), `Rollback sonrası beklenmeyen indikatör kaldı: ${row.id}`);
+    }
+  }
+  // Rollback sonrası kullanıcıyı snapshot kapsamında tutar; hata anındaki
+  // yanlış kapsam geri uygulanmaz.
+  appReturnScopeAfterPersist = null;
+  if (restoreErrors.length) {
+    throw Object.assign(new Error(`Uygulama rollback’i kısmen tamamlandı: ${restoreErrors[0].message}`), {
+      code: 'rollback_incomplete', restoreErrors,
+    });
+  }
+}
+
+function persistAppMutationState(scopeKey, payload) {
+  if ((loadedScope ?? storeKey()) !== scopeKey) throw Object.assign(new Error('Uygulama persistence kapsamı değişti.'), { code: 'scope_mismatch' });
+  if (payload.rolledBack) {
+    discardWriteJournal(payload.context.transactionId);
+    const returnScope = appReturnScopeAfterPersist;
+    appReturnScopeAfterPersist = null;
+    if (returnScope && storeKey() === scopeKey) return activateDrawingScope(returnScope);
+    return undefined;
+  }
+  // Handler'ların transaction sırasında çağırdığı save()'ler journal'dadır;
+  // yalnızca doğrulama sonrası bu journal kalıcı hale gelir.
+  flushWriteJournal(payload.context.transactionId);
+  saveStorage('alerts', alerts);
+  saveStorage('watch', watch);
+  saveStorage('recent', recent);
+  saveStorage('pine', [...scripts.values()]);
+  // agentIndicators/agentPine passive kütüphaneleri yalnız handler'ın
+  // journal'a yazdığı exact listeyle güncellenir; active map'leri pasif
+  // kayıtları silmek için kullanılmaz.
+  const returnScope = appReturnScopeAfterPersist;
+  appReturnScopeAfterPersist = null;
+  if (returnScope && storeKey() === scopeKey) return activateDrawingScope(returnScope);
+  return undefined;
+}
+
+function verifyAppMutationState(context, report) {
+  const fail = (error, extra = {}) => ({ ...report, ok: false, verified: false, error, ...extra });
+  if (!report || report.ok === false) return fail(report?.error ?? 'Uygulama işlemi doğrulanamadı.');
+  const state = context.snapshot?.state ?? context.snapshot?.appState;
+  if (!state) return fail('Uygulama snapshot’ı bulunamadı.');
+  const expected = report.appState;
+  if (!expected) return fail('Uygulama sonrası state doğrulaması için snapshot gerekli.');
+  const same = (left, right) => stableStringify(left) === stableStringify(right);
+  const current = {
+    alerts: appClone(alerts),
+    watch: [...watch],
+    recent: [...recent],
+    scripts: appMapEntries(scripts),
+    agentIndicators: appMapEntries(agentIndicators).map(([id, value]) => [id, appClone(value)]),
+    agentPineRuns: appMapEntries(agentPineRuns).map(([id, value]) => [id, {
+      title: value?.title ?? null, kind: value?.kind ?? null, code: value?.code ?? null,
+    }]),
+    indicators: appIndicatorRows(),
+  };
+  for (const key of ['alerts', 'watch', 'recent', 'scripts', 'agentIndicators', 'agentPineRuns', 'indicators']) {
+    if (!same(current[key], expected[key])) {
+      return fail(`Uygulama state doğrulaması başarısız: ${key}`, { field: key });
+    }
+  }
+  // Commit öncesinde localStorage henüz journal'dan flush edilmedi. Journal ve
+  // kalıcı depoyu ayrı ayrı karşılaştır; handler'ın doğrudan yazdığı veya
+  // başka bir olayla değişen kayıt sessizce kabul edilmez.
+  for (const [key, expectedValue] of Object.entries(expected.persistent ?? {})) {
+    const actual = appJournalValue(context.transactionId, key, []);
+    if (!same(actual, expectedValue)) return fail(`Uygulama persistence journal doğrulaması başarısız: ${key}`, { field: key });
+  }
+  const partial = Boolean(report.partial || report.results?.some((item) => item?.partial
+    || (item?.verified === false && Number(item?.rendered ?? 0) > 0)));
+  return { ...report, ok: true, verified: !partial, partial };
+}
+
+let appReturnScopeAfterPersist = null;
+
+async function activateDrawingScope(scopeKey) {
+  const index = String(scopeKey ?? '').lastIndexOf('#');
+  if (index < 1) throw Object.assign(new Error('Geçersiz grafik kapsamı.'), { code: 'scope_invalid' });
+  const symbol = String(scopeKey).slice(0, index);
+  const timeframe = String(scopeKey).slice(index + 1);
+  if (!findAsset(symbol)) throw Object.assign(new Error('Rollback kapsamındaki varlık bulunamadı.'), { code: 'asset_not_found' });
+  await ensureSymbolAndTf(symbol, timeframe);
+  if (loadedScope !== scopeKey) restoreScope(scopeKey);
+}
+
+function ensureDrawingRuntime() {
+  if (drawingTransaction) return drawingTransaction;
+  drawingAdapter = new VelaDrawingAdapter({
+    getChart: () => chart(),
+    getAuto: () => auto,
+    getScopeKey: () => storeKey(),
+    getMetadata: () => drawingMetadata,
+    setMetadata: (value) => { drawingMetadata = value && typeof value === 'object' ? value : {}; },
+    activateScope: activateDrawingScope,
+    onPersist: ({ scopeKey, document, owned, metadata }) => {
+      if (storeKey() !== scopeKey) throw Object.assign(new Error('Persistence kapsamı değişti.'), { code: 'scope_mismatch' });
+      // Transaction event gate'i kapalıyken tek yetkili yazma budur.
+      saveStorage(`draw.${scopeKey}`, document);
+      saveStorage(`auto.${scopeKey}`, owned);
+      saveStorage(`drawmeta.${scopeKey}`, metadata);
+    },
+  });
+  drawingPreview = new DrawingPreview({
+    show: (specs, options) => drawingAdapter.preview(specs, options),
+    hide: () => drawingAdapter.clearPreview(),
+  });
+  drawingTransaction = new DrawingTransactionManager({
+    capture: (scopeKey, { snapshotType = 'drawing' } = {}) => {
+      if (snapshotType === 'app') return captureAppMutationState(scopeKey);
+      const drawing = drawingAdapter.capture(scopeKey);
+      if (snapshotType === 'combined') {
+        return { ...drawing, kind: 'combined', appState: captureAppMutationState(scopeKey).state };
+      }
+      return drawing;
+    },
+    restore: async (scopeKey, snapshot, context) => {
+      if (snapshot?.kind === 'app') return restoreAppMutationState(scopeKey, snapshot, context);
+      if (snapshot?.kind === 'combined') {
+        await drawingAdapter.restore(scopeKey, snapshot, context);
+        return restoreAppMutationState(scopeKey, { scopeKey, state: snapshot.appState }, context);
+      }
+      return drawingAdapter.restore(scopeKey, snapshot, context);
+    },
+    persist: async (scopeKey, payload, context) => {
+      if (payload.snapshot?.kind === 'app') return persistAppMutationState(scopeKey, payload);
+      if (payload.snapshot?.kind === 'combined') {
+        if (payload.rolledBack) discardWriteJournal(payload.context.transactionId);
+        await drawingAdapter.persist(scopeKey, payload, context);
+        if (!payload.rolledBack) return persistAppMutationState(scopeKey, { ...payload, rolledBack: false });
+        return persistAppMutationState(scopeKey, { ...payload, rolledBack: true });
+      }
+      discardWriteJournal(payload.context.transactionId);
+      return drawingAdapter.persist(scopeKey, payload, context);
+    },
+    verify: async (context, report) => {
+      if (context.snapshotType === 'app') return verifyAppMutationState(context, report);
+      if (context.snapshotType === 'combined') {
+        const drawing = await drawingAdapter.verify(context, report);
+        const app = verifyAppMutationState(context, report);
+        if (drawing?.ok === false || app?.ok === false) {
+          return { ...report, ok: false, verified: false, error: drawing?.error || app?.error || 'Karma transaction doğrulanamadı.' };
+        }
+        return { ...report, ok: true, verified: drawing?.verified !== false && app?.verified !== false, partial: Boolean(drawing?.partial || app?.partial || report?.partial) };
+      }
+      return drawingAdapter.verify(context, report);
+    },
+    getScope: () => storeKey(),
+    // App snapshot'ında Map/run referansları korunur; drawing snapshot'ı
+    // adapter zaten derin kopyalanmış nesne döndürür.
+    snapshotClone: (value) => value,
+    onPersistenceChange: (enabled, info = {}) => {
+      drawingPersistenceDepth = Math.max(0, drawingPersistenceDepth + (enabled ? -1 : 1));
+      if (!enabled && info.transactionId) writeTransactionByScope.set(info.scopeKey, info.transactionId);
+      if (enabled && info.transactionId) {
+        writeTransactionByScope.delete(info.scopeKey);
+        if (writeJournals.has(info.transactionId)) discardWriteJournal(info.transactionId);
+      }
+    },
+  });
+  return drawingTransaction;
+}
+
+async function prepareDrawingScope(operation = {}) {
+  const params = operation.params ?? operation;
+  const symbol = operation.symbol ?? params.symbol ?? params.assetId ?? params.ticker ?? null;
+  const timeframe = operation.timeframe ?? params.timeframe ?? params.tf ?? null;
+  if (symbol && !findAsset(symbol)) {
+    throw Object.assign(new Error('Hedef varlık borsam varlık listesinde bulunamadı; işlem yapılmadı.'), { code: 'asset_not_found' });
+  }
+  if (timeframe && !Object.hasOwn(TF, normTf(timeframe))) {
+    throw Object.assign(new Error('Hedef zaman dilimi desteklenmiyor; işlem yapılmadı.'), { code: 'timeframe_unsupported' });
+  }
+  if (symbol || timeframe || !hasChart()) {
+    await ensureSymbolAndTf(symbol ?? assetId(), timeframe ?? tf());
+  } else {
+    await ensureChart(assetId());
+    await ready({ needChart: true });
+  }
+  return storeKey();
+}
+
+function unwrapDrawingExecution(transaction) {
+  const results = transaction?.report?.results ?? [];
+  if (results.length === 1) return results[0];
+  return { ok: true, results };
+}
+
+async function executeDrawingOperations(operations, { proposal = null, source = 'manual', signal = null, call, snapshotType = 'drawing' } = {}) {
+  const list = Array.isArray(operations) ? operations : [operations];
+  if (!list.length) throw Object.assign(new Error('Transaction için işlem gerekli.'), { code: 'empty_operations' });
+  if (typeof call !== 'function') throw Object.assign(new Error('Transaction apply executor gerekli.'), { code: 'apply_required' });
+  const manager = ensureDrawingRuntime();
+  let targetScope;
+  let requestScope;
+  const operationScopes = [...new Set(list.map(operationScopeKey).filter(Boolean))];
+  if (operationScopes.length > 1) {
+    throw Object.assign(new Error('Tek transaction’da farklı hedef kapsamlar birleştirilemez.'), { code: 'mixed_scope' });
+  }
+  const currentScope = loadedScope ?? storeKey();
+  if (operationScopes.some((scope) => scope !== currentScope)) {
+    throw Object.assign(new Error('Farklı symbol/TF kapsamına geçiş bu transaction’da desteklenmiyor; önce grafiği hedef kapsama manuel olarak alıp tekrar deneyin.'), { code: 'scope_change_transaction_required' });
+  }
+  const needsChart = snapshotType === 'combined' || list.some((operation) => (
+    isDrawingOperation(operation) || operationCreatesIndicator(operation)
+    || ['symbol', 'asset', 'timeframe'].includes(String(operation.type ?? '').toLowerCase())
+  ));
+  if (snapshotType === 'drawing' || needsChart) {
+    // Manuel araç mevcut kapsamı hazırlar; AI/MCP yalnız aynı kapsamda grafik
+    // hazırlayabilir. Farklı sembol/TF'ye snapshot öncesinde geçiş yapılmaz.
+    targetScope = source === 'manual' || !hasChart()
+      ? await prepareDrawingScope(list[0])
+      : currentScope;
+    if (snapshotType === 'combined') {
+      await ensureChart(assetId());
+      await ready({ needChart: true });
+      targetScope = loadedScope ?? storeKey();
+    }
+    requestScope = proposal?.requestScopeKey ?? (source === 'manual' ? targetScope : assistantContext().scopeKey);
+  } else {
+    targetScope = currentScope;
+    requestScope = proposal?.requestScopeKey ?? targetScope;
+  }
+  if (source !== 'manual') requireCurrentTransactionScope(proposal, targetScope);
+  const allowedScopeKeys = [...new Set([targetScope, requestScope, ...operationScopes].filter(Boolean))];
+  const transaction = await manager.execute({
+    scopeKey: targetScope,
+    requestScopeKey: requestScope,
+    allowedScopeKeys,
+    operations: list,
+    source,
+    proposal: source === 'manual' ? null : proposal,
+    signal,
+    snapshotType,
+    apply: async (context) => {
+      const results = [];
+      const drawingTracked = snapshotType !== 'app';
+      const initialIndicatorRows = appIndicatorRows();
+      let previousIndicatorRows = initialIndicatorRows;
+      context.createdIndicatorIds ??= new Set();
+      context.deletedIndicatorIds ??= new Set();
+      context.modifiedIndicatorIds ??= new Set();
+      const trackIndicatorDiff = (beforeRows, afterRows) => {
+        const beforeById = new Map(beforeRows.map((row) => [String(row.id), row]));
+        const afterById = new Map(afterRows.map((row) => [String(row.id), row]));
+        for (const [id, row] of afterById) {
+          const before = beforeById.get(id);
+          if (!before) context.createdIndicatorIds.add(id);
+          else if (stableStringify(before) !== stableStringify(row)) context.modifiedIndicatorIds.add(id);
+        }
+        for (const id of beforeById.keys()) if (!afterById.has(id)) context.deletedIndicatorIds.add(id);
+      };
+      const reportedCreated = new Set();
+      const reportedDeleted = new Set();
+      const idSet = (drawings) => new Set((Array.isArray(drawings) ? drawings : [])
+        .map((drawing) => String(typeof drawing === 'string' ? drawing : drawing?.id ?? ''))
+        .filter(Boolean));
+      const values = (value) => Array.isArray(value) ? value : value == null ? [] : [value];
+      for (const operation of list) {
+        const operationScope = operationScopeKey(operation);
+        if (operationScope && operationScope !== targetScope) {
+          throw Object.assign(new Error('İşlem kapsamı transaction kapsamıyla eşleşmiyor.'), { code: 'scope_mismatch' });
+        }
+        if ((loadedScope ?? storeKey()) !== targetScope) {
+          throw Object.assign(new Error('İşlem öncesinde grafik kapsamı değişti.'), { code: 'scope_mismatch' });
+        }
+        assertAppOperationAllowed(operation, { source, proposalId: proposal?.id ?? null });
+        if (isDrawingOperation(operation)) drawingAdapter.assertAllowed(operation, { source, proposalId: proposal?.id ?? null });
+        const beforeOperation = hasChart() ? chart().drawings.all() : [];
+        const beforeIds = idSet(beforeOperation);
+        const beforeOperationIndicators = new Set(safeListIndicators(chart()).map((handle) => String(handle.id)));
+        let result;
+        try {
+          result = await call(operation, { signal: context.signal });
+        } finally {
+          const currentIndicatorRows = appIndicatorRows();
+          trackIndicatorDiff(previousIndicatorRows, currentIndicatorRows);
+          previousIndicatorRows = currentIndicatorRows;
+        }
+        if (result == null) {
+          throw Object.assign(new Error('Çizim işlemi desteklenmiyor veya sonuç üretmedi.'), { code: 'unsupported_action' });
+        }
+        if (result && typeof result === 'object' && result.ok === false) {
+          throw Object.assign(new Error(result.error || 'Çizim işlemi başarısız.'), { code: result.code ?? 'render_failed' });
+        }
+        const afterOperation = hasChart() ? chart().drawings.all() : [];
+        const afterIds = idSet(afterOperation);
+        for (const id of newDrawingIds(beforeOperation, afterOperation)) context.createdIds.add(id);
+        for (const id of beforeIds) if (!afterIds.has(id)) context.deletedIds.add(id);
+        if ((loadedScope ?? storeKey()) !== targetScope) {
+          throw Object.assign(new Error('İşlem sırasında grafik kapsamı değişti; transaction geçersiz.'), { code: 'scope_mismatch' });
+        }
+        for (const id of values(result?.newIds ?? result?.ids)) {
+          const key = String(typeof id === 'string' ? id : id?.id ?? '');
+          if (key && afterIds.has(key) && !beforeIds.has(key)) reportedCreated.add(key);
+        }
+        for (const id of values(result?.deleted)) {
+          const key = String(typeof id === 'string' ? id : id?.id ?? '');
+          if (key && beforeIds.has(key) && !afterIds.has(key)) reportedDeleted.add(key);
+        }
+        if (drawingTracked && isDrawingOperation(operation)) drawingAdapter.tagNew({ drawings: afterOperation, beforeIds }, {
+          owner: source === 'manual' ? 'user' : source === 'mcp' ? 'mcp' : 'ai',
+          source: proposal?.source ?? source,
+          proposalId: proposal?.id ?? null,
+          transactionId: context.transactionId,
+          scopeKey: targetScope,
+        });
+        // Native Vela tool'u AutoDraw.owned'a otomatik girmez; manuel
+        // nesneyi ayrıca işaretle ama AI/MCP nesnesi gibi gösterme.
+        if (source === 'manual' && auto && operation.type === 'manual_native') {
+          const created = [...afterIds].filter((id) => !beforeIds.has(id));
+          auto.owned.manual = [...new Set([...(auto.owned.manual ?? []), ...created])];
+        }
+        if (source !== 'manual' && operationCreatesIndicator(operation)) {
+          const afterOperationIndicators = safeListIndicators(chart());
+          for (const handle of afterOperationIndicators) {
+            const id = String(handle.id);
+            if (beforeOperationIndicators.has(id)) continue;
+            const ownership = {
+              owner: source === 'mcp' ? 'mcp' : 'ai',
+              source: proposal?.source ?? source,
+              proposalId: proposal?.id ?? null,
+              transactionId: context.transactionId,
+            };
+            if (agentPineRuns.has(handle.id)) {
+              agentPineRuns.set(handle.id, { ...agentPineRuns.get(handle.id), ...ownership });
+            } else {
+              agentIndicators.set(handle.id, {
+                ...(agentIndicators.get(handle.id) ?? {}),
+                type: handle.nativeType ?? handle.type ?? null,
+                title: handle.title ?? null,
+                inputs: appClone(safeInputValues(handle)),
+                ...ownership,
+              });
+            }
+          }
+        }
+        results.push(result);
+      }
+      const current = hasChart() ? chart().drawings.all() : [];
+      const finalIndicatorRows = appIndicatorRows();
+      trackIndicatorDiff(previousIndicatorRows, finalIndicatorRows);
+      const currentIds = idSet(current);
+      const snapshotIds = idSet(context.snapshot?.drawings ?? []);
+      const finalCreated = drawingTracked ? new Set([...currentIds].filter((id) => !snapshotIds.has(id))) : new Set();
+      const finalDeleted = drawingTracked ? new Set([...snapshotIds].filter((id) => !currentIds.has(id))) : new Set();
+      // Handler ID verdiği ölçüde onu doğrulama kaynağı yapıyoruz; string
+      // dönen legacy AI executor'larında ise snapshot diff'i fallback olur.
+      const createdForVerify = drawingTracked ? new Set([...reportedCreated, ...finalCreated]) : new Set();
+      const deletedForVerify = drawingTracked ? new Set([...reportedDeleted, ...finalDeleted]) : new Set();
+      const expectedRemaining = drawingTracked ? Math.max(0, (context.snapshot?.drawings ?? []).length
+        + createdForVerify.size - deletedForVerify.size) : current.length;
+      const partial = results.some((item) => item && typeof item === 'object' && (
+        item.partial === true
+        || (item.verified === false && Number(item.rendered ?? 0) > 0)
+        || Number(item.failed ?? 0) > 0
+      ));
+      const appState = snapshotType === 'drawing' ? null : {
+        alerts: appClone(alerts),
+        watch: [...watch],
+        recent: [...recent],
+        scripts: appMapEntries(scripts),
+        agentIndicators: appMapEntries(agentIndicators).map(([id, value]) => [id, appClone(value)]),
+        agentPineRuns: appMapEntries(agentPineRuns).map(([id, value]) => [id, {
+          title: value?.title ?? null, kind: value?.kind ?? null, code: value?.code ?? null,
+        }]),
+        indicators: appIndicatorRows(),
+        persistent: {
+          alerts: appJournalValue(context.transactionId, 'alerts', []),
+          watch: appJournalValue(context.transactionId, 'watch', []),
+          recent: appJournalValue(context.transactionId, 'recent', []),
+          pine: appJournalValue(context.transactionId, 'pine', []),
+          agentIndicators: appJournalValue(context.transactionId, 'agentIndicators', []),
+          agentPine: appJournalValue(context.transactionId, 'agentPine', []),
+        },
+      };
+      const createdIndicatorIds = [...context.createdIndicatorIds];
+      const deletedIndicatorIds = [...context.deletedIndicatorIds];
+      return {
+        ok: true,
+        results,
+        drawn: results.reduce((sum, item) => sum + Number(item?.drawn ?? item?.drawnNow ?? 0), 0),
+        rendered: results.reduce((sum, item) => sum + Number(item?.rendered ?? 0), 0),
+        ...(drawingTracked ? {
+          ids: [...createdForVerify],
+          createdIds: [...createdForVerify],
+          deletedIds: [...deletedForVerify],
+        } : {
+          ids: createdIndicatorIds,
+          createdIds: createdIndicatorIds,
+          deletedIds: deletedIndicatorIds,
+        }),
+        expectedRemaining,
+        remaining: current.length,
+        indicatorIds: createdIndicatorIds,
+        removedIndicatorIds: deletedIndicatorIds,
+        ...(appState ? { appState } : {}),
+        partial,
+      };
+    },
+  });
+  return transaction;
+}
+
+function requireCurrentTransactionScope(proposal, currentScope) {
+  const target = proposal?.scopeKey ?? currentScope;
+  if (target !== currentScope) {
+    throw Object.assign(new Error('Farklı symbol/TF kapsamına geçiş bu transaction’da desteklenmiyor; önce grafiği hedef kapsama manuel olarak alıp tekrar deneyin.'), { code: 'scope_change_transaction_required' });
+  }
+  // requestScopeKey hedef kapsamdan farklı olabilir; onay hash’i bunu zaten
+  // korur. Önemli olan apply anında aktif grafiğin hedef kapsamda olmasıdır.
+  return currentScope;
+}
+
+async function executeAppOperations(operations, options = {}) {
+  const transaction = await executeDrawingOperations(operations, { ...options, snapshotType: 'app' });
+  return unwrapDrawingExecution(transaction);
+}
+
+async function executeMixedOperations(operations, options = {}) {
+  const transaction = await executeDrawingOperations(operations, { ...options, snapshotType: 'combined' });
+  return unwrapDrawingExecution(transaction);
+}
+
+async function executeApprovedMcpOperations(operations, { proposal = null, signal = null } = {}, callHandler) {
+  const list = Array.isArray(operations) ? operations : [operations];
+  if (list.every(isDrawingOperation)) {
+    const transaction = await executeDrawingOperations(list, {
+      proposal, source: 'mcp', signal, call: (operation, options) => callHandler(operation, options),
+    });
+    return unwrapDrawingExecution(transaction);
+  }
+  if (list.some(isDrawingOperation)) {
+    return executeMixedOperations(list, { proposal, source: 'mcp', signal, call: (operation, options) => callHandler(operation, options) });
+  }
+  return executeAppOperations(list, { proposal, source: 'mcp', signal, call: (operation, options) => callHandler(operation, options) });
+}
+
+async function executeAssistantOperations(operations, { proposal = null, source = 'chat', signal = null } = {}) {
+  const list = Array.isArray(operations) ? operations : [operations];
+  const call = async (operation, { signal: operationSignal = signal } = {}) => {
+    const result = await perform(operation, { signal: operationSignal });
+    if (result == null && classifyOperation(operation).mutating) {
+      throw Object.assign(new Error(`AI işlemi desteklenmiyor veya uygulanamadı: ${operation.type}`), { code: 'unsupported_action' });
+    }
+    if (result && typeof result === 'object' && result.ok === false) {
+      throw Object.assign(new Error(result.error || 'AI işlemi başarısız.'), { code: result.code });
+    }
+    return result;
+  };
+  if (list.every((operation) => !classifyOperation(operation).mutating)) {
+    const results = [];
+    for (const operation of list) results.push(await call(operation, { signal }));
+    return results.length === 1 ? results[0] : { ok: true, results };
+  }
+  const snapshotType = list.every(isDrawingOperation) ? 'drawing'
+    : list.every((operation) => !isDrawingOperation(operation)) ? 'app' : 'combined';
+  const transaction = await executeDrawingOperations(list, { proposal, source, signal, call, snapshotType });
+  return unwrapDrawingExecution(transaction);
+}
+
+async function executeManualDrawingOperation(operation, call = null) {
+  const transaction = await executeDrawingOperations([operation], {
+    source: 'manual',
+    call: call ?? ((item) => perform(item)),
+  });
+  return unwrapDrawingExecution(transaction);
+}
 
 async function addPine(code) {
   await ensureChart();
@@ -397,7 +1218,10 @@ async function ensureChart(targetId = activeAssetId) {
       persist: 'borsam.workspace',
       watermark: false,
       topbar: { left: ['timeframes', 'style', 'undo-redo'], right: ['screenshot'] },
-      drawings: { clearOnSymbolChange: true },
+      // Borsam'ın mbar/bottom-sheet'i tek mutation sahipliğidir; Vela'nın
+      // ortak/native toolbar'ı çift sahiplik oluşturmasın diye kapalıdır.
+      drawingToolbar: false,
+      drawings: { clearOnSymbolChange: true, toolbar: false },
       // v7.6.1: son fiyat çizgisi canlı-bar easing'i yüzünden mum kapanışından ayrılıyordu — easing kapalı.
       animations: { liveBar: 0 },
     });
@@ -410,9 +1234,26 @@ async function ensureChart(targetId = activeAssetId) {
     // çizilir; animator durunca fark kalıcılaşır). Açılışta deterministik kapat.
     try { chart()?.renderer?.set?.('animLiveBar', 0); } catch { /* renderer hazır değilse forceFramePaint koruması var */ }
 
-    for (const ev of ['drawing:created', 'drawing:edited', 'drawing:removed', 'drawing:history']) {
+    for (const ev of ['drawing:created', 'drawing:edited', 'drawing:removed', 'drawing:history', 'drawing:replaced', 'drawing:groups']) {
       chart().on(ev, keep);
     }
+    // Native/manual Vela olaylarında app-side ownership index'i de güncellenir.
+    // Transaction sırasında bu listener'lar persistence gate'i nedeniyle yazmaz;
+    // AI/MCP nesneleri executeDrawingOperations içinde proposal metadata'sı alır.
+    chart().on('drawing:created', ({ id }) => {
+      if (drawingPersistenceDepth > 0 || !id || drawingMetadata[id]) return;
+      drawingMetadata[id] = { owner: 'user', source: 'manual', proposalId: null };
+      save(`drawmeta.${storeKey()}`, drawingMetadata);
+    });
+    chart().on('drawing:removed', ({ id }) => {
+      if (drawingPersistenceDepth > 0 || !id || !drawingMetadata[id]) return;
+      delete drawingMetadata[id];
+      save(`drawmeta.${storeKey()}`, drawingMetadata);
+    });
+    chart().on('drawing:click', ({ id }) => {
+      if (!id || penArmed || drawingPersistenceDepth > 0 || drawingTransaction?.active?.size) return;
+      showDrawingStyle(id).catch((error) => showToast('Stil paneli açılamadı', error?.message || String(error)));
+    });
     chart().on('indicator:removed', ({ id }) => { if (scripts.delete(id)) keepScripts(); });
     chart().on('indicator:removed', ({ id }) => { agentPineRuns.delete(id); });
     chart().on('market:changed', () => {
@@ -421,6 +1262,7 @@ async function ensureChart(targetId = activeAssetId) {
       // v7.3.0: hedef zaman dilimi bekleniyorsa canlı (henüz eski) değeri yazma!
       if (pendingTf == null || tf() === pendingTf) { activeTf = tf(); pendingTf = null; }
       const nextScope = storeKey();
+      if (loadedScope !== nextScope) invalidateDrawingStylePanel('Grafik kapsamı değişti; stil draft’i ve önizleme iptal edildi.');
       if (next !== currentChartAsset) {
         currentChartAsset = next;
         save('lastAsset', next);
@@ -538,11 +1380,9 @@ paintBistStatus();
 setInterval(() => { if (!document.hidden) paintBistStatus(); }, 60_000);
 
 $('btn-theme').onclick = () => {
-  settings.theme = settings.theme === 'dark' ? 'light' : 'dark';
-  save('settings', settings);
-  paintTheme();
-  if (ws) ws.setTheme(settings.theme);
-  showToast(settings.theme === 'dark' ? 'Koyu tema' : 'Açık tema');
+  const next = settings.theme === 'dark' ? 'light' : 'dark';
+  applyTheme(next);
+  showToast(next === 'dark' ? 'Koyu tema' : 'Açık tema');
 };
 
 // ---------- AI Durum Rozeti ----------
@@ -828,6 +1668,7 @@ async function runRadarScan(universe = scanUniv, { force = true } = {}) {
         $('scan-prog-txt').textContent = `${done}/${total} · ${code} hesaplanıyor…`;
       },
     });
+    scanCacheScope = 'local';
     scanState = res;
     renderMarkets();
     showToast(`${res.label} tarandı`, `${res.rows.length} hisse analiz edildi`);
@@ -864,7 +1705,9 @@ function renderMarkets() {
   }
 
   // Radar modu: önbellekte taze tarama yoksa kullanıcıdan "Tara" ister (açılışta sıfır ağ isteği!)
-  const cached = scanState?.universe === scanUniv ? scanState : loadScanCache(scanUniv);
+  const cached = scanState?.universe === scanUniv
+    ? scanState
+    : loadScanCache(scanUniv, undefined, scanCacheScope);
   if (cached) scanState = cached;
   if (!scanState || scanState.universe !== scanUniv || !scanState.rows?.length) {
     $('scan-breadth').hidden = true;
@@ -895,8 +1738,9 @@ $('markets-clear').onclick = () => { $('markets-search').value = ''; renderMarke
 for (const b of document.querySelectorAll('[data-univ]')) {
   b.onclick = () => {
     scanUniv = b.dataset.univ;
+    scanCacheScope = 'local';
     for (const x of document.querySelectorAll('[data-univ]')) x.setAttribute('aria-pressed', String(x === b));
-    scanState = loadScanCache(scanUniv);
+    scanState = loadScanCache(scanUniv, undefined, 'local');
     renderMarkets();
   };
 }
@@ -921,22 +1765,18 @@ $('btn-scan-cloud')?.addEventListener('click', async (ev) => {
   btn.textContent = 'Bulut taranıyor…';
   try {
     const data = await restTool(cfg, 'scan_bist', args);
-    const rawRows = Array.isArray(data?.rows) ? data.rows : (Array.isArray(data) ? data : []);
-    const rows = rawRows.map((r) => ({
-      id: r.id ?? r.symbol ?? `${r.market ?? 'BIST'}:${r.code}`,
-      name: r.name ?? r.code ?? r.symbol,
-      skor: r.skor ?? r.score ?? null,
-      gunluk: r.gunluk ?? r.changePct ?? r.change ?? null,
-      rsi14: r.rsi14 ?? r.rsi ?? null,
-      hacimKati: r.hacimKati ?? r.volumeRatio ?? null,
-      emaBull: r.emaBull ?? null,
-      sikisma: r.sikisma ?? r.squeeze ?? false,
-      isTavan: r.isTavan ?? false,
-      isTaban: r.isTaban ?? false,
-    })).filter((r) => r.id && findAsset(r.id));
-    if (!rows.length) { showToast('Bulut taraması boş döndü.'); return; }
-    scanState = { universe: scanUniv, label: `${UNIVERSES[scanUniv].label} (bulut)`, rows, at: Date.now() };
-    saveScanCache(scanUniv, scanState);
+    const rawRows = Array.isArray(data?.rows) ? data.rows : (Array.isArray(data?.results) ? data.results : (Array.isArray(data) ? data : []));
+    const rows = cloudRowsToLocal(rawRows);
+    if (!rows.length) {
+      showToast(rawRows.length ? 'Bulut yanıtı bilinen varlık içermedi.' : 'Bu preset için sonuç yok; önceki liste korundu.');
+      return;
+    }
+    scanCacheScope = 'cloud';
+    scanState = {
+      universe: scanUniv, label: `${UNIVERSES[scanUniv].label} (bulut)`, rows, at: Date.now(),
+      source: 'cloud', timeframe: data?.timeframe ?? 'D', preset: scanPreset,
+    };
+    saveScanCache(scanUniv, scanState, 'cloud');
     renderMarkets();
     showToast('Bulut taraması tamam', `${rows.length} hisse worker'dan geldi`);
   } catch (e) {
@@ -1005,18 +1845,19 @@ async function runAiStockPicker(query, signal = null) {
   const t0 = Date.now();
   try {
     // 1) Önbellek yoksa otomatik tarama başlat!
-    let data = loadScanCache(univ);
+    let data = loadScanCache(univ, undefined, 'local');
+    scanUniv = univ;
+    scanCacheScope = 'local';
     if (!data) {
       bar.update({ step: 1, total: 3, label: `${uLabel} taranıyor…` });
       data = await scanUniverse(univ, {
         signal,
         onProgress: ({ done, total, code }) => bar.update({ step: 1, total: 3, label: `${uLabel} taranıyor (${done}/${total}) · ${code}` }),
       });
-      scanUniv = univ;
-      scanState = data;
     } else {
       bar.update({ step: 1, total: 3, label: `${uLabel} önbellekten alındı (${data.rows.length} hisse)` });
     }
+    scanState = data;
     if (signal?.aborted) { bar.stop(); return; }
 
     // 2) Kodla filtrelenmiş ilk 12 adayı çıkar
@@ -1201,17 +2042,27 @@ for (const b of document.querySelectorAll('#mbar [data-tf]')) {
 $('btn-mbar-pen').onclick = () => {
   if (!hasChart()) return;
   try {
+    const drawings = chart().drawings;
+    const setTool = typeof drawings.setTool === 'function'
+      ? (type) => drawings.setTool(type)
+      : typeof drawings.setActiveTool === 'function' ? (type) => drawings.setActiveTool(type) : null;
+    if (!setTool) throw new Error('Manuel çizim aracı bu renderer’da desteklenmiyor.');
     penArmed = !penArmed;
-    if (penArmed) chart().drawings.setActiveTool?.('trendline');
-    else chart().drawings.setActiveTool?.(null);
+    setTool(penArmed ? 'trendline' : null);
     syncMbar();
     showToast(penArmed ? 'Çizgi aracı aktif' : 'Seçim moduna dönüldü', penArmed ? 'Grafiğe dokunup sürükleyerek çiz' : '');
-  } catch { showDraw(); }
+  } catch (error) { showToast('Çizim aracı açılamadı', error?.message || String(error)); }
 };
-$('btn-mbar-undo').onclick = () => {
+$('btn-mbar-undo').onclick = async () => {
   if (!hasChart()) return;
-  try { chart().drawings.undo(); keep(); showToast('Son çizim geri alındı'); } catch { /* yok */ }
+  try {
+    await executeManualDrawingOperation({ method: 'undo_drawing' }, () => auto.undo());
+    showToast('Son çizim geri alındı');
+  } catch (error) { showToast('Geri alma başarısız', error?.message || String(error)); }
 };
+$('btn-mbar-style')?.addEventListener('click', () => {
+  showDrawingStyle().catch((error) => showToast('Stil paneli açılamadı', error?.message || String(error)));
+});
 
 // ---------- İnce Piyasa Şeridi & Canlı Nabız Yenileme ----------
 const tapeEls = new Map();
@@ -1566,6 +2417,12 @@ async function perform(a, { silent = false, signal = null } = {}) {
       auto.level(p, String(a.label ?? 'Seviye').slice(0, 30)); keep();
       return `${fmtPrice(p, asset())} seviyesi işaretlendi.`;
     }
+    case 'pine': {
+      if (!String(a.code ?? '').trim()) return null;
+      const result = await addPine(String(a.code));
+      if (!result?.ok) throw new Error(result?.error?.message ?? result?.error ?? 'Pine kodu çalıştırılamadı.');
+      return 'Pine kodu grafikte çalıştırıldı.';
+    }
     default: return null;
   }
 }
@@ -1675,9 +2532,16 @@ async function submit(text) {
     }
     const { actions, ask: needsAsk, sketch, scorecard: isScore, mtf: isMtf, market: isMarket, bulk: isBulk } = parse(text);
     const done = [];
-    for (const a of actions) {
-      const r = await perform(a, { silent: isScore || isMtf || isMarket || isBulk, signal: ac.signal });
-      if (r && !isScore && !isMtf && !isMarket && !isBulk) { done.push(r); say(r, needsAsk ? 'note' : ''); }
+    if (actions.length) {
+      const actionResult = await requestAssistantActions(actions, { source: 'offline', signal: ac.signal });
+      if (actionResult.status !== 'executed') {
+        say('AI/offline işlemi için kullanıcı onayı bekleniyor; kalıcı değişiklik yapılmadı.', 'note');
+        return;
+      }
+      const notes = assistantNotes(actionResult);
+      for (const r of notes) {
+        if (!isScore && !isMtf && !isMarket && !isBulk) { done.push(r); say(r, needsAsk ? 'note' : ''); }
+      }
     }
     if (actions.length && !needsAsk && !image) return;
 
@@ -1709,7 +2573,15 @@ async function submit(text) {
 async function offline(text, needsAsk, sketch, hasImage = false, { hasCardAlready = false, reason = null } = {}) {
   if (hasImage) { say('Görsel analizi için Ayarlar üzerinden yapay zekâ bağlantısını aç.', 'note'); return; }
   if (sketch) {
-    for (const tool of ['destek', 'trend', 'formasyon']) say(await perform({ type: 'draw', tool }), 'note');
+    const sketchResult = await requestAssistantActions(
+      ['destek', 'trend', 'formasyon'].map((tool) => ({ type: 'draw', tool })),
+      { source: 'offline' },
+    );
+    if (sketchResult.status !== 'executed') {
+      say('Çizim önerisi için kullanıcı onayı bekleniyor; kalıcı çizim yapılmadı.', 'note');
+      return;
+    }
+    for (const note of assistantNotes(sketchResult)) say(note, 'note');
   }
   if (hasCardAlready) {
     const n = say(reason ?? 'Yukarıdaki özet yerel hesaplandı. Derin AI sentezi için Ayarlar\'dan bağlantı kur.', 'note');
@@ -1766,6 +2638,7 @@ async function askAi(text, done, image = null, { hasCardAlready = false, wantSke
   const bar = makeOrchBar(() => currentAbort?.abort());
   const from = loaded.key;
   let result;
+  let assistantProposalPending = false;
   try {
     result = await orchestrate({
       settings,
@@ -1793,7 +2666,6 @@ async function askAi(text, done, image = null, { hasCardAlready = false, wantSke
       executeActions: async (acts, sig) => {
         if (!acts?.length) return null;
         if (`${assetId()}|${tf()}` !== from) return null;
-        const drawnNotes = [];
         // Kullanıcı AI sekmesindeyse çizimi canlı izlemesi için grafiğe geç!
         if (currentView !== 'chart') {
           await openAsset(assetId(), { switchToChart: true });
@@ -1804,12 +2676,14 @@ async function askAi(text, done, image = null, { hasCardAlready = false, wantSke
         } else {
           $('chat').classList.add('low');
         }
-        for (const act of acts) {
-          if (sig?.aborted) break;
-          const m = await perform(act, { signal: sig });
-          if (m) drawnNotes.push(m);
+        if (sig?.aborted) return null;
+        const actionResult = await requestAssistantActions(acts, { source: 'chat', signal: sig });
+        if (actionResult.status !== 'executed') {
+          assistantProposalPending = true;
+          return 'AI işlemi için kullanıcı onayı bekleniyor; kalıcı çizim yapılmadı.';
         }
-        return drawnNotes.join('\n\n') || null;
+        const notes = assistantNotes(actionResult);
+        return notes.join('\n\n') || null;
       },
     });
   } catch (e) {
@@ -1844,12 +2718,19 @@ async function askAi(text, done, image = null, { hasCardAlready = false, wantSke
     { role: 'assistant', content: result.text || '(grafikte işlem yapıldı)' },
   ];
 
-  // Tek adımlı yanıtta gelen çizimleri de önce uygula
+  // Tek adımlı yanıtta gelen çizimleri de aynı proposal kapısından geçir.
   if (result.actions?.length && `${assetId()}|${tf()}` === from) {
-    for (const act of result.actions) { const m = await perform(act, { signal }); if (m) say(m, 'note'); }
+    const actionResult = await requestAssistantActions(result.actions, { source: 'chat', signal });
+    if (actionResult.status !== 'executed') {
+      assistantProposalPending = true;
+      say('AI işlemi için kullanıcı onayı bekleniyor; kalıcı değişiklik yapılmadı.', 'note');
+    } else {
+      for (const note of assistantNotes(actionResult)) say(note, 'note');
+    }
   }
   if (result.drawnReport) say(result.drawnReport, 'note');
-  if (result.text) say(result.text, '', meta);
+  if (result.text && !assistantProposalPending) say(result.text, '', meta);
+  if (assistantProposalPending && !result.drawnReport) say('AI özeti onay bekleyen işlem nedeniyle askıda; kalıcı çizim iddiası yok.', 'note');
   if (currentView === 'chart' && (result.drawnReport || result.text)) {
     openChat(true);
     if (result.drawnReport) $('chat').classList.add('low');
@@ -1867,13 +2748,20 @@ function offerPine(code) {
   const copy = el('button', { className: 'btn sm', textContent: 'Kopyala' });
   copy.onclick = async () => { try { await navigator.clipboard.writeText(code); copy.textContent = 'Kopyalandı'; } catch { state.textContent = 'Kopyalanamadı, elle seç.'; } };
   add.onclick = async () => {
-    add.disabled = true; state.textContent = 'Kod deneniyor…';
-    const r = await addPine(code);
-    if (r.ok) { state.textContent = 'Grafiğe eklendi.'; add.remove(); showToast('Pine indikatör eklendi'); return; }
-    const msg = String(r.error?.message ?? r.error).slice(0, 400);
-    state.textContent = `Çalışmadı: ${msg}`; state.className = 'err';
-    add.disabled = false; add.textContent = 'AI ile düzelt';
-    add.onclick = () => { add.disabled = true; fix(code, msg); };
+    add.disabled = true; state.textContent = 'Onay proposal’ı hazırlanıyor…';
+    try {
+      const result = await requestAssistantActions([{ type: 'pine', code }], { source: 'chat' });
+      if (result.status !== 'executed') {
+        state.textContent = 'Pine çalıştırmak için onay kartını bekleyin; kod henüz çalıştırılmadı.';
+        return;
+      }
+      state.textContent = 'Grafiğe eklendi.'; add.remove(); showToast('Pine indikatör eklendi');
+    } catch (e) {
+      const msg = String(e?.message ?? e).slice(0, 400);
+      state.textContent = `Çalışmadı: ${msg}`; state.className = 'err';
+      add.disabled = false; add.textContent = 'AI ile düzelt';
+      add.onclick = () => { add.disabled = true; fix(code, msg); };
+    }
   };
   e.append(el('pre', { textContent: code }), el('div', { className: 'acts' }, add, copy), state);
   scrollChatEnd();
@@ -1949,6 +2837,69 @@ $('btn-sheet-close').onclick = () => sheet.close();
 sheet.onclick = (e) => { if (e.target === sheet) sheet.close(); };
 
 // Çizim Araçları
+function invalidateDrawingStylePanel(reason = 'Stil draft’i iptal edildi.') {
+  drawingPreview?.cancel(reason);
+  const hadPanel = Boolean(drawingStyleUI || drawingStyleController);
+  drawingStyleUI?.destroy?.();
+  drawingStyleUI = null;
+  drawingStyleController?.destroy?.();
+  drawingStyleController = null;
+  if (hadPanel && sheet.open) sheet.close();
+}
+
+/** Manuel stil/object-tree paneli; kalıcı yazma yalnız transaction apply'dadır. */
+async function showDrawingStyle(selectedId = null) {
+  await ensureChart(assetId());
+  const transaction = ensureDrawingRuntime();
+  drawingStyleUI?.destroy?.();
+  drawingStyleUI = null;
+  drawingStyleController?.destroy?.();
+  const controller = new DrawingStyleController({
+    getDrawings: () => drawingAdapter?.canonicalDrawings() ?? [],
+    getGroups: () => drawingAdapter?.groups() ?? [],
+    transaction,
+    applyPatch: (id, draft) => drawingAdapter.applyStyle(id, draft),
+    applyPatches: (patches) => drawingAdapter.applyPatches(patches),
+    removeDrawings: (ids) => drawingAdapter.removeMany(ids),
+    setGroups: (groups) => drawingAdapter.setGroups(groups),
+    selectDrawing: (ids) => drawingAdapter.select(ids),
+    preview: drawingPreview,
+    capabilities: drawingAdapter.capabilities?.() ?? {},
+    getScopeKey: () => storeKey(),
+    getTemplates: () => drawingTemplates(),
+    saveTemplate: saveDrawingTemplate,
+    deleteTemplate: deleteDrawingTemplate,
+    getTheme: () => settings.theme,
+    onTheme: applyTheme,
+  });
+  drawingStyleController = controller;
+  const container = el('div', { className: 'drawing-style-panel' });
+  show('Çizim Stili & Nesne Ağacı', container);
+  drawingStyleUI = mountDrawingStyleUI(container, controller, {
+    onClose: () => {
+      drawingStyleUI?.destroy?.();
+      drawingStyleUI = null;
+      if (drawingStyleController === controller) drawingStyleController = null;
+      sheet.close();
+    },
+    onTools: () => {
+      drawingStyleUI?.destroy?.();
+      drawingStyleUI = null;
+      if (drawingStyleController === controller) drawingStyleController = null;
+      sheet.close();
+      showDraw();
+    },
+  });
+  if (selectedId != null) {
+    controller.select(selectedId);
+    // Controller seçimi mount sonrasında yapılır; panelin ilk render'ını
+    // ayrıca tetiklemez. Seçili nesnenin kontrolleri hemen görünmeli.
+    drawingStyleUI.renderTree();
+    drawingStyleUI.renderStyle();
+  }
+  return controller;
+}
+
 const DRAW_GROUPS = [
   { title: 'Klasik Teknik', icon: ICONS.line, cls: '', ids: ['destek', 'trend', 'kanal', 'fibonacci', 'formasyon'] },
   { title: 'Akıllı Para (ICT)', icon: ICONS.layers, cls: 'ict', ids: ['yapi', 'bosluk', 'orderblock', 'likidite'] },
@@ -1958,6 +2909,15 @@ function showDraw() {
   const on = new Set(auto ? auto.active() : []);
   const byId = new Map(tools.map((t) => [t.id, t]));
   const body = [];
+  const styleEntry = el('button', { className: 'row lead' },
+    avIcon(ICONS.layers, 'ict'),
+    el('span', { className: 'grow' }, el('strong', { textContent: 'Stil ve nesne ağacı' }), el('small', { textContent: 'Renk, tipografi, katman, grup ve görünürlük' })),
+    svg(ICONS.chevron));
+  styleEntry.onclick = () => {
+    sheet.close();
+    showDrawingStyle().catch((error) => showToast('Stil paneli açılamadı', error?.message || String(error)));
+  };
+  body.push(styleEntry);
   const smart = el('button', { className: 'row lead' },
     avIcon(ICONS.spark, 'ict'),
     el('span', { className: 'grow' }, el('strong', { textContent: 'Yapay zekâ özel çizsin' }), el('small', { textContent: 'Yapıyı inceler, tespit edip canlı çizer' })),
@@ -1980,7 +2940,7 @@ function showDraw() {
         const activeNow = b.getAttribute('aria-pressed') === 'true';
         sheet.close();
         try {
-          const r = await perform({ type: activeNow ? 'erase' : 'draw', tool: t.id });
+          const r = await executeManualDrawingOperation({ type: activeNow ? 'erase' : 'draw', tool: t.id });
           if (!activeNow) { openChat(); say(r); }
           else showToast(`${t.title} kaldırıldı`);
         } catch (e) { openChat(); say(e.message, 'err'); }
@@ -1990,7 +2950,7 @@ function showDraw() {
   }
   const count = hasChart() ? chart().drawings.all().length : 0;
   const foot = el('div', {},
-    el('button', { className: `btn ${count ? 'danger' : ''}`, textContent: count ? `Tüm çizimleri temizle (${count})` : 'Grafikte çizim yok', disabled: !count, onclick: () => { perform({ type: 'clear' }); sheet.close(); } }));
+    el('button', { className: `btn ${count ? 'danger' : ''}`, textContent: count ? `Tüm çizimleri temizle (${count})` : 'Grafikte çizim yok', disabled: !count, onclick: () => { executeManualDrawingOperation({ type: 'clear' }).then(() => sheet.close()).catch((e) => showToast('Çizimler temizlenemedi', e.message)); } }));
   foot.dataset.foot = '1';
   body.push(foot);
   show('Çizim Araçları', ...body);
@@ -2307,13 +3267,102 @@ const countRendered = (toolKey) => {
   } catch { return 0; }
 };
 let mcpUiUpdater = null;
+let assistantActionService = null;
+const proposalCards = new Map();
+function paintProposalCard(proposal, result = null, { append = false } = {}) {
+  if (!proposal) return null;
+  const card = renderActionCard(proposal, {
+    result,
+    onApprove: async (p) => {
+      try {
+        if (p.source === 'mcp') await mcpBridge.approveProposal(p.id, { scopeKey: storeKey() });
+        else await assistantActionService.approve(p.id, { scopeKey: storeKey() });
+      } catch (e) { showToast('Onay uygulanamadı', e?.message || String(e)); }
+    },
+    onReject: (p) => {
+      try {
+        if (p.source === 'mcp') mcpBridge.rejectProposal(p.id, 'Kullanıcı onay kartından reddetti.');
+        else assistantActionService.reject(p.id, 'Kullanıcı onay kartından reddetti.');
+      } catch (e) { showToast('Proposal reddedilemedi', e?.message || String(e)); }
+    },
+    onCancel: (p) => {
+      try {
+        if (p.source === 'mcp') mcpBridge.cancelProposal(p.id, 'Kullanıcı iptal etti.');
+        else assistantActionService.cancel(p.id, 'Kullanıcı iptal etti.');
+      } catch (e) { showToast('Proposal iptal edilemedi', e?.message || String(e)); }
+    },
+  });
+  if (!card) return null;
+  const previous = proposalCards.get(proposal.id);
+  if (previous) previous.replaceWith(card);
+  else if (append) activeLogEl().append(card);
+  proposalCards.set(proposal.id, card);
+  scrollChatEnd();
+  return card;
+}
+function showMcpProposal(payload, proposal) {
+  paintProposalCard(proposal, { status: proposal.status, summary: payload.summary }, { append: true });
+  if (!document.hidden) {
+    if (currentView === 'chart') openChat(true);
+    showToast('MCP onayı bekleniyor', `${proposal.scopeKey} · kalıcı işlem yapılmadı`);
+  }
+}
+
+// AI/offline/result.actions aynı proposal servisini kullanır; perform() yalnız onay sonrası executor'dır.
+assistantActionService = new AssistantActionService({
+  executor: async (operations, { proposal = null, source = 'chat', signal = null } = {}) => {
+    return executeAssistantOperations(operations, { proposal, source, signal });
+  },
+  onProposal: (proposal) => {
+    paintProposalCard(proposal, { status: proposal.status, summary: 'AI işlemi için preview ve kullanıcı onayı bekleniyor.' }, { append: true });
+    if (!document.hidden) showToast('AI onayı bekleniyor', `${proposal.scopeKey} · kalıcı işlem yapılmadı`);
+  },
+  onResult: (proposal, payload) => {
+    paintProposalCard(proposal, payload);
+    if (!document.hidden && payload?.partial) {
+      showToast('AI kısmi uygulama', 'Bazı nesneler doğrulanamadı; tam başarı olarak bildirilmedi.');
+    } else if (!document.hidden && payload?.status && payload.status !== 'applied') {
+      showToast(`AI işlemi: ${payload.status}`, payload.error || payload.reason || 'Kalıcı mutation uygulanmadı.');
+    }
+  },
+});
+
+function assistantContext(extra = {}) {
+  return { symbol: assetId(), timeframe: tf(), scopeKey: storeKey(), ...extra };
+}
+async function requestAssistantActions(actions, { source = 'offline', signal = null, context = {} } = {}) {
+  return assistantActionService.request(actions, { source, signal, context: assistantContext(context) });
+}
+function assistantNotes(result) {
+  if (result?.status !== 'executed') return [];
+  return (Array.isArray(result.results) ? result.results : [result.results]).filter((note) => note != null && note !== '');
+}
+
 const mcpBridge = new McpBridgeClient({
   getConfig: () => settings.mcp,
+  asyncApproval: true,
+  requireApprovalHandshake: true,
+  approvedOperationExecutor: executeApprovedMcpOperations,
+  getCommandContext: () => ({ symbol: assetId(), timeframe: tf(), scopeKey: storeKey() }),
+  onProposal: showMcpProposal,
   onState: (st) => {
     if (typeof mcpUiUpdater === 'function') mcpUiUpdater(st);
   },
   // Ajan grafikte bir şey değiştirdiğinde kullanıcıya anlık ve kısa bildirim (manipülasyonsuz şeffaflık).
   onCommand: (e) => {
+    if (e.approvalResult && e.proposalId) {
+      const proposal = mcpBridge.getProposal(e.proposalId);
+      if (proposal) paintProposalCard(proposal, e);
+      if (document.hidden) return;
+      if (e.partial) {
+        showToast('MCP kısmi uygulama', 'Bazı nesneler doğrulanamadı; tam başarı olarak bildirilmedi.');
+        return;
+      }
+      if (e.status && e.status !== 'applied') {
+        showToast(`MCP işlemi: ${e.status}`, e.note || 'Kalıcı mutation uygulanmadı.');
+        return;
+      }
+    }
     if (document.hidden) return;
     const mutating = ['draw_layer', 'draw_custom_sketch', 'clear_drawings', 'delete_drawings', 'undo_drawing', 'open_asset', 'manage_alerts', 'toggle_watchlist', 'run_pine', 'manage_indicators', 'manage_replay', 'set_viewport'];
     if (!mutating.includes(e.tool)) return;
@@ -2350,13 +3399,9 @@ const mcpBridge = new McpBridgeClient({
       activeLayers: auto?.active?.() ?? [],
     }),
     async proxy_yahoo({ path }) {
-      // Yalnızca /v8/finance/chart/<sembol>?interval=...&period1=...&period2=...&includePrePost=false
-      // Path traversal (..), ek sorgu parametresi ve keyfî Yahoo uç noktaları reddedilir.
-      if (typeof path !== 'string' || !/^\/v8\/finance\/chart\/[A-Za-z0-9._=%~-]+\?interval=(1m|5m|15m|30m|60m|1d|1wk|1mo)&period1=\d{1,12}&period2=\d{1,12}&includePrePost=false$/.test(path)
-        || path.includes('..') || path.includes('//') || path.includes('\\') || path.includes('@')) {
-        throw new Error('Geçersiz Yahoo yolu.');
-      }
-      return await getJson(path);
+      // proxyYahoo; path traversal, kodlanmış traversal ve ek sorgu parametrelerini
+      // tarayıcı önizlemesinin /yahoo vekiliyle aynı allowlist'ten reddeder.
+      return proxyYahoo(path);
     },
     async open_asset({ symbol, timeframe }) {
       const a = findAsset(symbol);
@@ -2395,7 +3440,7 @@ const mcpBridge = new McpBridgeClient({
         sharedZones: Array.isArray(sharedZones) ? sharedZones : null,
         sharedPlan: sharedPlan && typeof sharedPlan === 'object' ? sharedPlan : null,
       };
-      const cleanBars = cleanTail(closedBars(bs, res.timeframe)).bars;
+      const cleanBars = cleanTail(closedBars(bs, res.timeframe, Date.now(), findAsset(res.symbol)?.market === 'BIST')).bars;
       if (key === 'plan' && cleanBars.length < 60) {
         return {
           ok: false, verified: false, phoneRenderConfirmed: false,
@@ -2588,7 +3633,7 @@ const mcpBridge = new McpBridgeClient({
     undo_drawing() {
       if (!hasChart()) return { ok: false, undo: false, error: 'Grafik hazır değil.' };
       const r = auto.undo();
-      keep();
+      if (r?.ok !== false) keep();
       return { ...r, symbol: activeAssetId, timeframe: tf(), drawingsCount: chart().drawings.all().length };
     },
     async clear_drawings({ ids = null } = {}) {
@@ -2967,36 +4012,45 @@ const copyText = async (txt, label) => {
 // İzleme + alarmlar + son varlıklar + görünüm ayarları + Pine kütüphanesi worker
 // DO deposuna yedeklenir. Token/anahtar ASLA bloba girmez. Çizimler cihazda kalır
 // (Vela proje durumu tek blob'a sığmaz); yedek bu yüzden tam cihaz klonu değildir.
+const backupAlert = (x) => {
+  const asset = findAsset(x?.assetId);
+  return asset ? normalizeAlert({ ...x, assetId: asset.id }) : null;
+};
 function buildUserBlob() {
   return {
     v: 1,
     savedAt: new Date().toISOString(),
     watch: [...watch],
-    alerts: alerts.filter((x) => x?.assetId && Number(x.price) > 0)
-      .map((x) => ({ id: x.id, assetId: x.assetId, condition: x.condition, price: x.price })),
+    alerts: alerts.map(backupAlert).filter(Boolean)
+      .map((x) => ({ id: x.id, assetId: x.assetId, condition: x.condition, price: x.price, createdAt: x.createdAt })),
     recent: [...recent],
     settings: { theme: settings.theme, depth: settings.depth, apiMode: settings.apiMode },
     pine: load('pine', []),
   };
 }
 function applyUserBlob(blob) {
-  if (!blob || typeof blob !== 'object') throw new Error('Geçersiz yedek verisi.');
+  const validationError = userBlobError(blob);
+  if (validationError) throw new Error(validationError);
   if (Array.isArray(blob.watch)) { watch = migrateWatch(blob.watch); save('watch', watch); }
   if (Array.isArray(blob.alerts)) {
-    alerts = blob.alerts.filter((x) => x?.assetId && Number(x.price) > 0);
+    // Yedek Worker'dan gelse de yerel uygulamaya yazılmadan önce alanları yeniden doğrulanır.
+    alerts = blob.alerts.map(backupAlert).filter(Boolean);
     save('alerts', alerts);
     syncAlarmBadge();
   }
   if (Array.isArray(blob.recent)) { recent = blob.recent.filter((id) => findAsset(id)).slice(0, 6); save('recent', recent); }
   if (blob.settings && typeof blob.settings === 'object') {
     if (['dark', 'light'].includes(blob.settings.theme)) settings.theme = blob.settings.theme;
-    if (blob.settings.depth) settings.depth = blob.settings.depth;
+    if (ai.DEPTHS.some(([value]) => value === blob.settings.depth)) settings.depth = blob.settings.depth;
     if (['chat', 'ask'].includes(blob.settings.apiMode)) settings.apiMode = blob.settings.apiMode;
     save('settings', settings);
     paintTheme();
     if (ws) ws.setTheme(settings.theme);
   }
-  if (Array.isArray(blob.pine)) save('pine', blob.pine);
+  if (Array.isArray(blob.pine)) {
+    // Pine deposu kod metinlerinden oluşur; bozuk/nesne kayıtları açılışta addPine'e gitmesin.
+    save('pine', blob.pine.filter((code) => typeof code === 'string' && code.trim()).map((code) => code.trim()));
+  }
 }
 
 // ---------- Ayarlar (Varsayılan: Chat Completions, /v1/ask yedek!) ----------
@@ -3453,6 +4507,16 @@ function showAgentConsole() {
   agentConsoleTimer = setInterval(() => { if (!sheet.open) return stopAgentConsole(); paint(); }, 2_000);
 }
 sheet.addEventListener('close', stopAgentConsole);
+sheet.addEventListener('close', () => {
+  drawingStyleUI?.destroy?.();
+  drawingStyleUI = null;
+  drawingStyleController?.destroy?.();
+  drawingStyleController = null;
+});
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) return;
+  invalidateDrawingStylePanel('Uygulama arka plana geçti; stil draft’i ve önizleme iptal edildi.');
+});
 
 // ---------- Android Geri Tuşu ----------
 if (isApp) App.addListener('backButton', () => {
@@ -3490,13 +4554,16 @@ if (!isApp) {
     goView,
     ensureChart,
     openAsset,
-    perform,
+    perform: (action, options = {}) => isDrawingOperation(action)
+      ? executeManualDrawingOperation(action)
+      : perform(action, options),
     submit,
     bars,
     auto: () => auto,
     tapeQuotes,
     settings,
     showDraw,
+    showDrawingStyle,
     showIndicators,
     showAlarms,
     showSettings,

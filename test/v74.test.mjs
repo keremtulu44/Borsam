@@ -3,8 +3,8 @@
 // doğrudan JSON üzerinden doğrular (iddia değil kanıt).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runTool } from '../src/mcp.js';
-import { barCloseEstimate, barCloseAt, seriesMeta, spanFromTf, scanBist, getQuote } from '../src/market.js';
+import { runTool, MCP_TOOLS } from '../src/mcp.js';
+import { barCloseEstimate, barCloseAt, closedBars, liveBarOf, seriesMeta, spanFromTf, scanBist, getQuote, SCAN_PRESETS } from '../src/market.js';
 import { scorecard } from '../src/lib/scorecard.js';
 import { zoneSet, trendBand, cleanTail } from '../src/lib/analysis.js';
 
@@ -88,6 +88,37 @@ test('DATA-09: günlük BIST barının kapanışı seans kapanışıdır (18:10 
   assert.ok(closeMs - Date.parse(q.asOf) <= 8 * 3600_000 + 40 * 60_000 + 1000);
 });
 
+test('DATA-09/BIST seans: 18:10 sonrası günlük bar canlı değil, kapalı seriye girer', () => {
+  const lastOpen = Date.UTC(2026, 11, 25, 6, 30); // 09:30 TRT
+  const bars = Array.from({ length: 25 }, (_, i) => ({
+    time: lastOpen - (24 - i) * DAY,
+    open: 100, high: 102, low: 99, close: 100 + i, volume: 1000,
+  }));
+  const afterClose = Date.UTC(2026, 11, 25, 16, 0); // 19:00 TRT
+  const bistLive = liveBarOf(bars, 'D', afterClose, true);
+  assert.equal(bistLive.live, false);
+  assert.equal(bistLive.barClosedAt, barCloseEstimate(lastOpen, 'D', true));
+  assert.equal(closedBars(bars, 'D', afterClose, true).at(-1).time, lastOpen);
+  assert.equal(closedBars(bars, 'D', afterClose, false).at(-1).time, bars.at(-2).time);
+  assert.equal(liveBarOf(bars, 'D', afterClose, false).live, true, 'küresel günlük bar UTC gece yarısında kapanır');
+});
+
+test('DATA-09/quote: kapalı son barda canlı etiketleri ve meta atıf convention tutarlı', async () => {
+  const oldFetch = async () => yahoo({ n: 30, nowMs: Date.now() - 3 * DAY });
+  const bist = await getQuote('THYAO', { fetchFn: oldFetch });
+  assert.equal(bist.live, false);
+  assert.equal(bist.priceInfo.live.live, false);
+  assert.equal(bist.meta.asOf, bist.asOf);
+  assert.equal(bist.meta.asOfConvention, 'live_bar_open');
+  assert.equal(bist.meta.lastBarClosedAt, bist.lastBarClosedAt);
+
+  const global = await getQuote('USDTRY', { fetchFn: oldFetch });
+  assert.equal(global.live, false);
+  assert.equal(global.priceInfo.live.live, false);
+  assert.equal(global.meta.barTimestampConvention, 'utc');
+  assert.equal(global.meta.asOfConvention, 'live_bar_open');
+});
+
 // ---------------------------------------------------------------- SCAN-10
 test('SCAN-10: geçersiz universe/preset reddedilir, filtreler kelepçelenir, tieGroup ve zaman dilimi raporlanır', async () => {
   const bad = await call('scan_bist', { universe: 'bist999' });
@@ -100,6 +131,8 @@ test('SCAN-10: geçersiz universe/preset reddedilir, filtreler kelepçelenir, ti
   assert.equal(badPreset.isError, true);
   assert.equal(badPreset.body.code, 'invalid_preset');
   assert.ok(Array.isArray(badPreset.body.allowed) && badPreset.body.allowed.includes('oversold'));
+  const scanSpec = MCP_TOOLS.find((tool) => tool.name === 'scan_bist');
+  assert.deepEqual(scanSpec.inputSchema.properties.preset.enum, SCAN_PRESETS, 'schema ve doğrulayıcı preset listesi aynı olmalı');
 
   // Filtre sınırları: minScore 101 → 100 uygulanır ve uyarı döner.
   const scan = await scanBist('bist30', { preset: 'all', minScore: 101, limit: 5, timeframe: 'D' }, { fetchFn });
@@ -130,6 +163,9 @@ test('SCAN-10/zaman dilimi: scan_bist timeframe alır; geçersiz dilim invalid_t
   assert.equal(res.isError, true);
   assert.equal(res.body.code, 'invalid_timeframe');
   assert.ok(res.body.allowed.includes('15') && res.body.allowed.includes('D'));
+  const directBad = await scanBist('bist30', { preset: 'all', timeframe: '7h' }, { fetchFn });
+  assert.equal(directBad.ok, false);
+  assert.equal(directBad.code, 'invalid_timeframe');
 });
 
 // ---------------------------------------------------------------- PHONE-15
