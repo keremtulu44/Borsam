@@ -118,7 +118,7 @@ def _patch_str(buf, base, offsets, flags, idx, new):
     return old
 
 
-def patch_manifest(data):
+def patch_manifest(data, release=False):
     buf = bytearray(data)
     _t, fhsize, _fs = struct.unpack_from('<HHI', buf, 0)
     off = fhsize
@@ -145,6 +145,21 @@ def patch_manifest(data):
                     elif aname == 'versionName':
                         patched['versionName'] = (_patch_str(buf, base, offsets, flags, a_raw,
                                                              VERSION_NAME), VERSION_NAME)
+            elif name == 'application' and release:
+                # Debug taban APK'sında string havuzunu değiştirmeden typed
+                # boolean değerini false yap; normal release'ta alan olmayabilir.
+                a_start, a_size, a_count = struct.unpack_from('<HHH', buf, off + 0x18)
+                for i in range(a_count):
+                    a = off + 0x10 + a_start + i * a_size
+                    _ans, a_name, _a_raw = struct.unpack_from('<III', buf, a)
+                    aname, _ = _read_str(buf, base, offsets, flags, a_name)
+                    if aname == 'debuggable':
+                        _vsize, _res0, dtype = struct.unpack_from('<HBB', buf, a + 12)
+                        value = struct.unpack_from('<I', buf, a + 16)[0]
+                        if dtype != 0x12 or value not in (0, 0xFFFFFFFF):
+                            raise ValueError('Beklenmeyen android:debuggable kaydı')
+                        struct.pack_into('<I', buf, a + 16, 0)
+                        patched['debuggable'] = 'false'
         off += csize
     assert 'versionCode' in patched and 'versionName' in patched, patched
     return bytes(buf), patched
@@ -342,6 +357,8 @@ def main():
     ap.add_argument('--imza', default=KEYSTORE, help='borsam.jks yolu')
     ap.add_argument('--props', default=PROPS, help='imza.properties yolu')
     ap.add_argument('--cikti', help='Çıktı APK (varsayılan depo kökü/borsam-v<surum>.apk)')
+    ap.add_argument('--release', action='store_true',
+                    help='Debug taban APK’sındaki android:debuggable=true değerini false yap')
     args = ap.parse_args()
 
     VERSION_CODE = int(args.surum)
@@ -379,7 +396,7 @@ def main():
             continue
         data = ref.read(name)
         if name == 'AndroidManifest.xml':
-            data, patched = patch_manifest(data)
+            data, patched = patch_manifest(data, release=args.release)
             print('manifest:', patched)
         entries.append((name, data, info.compress_type, info.external_attr))
     print('eski imzalar atıldı:', dropped)
