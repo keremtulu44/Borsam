@@ -7,9 +7,10 @@ import { isApp } from './net.js';
 import { APP_VERSION, APP_BUILD, SCHEMA_VERSION } from './version.js';
 import {
   APPROVAL_PROTOCOL_VERSION, approvalRequiredPayload, classifyOperation,
-  normalizeScope, proposalStatusPayload,
+  proposalStatusPayload,
 } from '../../shared/approval-contract.js';
 import { AssistantActionService, ProposalStore } from './assistant-actions.js';
+import { canonicalScopeKey } from './asset-scope.js';
 
 let nativePromise = null;
 let nativePlugin = null;
@@ -354,10 +355,12 @@ export class McpBridgeClient {
 
   currentScopeKey() {
     const context = this.getCommandContext() ?? {};
-    if (context.scopeKey) return String(context.scopeKey);
+    if (context.scopeKey) return canonicalScopeKey(context.scopeKey, {
+      symbol: context.symbol, timeframe: context.timeframe ?? 'D',
+    });
     if (!context.symbol) return null;
     // main.js kapsamı symbol#TF biçimindedir; burada da aynı canonical biçim kullanılır.
-    return normalizeScope(context.symbol, context.timeframe ?? 'D');
+    return canonicalScopeKey('', { symbol: context.symbol, timeframe: context.timeframe ?? 'D' });
   }
 
   handleProposalStatus(proposal) {
@@ -694,11 +697,19 @@ export class McpBridgeClient {
       return reply(false, err);
     }
 
+    // Bilinmeyen metodu onay kartına dönüştürmek yerine hemen reddet.
+    // `full` profilindeki genel izin, uygulamanın handler'ını var sayamaz.
+    if (typeof this.handlers?.[msg.method] !== 'function') {
+      const note = `Desteklenmeyen komut: ${msg.method}`;
+      this.pushLog({ method: msg.method, tool: msg.method, ok: false, ms: 0, note, code: 'unsupported_method' });
+      return reply(false, note);
+    }
+
     const classification = classifyOperation({ method: msg.method, params: msg.params ?? {} });
-    // Tam Kontrol, kullanıcının MCP ajanına verdiği açık yetkilendirmedir.
-    // Bu profilde mutating komutlar onay kartı/proposal oluşturmadan doğrudan
-    // çalıştırılır. Diğer profillerde async approval fail-closed kalır.
-    if (classification.mutating && perm !== 'full') {
+    // Permission bir kimlik/izin kontrolüdür; kullanıcı onayı değildir.
+    // `full` dahil bütün profillerde mutating komut handler'ı onaydan önce
+    // çalıştırılamaz. Async kanal yoksa komut fail-closed reddedilir.
+    if (classification.mutating) {
       if (!this.asyncApproval || (this.requireApprovalHandshake && this.serverApprovalProtocol !== APPROVAL_PROTOCOL_VERSION)) {
         const note = 'approval_unsupported: Telefon async approval kanalı etkin değil veya sürüm eşleşmiyor; mutating komut çalıştırılmadı.';
         this.pushLog({ method: msg.method, tool: msg.method, ok: false, ms: 0, note, code: 'approval_unsupported' });

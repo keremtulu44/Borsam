@@ -25,25 +25,36 @@ function makeClient(handlers, options = {}) {
 
 const command = (id = 'r1', method = 'draw_layer', params = { layer: 'trend' }) => JSON.stringify({ type: 'cmd', id, method, params });
 
-test('full profile executes MCP mutations immediately without an approval card or handshake', async () => {
+test('MCP fallback scope canonicalizes short BIST and FX symbols', () => {
+  const bist = new McpBridgeClient({ getCommandContext: () => ({ symbol: 'THYAO', timeframe: '1D' }) });
+  const fx = new McpBridgeClient({ getCommandContext: () => ({ symbol: 'USDTRY', timeframe: '240' }) });
+  const legacy = new McpBridgeClient({ getCommandContext: () => ({ symbol: 'USDTRY', timeframe: 'D', scopeKey: 'FX_USDTRY#1D' }) });
+  assert.equal(bist.currentScopeKey(), 'BIST:THYAO#D');
+  assert.equal(fx.currentScopeKey(), 'FX:USDTRY#240');
+  assert.equal(legacy.currentScopeKey(), 'FX:USDTRY#D');
+});
+
+test('full permission never bypasses user approval for MCP mutations', async () => {
   let calls = 0;
   let proposalCards = 0;
   const { client, ws } = makeClient({
     draw_layer: async () => { calls += 1; return { ok: true, drawn: 1 }; },
   }, {
     getConfig: () => ({ permission: 'full' }),
-    asyncApproval: false,
     requireApprovalHandshake: true,
     onProposal: () => { proposalCards += 1; },
   });
+  await client.handleMessage(ws, JSON.stringify({ type: 'capabilities', approvalProtocol: APPROVAL_PROTOCOL_VERSION }));
   await client.handleMessage(ws, command());
-  assert.equal(calls, 1, 'full yetkide handler onay beklemeden çalışmalı');
-  assert.equal(proposalCards, 0);
-  assert.equal(client.listProposals().length, 0);
+  assert.equal(calls, 0, 'full yetki handler onayını bypass edemez');
+  assert.equal(proposalCards, 1);
+  assert.equal(client.listProposals().length, 1);
   assert.equal(ws.sent[0].ok, true);
-  assert.equal(ws.sent[0].result.ok, true);
-  assert.equal(ws.sent[0].result.drawn, 1);
-  assert.equal(ws.sent[0].result.status, undefined);
+  assert.equal(ws.sent[0].result.status, 'approval_required');
+  assert.equal(ws.sent[0].result.mutationApplied, false);
+  const applied = await client.approveProposal(ws.sent[0].result.proposalId, { scopeKey: 'BIST:THYAO#D' });
+  assert.equal(applied.status, 'applied');
+  assert.equal(calls, 1);
 });
 
 test('full profile still fails closed for an unknown MCP method', async () => {

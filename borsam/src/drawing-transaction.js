@@ -124,9 +124,14 @@ export class DrawingTransactionManager {
     requestHash = null,
     preSnapshot = null,
     snapshotType = 'drawing',
+    returnScopeKey = null,
+    activateScope = null,
   } = {}) {
     if (!scopeKey) throw makeError('Transaction scope gerekli.', 'scope_required');
     if (typeof apply !== 'function') throw makeError('Transaction apply callback’i gerekli.', 'apply_required');
+    if (returnScopeKey && returnScopeKey !== scopeKey && typeof activateScope !== 'function') {
+      throw makeError('Rollback kapsam dönüşü için scope aktivasyon adapter’ı gerekli.', 'scope_return_adapter_required');
+    }
     const requestKey = requestScopeKey || scopeKey;
     const involvedScopes = [...new Set([scopeKey, requestKey, ...(Array.isArray(allowedScopeKeys) ? allowedScopeKeys : [allowedScopeKeys])].filter(Boolean))];
     if (involvedScopes.some((key) => this.active.has(key))) {
@@ -152,7 +157,9 @@ export class DrawingTransactionManager {
       beforeIds: new Set(),
       snapshot: null,
       snapshotType,
-      returnScopeKey: null,
+      // `returnScopeKey`, onaylanan hedefe geçiş yapılan transaction'larda
+      // rollback sonrası dönülecek gerçek kapsamı taşır. Commit'te kullanılmaz.
+      returnScopeKey: returnScopeKey || null,
     };
     const record = {
       transactionId, controller, scopeKey, requestScopeKey: requestKey,
@@ -167,6 +174,12 @@ export class DrawingTransactionManager {
     try {
       persistenceSuspended = true;
       this.suspendPersistence({ transactionId, scopeKey });
+      // Açıkça izin verilen request→target geçişini, per-scope lock'ları
+      // alındıktan sonra yap. Böylece iki kapsam geçişi aynı grafiği
+      // yarış içinde değiştiremez; ilk checkScope hedefi doğrular.
+      if (returnScopeKey && returnScopeKey !== scopeKey && activateScope && this.getScope?.() !== scopeKey) {
+        await activateScope(scopeKey);
+      }
       this.checkScope(scopeKey);
       if (source !== 'manual') {
         if (!workingProposal) throw makeError('AI/MCP işlemi için kullanıcı onayı gerekir.', 'approval_required');
@@ -305,18 +318,32 @@ export class DrawingTransactionManager {
       const failure = error?.name === 'AbortError' ? abortError(error.message) : error;
       let restoreError = null;
       let proposalError = null;
+      const observedScope = this.getScope?.() ?? null;
+      context.returnScopeKey = returnScopeKey || (observedScope && observedScope !== scopeKey ? observedScope : null);
+      context.scopeChanged = Boolean(context.returnScopeKey || (observedScope && observedScope !== scopeKey));
+      context.allowScopeRestore = true;
       if (snapshot) {
-        const currentScope = this.getScope?.() ?? null;
-        context.returnScopeKey = currentScope && currentScope !== scopeKey ? currentScope : null;
-        context.scopeChanged = Boolean(context.returnScopeKey);
-        context.allowScopeRestore = true;
         try {
-          // Kapsam değişse bile hedef snapshot'ın kendi kapsamına compensating
-          // restore denenir. Adapter yanlış grafiğe yazmadan kapsamı aktive eder;
-          // restore/persist başarısız olursa hata açıkça taşınır.
+          // Handler yanlışlıkla üçüncü bir kapsama geçse bile önce hedef
+          // snapshot'ın grafiğini aktive et. Böylece restore yanlış grafiğe
+          // yazılmaz; yalnız ondan sonra orijinal kapsama dönülür.
+          if (activateScope && observedScope !== scopeKey) await activateScope(scopeKey);
           await this.restore(scopeKey, snapshot, context);
           await this.persist(scopeKey, { snapshot, context, rolledBack: true }, context);
+          if (returnScopeKey && activateScope) {
+            // Proposal terminal duruma geçmeden önce kapsam dönüşünü de
+            // tamamla; dönüş hatası restoreError olarak proposal'ı applying tutar.
+            await activateScope(returnScopeKey);
+          }
         } catch (restoreFailure) {
+          restoreError = restoreFailure;
+          failure.rollbackSkipped = 'restore_failed';
+        }
+      } else if (returnScopeKey && activateScope && observedScope !== returnScopeKey) {
+        // Snapshot alınamadan onay doğrulaması başarısız olabilir; bu durumda
+        // mutasyon yoktur ama geçici hedef geçişi de geri alınmalıdır.
+        try { await activateScope(returnScopeKey); }
+        catch (restoreFailure) {
           restoreError = restoreFailure;
           failure.rollbackSkipped = 'restore_failed';
         }

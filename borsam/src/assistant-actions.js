@@ -5,12 +5,12 @@ import {
   classifyOperation,
   classifyOperations,
   createProposal,
-  normalizeScope,
   normalizeTimeframe,
   operationHash,
   requestApproval,
 } from '../../shared/approval-contract.js';
 import { ProposalStore } from './action-proposals.js';
+import { canonicalAssetId, canonicalScopeKey, scopeDetails, splitScopeKey } from './asset-scope.js';
 
 export const MAX_ASSISTANT_OPERATIONS = 12;
 export const ASSISTANT_SOURCES = new Set(['chat', 'offline', 'mcp']);
@@ -18,12 +18,59 @@ export const ASSISTANT_SOURCES = new Set(['chat', 'offline', 'mcp']);
 const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const clean = (value, max = 300) => String(value ?? '').trim().slice(0, max);
 
-function symbolOf(action, context) {
-  const raw = action.symbol ?? action.assetId ?? action.ticker ?? action.varlik ?? context.symbol ?? context.assetId ?? '';
-  const value = clean(raw, 80).toUpperCase();
-  if (!value) return '';
-  // findSymbol sonucundaki kısa kod, uygulama scope'uyla aynı BIST varsayılanına bağlanır.
-  return /^[A-Z0-9.-]+$/.test(value) && !value.includes(':') ? `BIST:${value}` : value;
+/**
+ * AI/MCP hedefini aynı canonical symbol/TF/scope triple'a indirger.
+ * Model scope'u ile açık symbol/TF çelişirse işlemin onay hash'i belirsiz
+ * olamasın diye fail-closed hata verir.
+ */
+function normalizeTarget(action, context = {}, method = '') {
+  const type = String(action.type ?? action.kind ?? action.action ?? method ?? '').toLowerCase();
+  const explicitValues = [action.symbol, action.assetId, action.ticker, action.varlik,
+    (['asset', 'symbol', 'open_asset'].includes(type) ? action.id : null)]
+    .filter((value) => value != null && clean(value, 80))
+    .map((value) => canonicalAssetId(clean(value, 80)));
+  if (new Set(explicitValues).size > 1) {
+    throw Object.assign(new Error('AI eylemindeki symbol/varlık alanları eşleşmiyor.'), { code: 'scope_mismatch' });
+  }
+  const explicit = explicitValues[0] ?? '';
+  const explicitId = explicit;
+  const actionParts = action.scopeKey ? splitScopeKey(action.scopeKey) : null;
+  const contextParts = !action.scopeKey && !explicit && context.scopeKey
+    ? splitScopeKey(context.scopeKey) : null;
+  const inheritedParts = actionParts ?? contextParts;
+  const inheritedId = inheritedParts?.symbol ? canonicalAssetId(inheritedParts.symbol) : '';
+  if (actionParts && explicitId && inheritedId && explicitId !== inheritedId) {
+    throw Object.assign(new Error('AI eylemindeki symbol ve scope kapsamı eşleşmiyor.'), { code: 'scope_mismatch' });
+  }
+  const contextSymbol = context.symbol || context.assetId || '';
+  const contextId = contextSymbol ? canonicalAssetId(contextSymbol) : inheritedId || 'UNKNOWN';
+  if (contextParts && contextSymbol && inheritedId && contextId !== inheritedId) {
+    throw Object.assign(new Error('Aktif symbol ve scope kapsamı eşleşmiyor.'), { code: 'scope_mismatch' });
+  }
+  const symbol = explicitId || (actionParts ? inheritedId : '') || canonicalAssetId(contextId);
+  const timeframeValues = [action.timeframe, action.tf]
+    .filter((value) => value != null && clean(value, 40))
+    .map((value) => normalizeTimeframe(value));
+  if (new Set(timeframeValues).size > 1) {
+    throw Object.assign(new Error('AI eylemindeki zaman dilimi alanları eşleşmiyor.'), { code: 'scope_mismatch' });
+  }
+  const explicitTimeframe = timeframeValues[0] ?? null;
+  const inheritedTimeframe = actionParts?.timeframe ?? contextParts?.timeframe ?? null;
+  if (contextParts && context.timeframe != null && inheritedTimeframe
+    && normalizeTimeframe(context.timeframe) !== normalizeTimeframe(inheritedTimeframe)) {
+    throw Object.assign(new Error('Aktif zaman dilimi ve scope kapsamı eşleşmiyor.'), { code: 'scope_mismatch' });
+  }
+  if (actionParts && explicitTimeframe != null && inheritedTimeframe
+    && normalizeTimeframe(explicitTimeframe) !== normalizeTimeframe(inheritedTimeframe)) {
+    throw Object.assign(new Error('AI eylemindeki zaman dilimi ve scope kapsamı eşleşmiyor.'), { code: 'scope_mismatch' });
+  }
+  const timeframe = normalizeTimeframe(explicitTimeframe ?? inheritedTimeframe ?? context.timeframe ?? 'D');
+  // Scope yalnızca eski context parçasıysa canonicalScopeKey(context.scopeKey)
+  // eski `#TF` parçasını fallback'ten üstün tutar ve açık timeframe'i
+  // sessizce kaybetti. Hedefi zaten doğrulanmış symbol + timeframe'den
+  // yeniden kur; request scope'u ise ayrı alan olarak koru.
+  const scopeKey = canonicalScopeKey('', { symbol, timeframe });
+  return { symbol, timeframe, scopeKey };
 }
 
 function kindOf(type, method) {
@@ -43,9 +90,7 @@ export function normalizeAssistantAction(action = {}, context = {}) {
   if (!isObject(action)) throw Object.assign(new Error('AI eylemi nesne olmalı.'), { code: 'invalid_action' });
   const type = clean(action.type ?? action.kind ?? action.action, 60).toLowerCase();
   if (!type) throw Object.assign(new Error('AI eyleminde type gerekli.'), { code: 'invalid_action_type' });
-  const symbol = symbolOf(action, context);
-  const timeframe = normalizeTimeframe(action.timeframe ?? action.tf ?? context.timeframe ?? 'D');
-  const scopeKey = action.scopeKey || normalizeScope(symbol || context.symbol || 'UNKNOWN', timeframe);
+  const { symbol, timeframe, scopeKey } = normalizeTarget(action, context);
   const normalized = {
     ...action,
     type,
@@ -53,6 +98,11 @@ export function normalizeAssistantAction(action = {}, context = {}) {
     timeframe,
     scopeKey,
   };
+  // AI prompt'u ile offline parser farklı alan adları kullanabiliyor. Executor
+  // sözleşmesi tek olduğu için canonical hedefi icra alanlarına da taşırız.
+  if (type === 'symbol') normalized.ticker = String(action.ticker ?? action.symbol ?? action.assetId ?? action.varlik ?? action.id ?? symbol ?? '').replace(/^.*:/, '');
+  if (type === 'asset') normalized.id = symbol || String(action.id ?? action.symbol ?? action.assetId ?? action.ticker ?? action.varlik ?? '');
+  if (type === 'timeframe') normalized.tf = timeframe;
   // Model tarafından gelen meta/proposal alanları onay sözleşmesini taklit edemez.
   delete normalized.status;
   delete normalized.mutationApplied;
@@ -75,14 +125,29 @@ export function normalizeAssistantActions(actions, context = {}) {
 export function normalizeMcpOperation(method, params = {}, context = {}) {
   if (!clean(method)) throw Object.assign(new Error('MCP method gerekli.'), { code: 'invalid_method' });
   if (!isObject(params)) throw Object.assign(new Error('MCP params nesne olmalı.'), { code: 'invalid_params' });
-  const symbol = symbolOf(params, context);
-  const timeframe = normalizeTimeframe(params.timeframe ?? context.timeframe ?? 'D');
+  const { symbol, timeframe, scopeKey } = normalizeTarget(params, context, method);
+  const canonicalParams = { ...params, ...(symbol ? { symbol } : {}) };
+  // `tf` ve `timeframe` aynı hedefi ifade eder. Onay scope'ı hedefi 240
+  // hesaplarken handler'a eski context zaman dilimini yazmak, onaylanan
+  // işlemle uygulanan işlemi farklı yapar; ikisini birlikte canonicalize et.
+  if (params.timeframe != null || params.tf != null || context.timeframe != null) {
+    canonicalParams.timeframe = timeframe;
+    if (params.tf != null) canonicalParams.tf = timeframe;
+  }
+  if (symbol) {
+    for (const key of ['assetId', 'ticker', 'varlik']) {
+      if (canonicalParams[key] != null) canonicalParams[key] = symbol;
+    }
+    if (['open_asset', 'symbol', 'asset'].includes(String(method).toLowerCase()) && canonicalParams.id != null) {
+      canonicalParams.id = symbol;
+    }
+  }
   return {
     method: clean(method, 80),
-    params: { ...params, ...(symbol ? { symbol } : {}), ...(params.timeframe || context.timeframe ? { timeframe } : {}) },
+    params: canonicalParams,
     symbol,
     timeframe,
-    scopeKey: normalizeScope(symbol || context.symbol || 'UNKNOWN', timeframe),
+    scopeKey,
   };
 }
 
@@ -96,19 +161,24 @@ export function operationsFromMcp(method, params, context = {}) {
 
 export function inferProposalScope(operations, fallback = {}) {
   const firstWithScope = operations.find((operation) => operation.scopeKey && operation.scopeKey !== 'UNKNOWN#D');
-  if (firstWithScope) return { scopeKey: firstWithScope.scopeKey, symbol: firstWithScope.symbol, timeframe: firstWithScope.timeframe };
+  if (firstWithScope) return scopeDetails(firstWithScope.scopeKey, {
+    symbol: firstWithScope.symbol, timeframe: firstWithScope.timeframe,
+  });
   const symbol = fallback.symbol ?? operations[0]?.symbol ?? '';
   const timeframe = fallback.timeframe ?? operations[0]?.timeframe ?? 'D';
-  return { scopeKey: fallback.scopeKey || normalizeScope(symbol || 'UNKNOWN', timeframe), symbol, timeframe };
+  return scopeDetails(fallback.scopeKey ?? '', { symbol: symbol || 'UNKNOWN', timeframe });
 }
 
 export function inferRequestScope(operations, fallback = {}) {
-  if (fallback.scopeKey) return { scopeKey: fallback.scopeKey, symbol: fallback.symbol ?? '', timeframe: fallback.timeframe ?? 'D' };
-  if (fallback.symbol) return { scopeKey: normalizeScope(fallback.symbol, fallback.timeframe ?? 'D'), symbol: fallback.symbol, timeframe: fallback.timeframe ?? 'D' };
+  if (fallback.scopeKey) return scopeDetails(fallback.scopeKey, {
+    symbol: fallback.symbol ?? '', timeframe: fallback.timeframe ?? 'D',
+  });
+  if (fallback.symbol) return scopeDetails('', {
+    symbol: fallback.symbol, timeframe: fallback.timeframe ?? 'D',
+  });
   const first = operations.find((operation) => operation.scopeKey && operation.scopeKey !== 'UNKNOWN#D');
-  return first
-    ? { scopeKey: first.scopeKey, symbol: first.symbol, timeframe: first.timeframe }
-    : { scopeKey: 'UNKNOWN#D', symbol: '', timeframe: 'D' };
+  if (first) return scopeDetails(first.scopeKey, { symbol: first.symbol, timeframe: first.timeframe });
+  return { scopeKey: 'UNKNOWN#D', symbol: '', timeframe: 'D' };
 }
 
 export function proposalKind(operations) {
@@ -257,6 +327,13 @@ export class AssistantActionService {
           code: result.code || 'operation_failed',
         });
       }
+      const nestedResults = Array.isArray(result) ? result : Array.isArray(result?.results) ? result.results : [];
+      const failedResult = nestedResults.find((item) => item?.ok === false || item?.aborted === true);
+      if (failedResult) {
+        throw Object.assign(new Error(failedResult.error || 'Onaylanan alt işlem başarısız oldu.'), {
+          code: failedResult.code || 'operation_failed',
+        });
+      }
       const latest = this.store.get(current.id);
       if (latest?.status === 'rolled_back') {
         throw Object.assign(new Error('Transaction state’i geri aldığı için işlem tamamlanamadı.'), { code: 'transaction_rolled_back' });
@@ -265,7 +342,9 @@ export class AssistantActionService {
         ? latest
         : this.store.complete(current.id, result ?? {}, { now: this.now() });
       const payload = {
-        ok: true, status: 'applied', mutationApplied: true, proposal: completed, result: result ?? null,
+        ok: true, status: 'applied',
+        mutationApplied: completed?.status === 'applied' && completed?.mutationApplied === true,
+        proposal: completed, result: result ?? null,
         partial: result?.partial === true || result?.report?.partial === true,
         ...(typeof result?.verified === 'boolean' ? { verified: result.verified } : {}),
       };
