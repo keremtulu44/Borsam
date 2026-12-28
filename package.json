@@ -6,6 +6,7 @@
   "description": "Borsam v7.7.0 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object Telefon Relay + REST + AI Kullanım Kılavuzu)",
   "scripts": {
     "dev": "wrangler dev",
+    "build": "npm test",
     "deploy": "wrangler deploy",
     "test": "node --test test/*.test.mjs"
   },

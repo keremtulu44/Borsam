@@ -299,6 +299,9 @@ export function pointToScreen(pt, proj, bars = [], view = null) {
 export function computeScreenGeometry(spec, proj, bars = [], view = null) {
   const type = spec?.type;
   const anchors = Array.isArray(spec?.anchors) ? spec.anchors : [];
+  // Katman araçları metni `extra.text` içinde üretir; native Vela nesnesine
+  // `_addVela` aktarır. Offscreen geometri de aynı metni görmeli.
+  const text = spec?.text ?? spec?.extra?.text ?? null;
   if (!type || !anchors.length) return null;
   const activeProj = proj && typeof proj.xOf === 'function' && typeof proj.yOf === 'function'
     ? proj : createLinearProjector(bars, view);
@@ -315,8 +318,8 @@ export function computeScreenGeometry(spec, proj, bars = [], view = null) {
   let minX = Math.min(...xs), maxX = Math.max(...xs);
   let minY = Math.min(...ys), maxY = Math.max(...ys);
   const pad = 4;
-  if ((type === 'text' || type === 'note') && spec?.text?.value) {
-    const halfW = Math.min(120, Math.max(18, String(spec.text.value).length * 3.6 + 8));
+  if ((type === 'text' || type === 'note') && text?.value) {
+    const halfW = Math.min(120, Math.max(18, String(text.value).length * 3.6 + 8));
     minX -= halfW; maxX += halfW;
     minY -= 14; maxY += 14;
   } else if (type === 'arrow' || type === 'trendline' || type === 'position' || type === 'parallelchannel') {
@@ -329,7 +332,7 @@ export function computeScreenGeometry(spec, proj, bars = [], view = null) {
     h: Math.max(2, Math.min(paneTop + paneHeight, maxY + pad) - Math.max(paneTop, minY - pad)),
   };
   const inViewport = paneHeight > 0 && width > 0 && bbox.w > 0 && bbox.h > 0 && maxX >= 0 && minX <= width && maxY >= paneTop && minY <= paneTop + paneHeight;
-  return { type, pts, bbox, inViewport, rect, width, height, paneTop, paneHeight, style: spec.style ?? {}, text: spec.text ?? null, extra: spec.extra ?? {} };
+  return { type, pts, bbox, inViewport, rect, width, height, paneTop, paneHeight, style: spec.style ?? {}, text, extra: spec.extra ?? {} };
 }
 
 /** Canvas2D üzerinde dolgulu ok ucu çizer. */
@@ -477,7 +480,10 @@ function drawPricePill(ctx, value, x, y, color, rect) {
 /** Tek bir çizim nesnesini gerçek Canvas2D bağlamına çizer ve yapılan çizim işlem sayısını döndürür. */
 export function paintVectorObject(ctx, geom, theme = 'dark') {
   if (!ctx || !geom || !geom.pts?.length) return { ops: 0, pixels: 0 };
-  const { type, pts, rect, style, text, extra } = geom;
+  const { type, pts, rect, style = {}, text: suppliedText, extra: suppliedExtra } = geom;
+  const extra = suppliedExtra ?? {};
+  // Doğrudan çağrılarda da katmanların `extra.text` biçimi desteklenmeli.
+  const text = suppliedText ?? extra.text ?? null;
   const color = style.lineColor || text?.color || TREND_C;
   const lw = Math.max(2, Number(style.lineWidth) || 2);
   const dashed = style.lineStyle === 'dashed';

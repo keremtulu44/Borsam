@@ -5,7 +5,6 @@ import { PhoneRelay } from './relay-do.js';
 import { handleMcpJsonRpc, runTool, MCP_TOOLS } from './mcp.js';
 import { AGENT_LIMITS, CONTRACT_VERSION, agentContract } from './lib/agent.js';
 import { buildLlmsTxt, buildLlmsFull, buildGuideHtml, buildOpenApi, buildSkillMd } from './guide.js';
-import { scanBist, validateScanRequest, resolveTf } from './market.js';
 import { findAsset, ONS_GRAM } from './lib/assets.js';
 import { bistStatus } from './lib/market-status.js';
 import { versionInfo, CHANGELOG, WORKER_VERSION, APP_VERSION, APP_BUILD, SCHEMA_VERSION } from './lib/version.js';
@@ -341,7 +340,17 @@ export default {
     try {
       const restTool = async (name, args) => {
         const r = await runTool(name, args, ctx);
-        return json(JSON.parse(r.content?.[0]?.text || '{}'), r.isError ? 400 : 200);
+        const textItem = r.content?.find((item) => item?.type === 'text');
+        let payload;
+        try { payload = JSON.parse(textItem?.text || '{}'); } catch {
+          return json({ ok: false, error: 'Araç yanıtı okunamadı.', data: null, code: 'invalid_tool_response', warnings: [] }, 502);
+        }
+        // MCP image content'i REST'te de kaybolmasın. Metin zarfı aynı kalır;
+        // JPEG/base64 alanları ayrıca images[] içinde taşınır.
+        const images = (r.content ?? [])
+          .filter((item) => item?.type === 'image' && typeof item.data === 'string')
+          .map((item) => ({ base64: item.data, mimeType: item.mimeType || 'image/jpeg' }));
+        return json({ ...payload, ...(images.length ? { images } : {}) }, r.isError ? 400 : 200);
       };
       if (p === '/api/status') return restTool('get_market_status', {});
       if (p === '/api/search') return restTool('search_assets', { query: url.searchParams.get('q') || '', limit: url.searchParams.get('limit') || 20 });
@@ -371,22 +380,21 @@ export default {
       }
       if (p.startsWith('/api/scan/')) {
         const univ = decodeURIComponent(p.slice('/api/scan/'.length));
-        const filters = {
+        const args = {
+          universe: univ,
           preset: url.searchParams.get('preset') || 'all',
           timeframe: url.searchParams.get('tf') || url.searchParams.get('timeframe') || 'D',
-          minRsi: url.searchParams.get('minRsi'),
-          maxRsi: url.searchParams.get('maxRsi'),
-          minVolumeRatio: url.searchParams.get('minVolumeRatio'),
-          minScore: url.searchParams.get('minScore'),
           limit: url.searchParams.get('limit') || 30,
         };
-        // BOR-02/BOR-31: REST tarafı da sessiz varsayılana düşmez.
-        const req = validateScanRequest({ universe: univ, preset: filters.preset, filters });
-        const tfResolved = resolveTf(filters.timeframe);
-        if (!req.ok) return json({ ok: false, ...req.error }, 400);
-        if (!tfResolved) return json({ ok: false, reason: 'invalid_enum', code: 'invalid_timeframe', field: 'timeframe', value: String(filters.timeframe), allowed: ['1', '5', '15', '30', '60', '120', '240', 'D', 'W', 'M'] }, 400);
-        const scanRes = await scanBist(req.universe.id, { ...filters, preset: req.preset, timeframe: tfResolved }, { phoneCall });
-        return json(scanRes, scanRes?.ok === false ? 400 : 200);
+        for (const key of ['minRsi', 'maxRsi', 'minVolumeRatio', 'minScore', 'limit']) {
+          const raw = url.searchParams.get(key);
+          if (raw == null || raw === '') continue;
+          const numeric = Number(raw);
+          args[key] = Number.isFinite(numeric) ? numeric : raw;
+        }
+        // REST ile MCP aynı runTool planına girer: rol/bütçe/dedupe/döngü,
+        // ortak hata taksonomisi ve claim/meta zarfı iki yüzeyde de aynıdır.
+        return restTool('scan_bist', args);
       }
       // TV beslemesi (v7.7): kota her rolde, mumlar env.TV_CHARTDATA_URL ile.
       if (p.startsWith('/api/tv/quote/')) {
@@ -428,11 +436,30 @@ export default {
         const r = await relayStub.fetch('https://relay.internal/internal/alarm-events/ack', { method: 'POST', body: '{}' });
         return json(await r.json().catch(() => ({ ok: false } )), r.ok ? 200 : 502);
       }
-      if (p === '/api/phone/command' && request.method === 'POST') {
+      if (p === '/api/phone/command') {
+        if (request.method !== 'POST') return json({ ok: false, error: 'POST bekleniyor.' }, 405);
         if (role !== 'full') return json({ error: 'Telefon komutu için tam yetkili MCP_TOKEN gerekir.' }, 403);
-        const body = await request.json();
-        const result = await phoneCall(body.method, body.params ?? {}, body.timeoutMs ?? 15_000, sessionId);
-        return json({ ok: true, result });
+        const body = await request.json().catch(() => null);
+        if (!body || typeof body !== 'object' || Array.isArray(body)
+          || typeof body.method !== 'string' || !body.method.trim()) {
+          return json({ ok: false, error: 'Geçersiz istek: string method alanını gönderin.', data: null, code: 'invalid_value', warnings: [] }, 400);
+        }
+        const params = body.params ?? {};
+        if (typeof params !== 'object' || Array.isArray(params)) {
+          return json({ ok: false, error: 'params bir nesne olmalıdır.', data: null, code: 'invalid_value', warnings: [] }, 400);
+        }
+        const spec = MCP_TOOLS.find((tool) => tool.name === body.method);
+        if (!spec || spec.group !== 'phone') {
+          return json({
+            ok: false, data: null, code: 'phone_tool_required', warnings: [],
+            error: 'Bu uç yalnız MCP telefon grubu araçlarını kabul eder; bilinmeyen veya bulut araçları Relay’e gönderilemez.',
+          }, 400);
+        }
+        // Ham Relay passthrough yok. runTool; onay/proposal, bütçe, dedupe,
+        // döngü guard'ı ve ortak claim/meta zarfını aynı şekilde uygular.
+        // timeoutMs araç bazında sabittir; istemcinin Relay zaman aşımını
+        // keyfi uzattırmasına izin verilmez.
+        return restTool(body.method, params);
       }
       return json({ error: 'Uç nokta bulunamadı.', guide: `${origin}/guide` }, 404);
     } catch (e) {

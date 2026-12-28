@@ -551,20 +551,6 @@ export const MCP_TOOLS = [
         timeframe: { type: 'string', default: 'D' },
         asOfBar: { type: 'integer', minimum: 0, description: 'v7.6: analizi bu temiz kapanmış bar indeksinde durdur (gelecek bar yok).' },
         asOfTime: { type: 'string', description: 'v7.6: analizi bu zamandaki son barda durdur (ISO tarih veya epoch ms).' },
-        asOfBar: { type: 'integer', minimum: 0, description: 'v7.6: analizi bu temiz kapanmış bar indeksinde durdur (gelecek bar yok).' },
-        asOfTime: { type: 'string', description: 'v7.6: analizi bu zamandaki son barda durdur (ISO tarih veya epoch ms).' },
-        asOfBar: { type: 'integer', minimum: 0, description: 'v7.6: analizi bu temiz kapanmış bar indeksinde durdur (gelecek bar yok).' },
-        asOfTime: { type: 'string', description: 'v7.6: analizi bu zamandaki son barda durdur (ISO tarih veya epoch ms).' },
-        asOfBar: { type: 'integer', minimum: 0, description: 'v7.6: analizi bu temiz kapanmış bar indeksinde durdur (gelecek bar yok).' },
-        asOfTime: { type: 'string', description: 'v7.6: analizi bu zamandaki son barda durdur (ISO tarih veya epoch ms).' },
-        asOfBar: { type: 'integer', minimum: 0, description: 'v7.6: analizi bu temiz kapanmış bar indeksinde durdur (gelecek bar yok).' },
-        asOfTime: { type: 'string', description: 'v7.6: analizi bu zamandaki son barda durdur (ISO tarih veya epoch ms).' },
-        asOfBar: { type: 'integer', minimum: 0, description: 'v7.6: analizi bu temiz kapanmış bar indeksinde durdur (gelecek bar yok).' },
-        asOfTime: { type: 'string', description: 'v7.6: analizi bu zamandaki son barda durdur (ISO tarih veya epoch ms).' },
-        asOfBar: { type: 'integer', minimum: 0, description: 'v7.6: analizi bu temiz kapanmış bar indeksinde durdur (gelecek bar yok).' },
-        asOfTime: { type: 'string', description: 'v7.6: analizi bu zamandaki son barda durdur (ISO tarih veya epoch ms).' },
-        asOfBar: { type: 'integer', minimum: 0, description: 'v7.6: analizi bu temiz kapanmış bar indeksinde durdur (gelecek bar yok).' },
-        asOfTime: { type: 'string', description: 'v7.6: analizi bu zamandaki son barda durdur (ISO tarih veya epoch ms).' },
       },
       required: ['symbol'],
     },
@@ -1230,7 +1216,7 @@ async function executeToolRaw(name, args = {}, ctx = {}) {
       } catch (e) {
         return failData(e?.message || 'Veri alınamadı.', {
           tool: name, code: 'data_unavailable', reason: 'data_unavailable',
-          errorInfo: errorContract('internal_error'),
+          errorInfo: errorContract('data_unavailable'),
           hint: 'Sembolü search_assets ile doğrulayın; sorun sürerse telefon köprüsü/Yahoo erişimini kontrol edin.',
         }, { symbol: String(args.symbol ?? '').toUpperCase() });
       }
@@ -1689,7 +1675,6 @@ async function executeToolRaw(name, args = {}, ctx = {}) {
         const meta = {
           asOf: res.chartClock ?? res.asOf ?? null,
           fetchedAt: new Date(now).toISOString(),
-          delayed: true,
           timezone: res.timezone ?? 'Europe/Istanbul',
           source: 'Borsam Telefon Grafik Köprüsü',
           scoringProfile: 'full-v1',
@@ -2412,6 +2397,17 @@ export async function handleMcpJsonRpc(body, ctx) {
   if (method === 'resources/list') return ok({ resources: MCP_RESOURCES });
   if (method === 'resources/read') {
     const uri = String(params?.uri ?? '');
+    // Resource içinde bir aracı doğrudan çalıştırmak guard'ları atlar. Araç
+    // kaynakları da runTool zarfını ve aynı bütçe/dedupe/döngü planını kullanır.
+    const readToolResource = async (name, args) => {
+      const result = await runTool(name, args, ctx);
+      const textItem = result?.content?.find((item) => item?.type === 'text');
+      let payload;
+      try { payload = result?.structuredContent ?? JSON.parse(textItem?.text || '{}'); } catch {
+        return fail(-32603, `Araç resource yanıtı okunamadı: ${name}`);
+      }
+      return ok({ contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(payload ?? {}, null, 2) }] });
+    };
     if (uri === 'borsam://guide') {
       return ok({ contents: [{ uri, mimeType: 'text/markdown', text: buildLlmsFull(ctx.origin ?? '') }] });
     }
@@ -2419,16 +2415,16 @@ export async function handleMcpJsonRpc(body, ctx) {
       return ok({ contents: [{ uri, mimeType: 'application/json', text: JSON.stringify({ ...versionInfo(), bist: bistStatus(), phone: await ctx.phoneStatus() }, null, 2) }] });
     }
     if (uri === 'borsam://bist30') {
-      const scan = await scanBist('bist30', { preset: 'all', limit: 30 }, { phoneCall: ctx.phoneCall, fetchFn: ctx.fetchFn });
-      return ok({ contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(scan, null, 2) }] });
+      return readToolResource('scan_bist', { universe: 'bist30', preset: 'all', limit: 30 });
     }
     if (uri === 'borsam://contract') {
       return ok({ contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(agentContract({ tools: MCP_TOOLS, origin: ctx.origin ?? null }), null, 2) }] });
     }
     if (uri === 'borsam://watchlist') {
+      // Mevcut JSON-RPC yetkilendirme hatası korunur; tam token sonrası
+      // Relay çağrısı da get_watchlist aracının ortak guard'ından geçer.
       if (ctx.role && ctx.role !== 'full') return fail(-32003, 'Telefon takip listesi için tam yetkili MCP_TOKEN gerekir.');
-      const wl = await ctx.phoneCall('get_watchlist', {}, 12_000);
-      return ok({ contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(wl, null, 2) }] });
+      return readToolResource('get_watchlist', {});
     }
     return fail(-32002, `Resource bulunamadı: ${uri}`);
   }

@@ -9,7 +9,8 @@ Bu klasör, **Borsam v7.7.0** (build 20, şema `2026-12-26.v7`) için **7/24 ça
 - **Veri zinciri:** Uygulama mum/kota isteklerinde Worker REST → TradingView beslemesi → Yahoo → son iyi önbellek sırasını kullanır; ETag ile değişmeyen seriler 304 döner.
 - **Analiz ve tarama:** `get_full_analysis`, skor kartı, destek/direnç ve `scan_bist` ortak 220 barlık temiz seri ve `full-v2` skor profilini kullanır. Tarama zaman dilimi, preset eşikleri ve filtre sınırları yanıtta açıklanır.
 - **Kullanıcı durumu ve alarmlar:** İzleme listesi, alarmlar, son varlıklar, görünüm ayarları ve Pine kütüphanesi token/anahtar içermeden Worker Durable Object'te yedeklenir; kaçırılmış alarm olayları ayrı uçtan okunabilir.
-- **Sürüm kimliği:** Worker ve uygulama `7.7.0`, build `19`, şema `2026-12-26.v7`; kök ve uygulama `package-lock.json` dosyaları da aynı sürümü taşır.
+- **Sürüm kimliği:** Worker ve uygulama `7.7.0`, build `20`, şema `2026-12-26.v7`; kök ve uygulama `package-lock.json` dosyaları da aynı sürümü taşır.
+- **REST/MCP guard birliği (27.12.2026):** `/api/scan/*`, `/api/phone/command` ve araç tabanlı `borsam://bist30`/`borsam://watchlist` resource okumaları artık doğrudan `scanBist`/ham Relay yerine `runTool` akışını kullanır. Bütçe, dedupe, döngü, approval/proposal ve ortak hata/meta zarfı her yüzeyde de aynıdır; telefon ucu ve watchlist resource'u yalnız tam token + MCP telefon grubu komutlarını kabul eder. Yeni regression: `test/rest-guards.test.mjs`.
 
 ## 26.12.2026 v7.5.1 Sürümü (Dış test bulguları: çizim iddiası = ölçülen nesne sayısı)
 
@@ -77,7 +78,7 @@ Bu klasör, **Borsam v7.7.0** (build 20, şema `2026-12-26.v7`) için **7/24 ça
 > **Not:** `borsam-v7.apk` değiştirilmedi; telefon tarafı düzeltmeleri yeni APK derlenip yüklendiğinde etkinleşir. Temiz kaynak paketi Google Drive'da (`borsam-v7-kaynak.zip`) güncellendi.
 
 ## Özellikler
-- **7/24 Bulut Araçları:** `search_assets`, `get_market_status`, `get_quote`, `get_candles`, `get_full_analysis`, `get_scorecard`, `get_support_resistance`, `get_structure`, `get_fvg`, `get_order_blocks`, `get_patterns`, `get_fibonacci`, `get_trendlines`, `scan_bist` (`BIST 30` / `BIST 50`), `get_data_health`, `get_session_digest`, `get_agent_contract` — bulut ve telefon araçlarıyla toplam **39 araç**.
+- **7/24 Bulut Araçları:** `search_assets`, `get_market_status`, `get_quote`, `get_candles`, `get_full_analysis`, `get_scorecard`, `get_support_resistance`, `get_structure`, `get_fvg`, `get_order_blocks`, `get_patterns`, `get_fibonacci`, `get_trendlines`, `scan_bist` (`BIST 30` / `BIST 50`), `get_data_health`, `get_session_digest`, `get_agent_contract` — bulut ve telefon araçlarıyla toplam **40 araç**.
 - **Telefon Canlı Kontrol Araçları (`wss://.../ws/phone`):** `open_asset`, `draw_layer`, `draw_custom_sketch`, `clear_drawings`, `capture_chart_image`, `get_watchlist`, `toggle_watchlist`, `manage_alerts`.
 - **Otomatik Yahoo Yedeği:** Cloudflare IP'si Yahoo'da kısıtlanırsa istek otomatik olarak bağlı telefon üzerinden geçirilir.
 - **Kendinden Açıklamalı Kılavuzlar:** `/llms.txt`, `/llms-full.txt`, `/guide`, `/openapi.json`, `/contract.json`, `/skill.md`, `/changelog`, `/health`.

@@ -1,6 +1,6 @@
 # Borsam API — Uygulama İçi Kullanım Fikirleri (2026-12-26)
 
-> Amaç: Worker'ın REST/MCP yüzeyini (39 araç + `/api/*`) Borsam uygulamasının **içinde**
+> Amaç: Worker'ın REST/MCP yüzeyini (40 araç + `/api/*`) Borsam uygulamasının **içinde**
 > (kullanıcı deneyimi, veri, alarm, senkron) nasıl kullanırız? Bu belge fikir + öncelik sırasıdır;
 > uygulama planı değildir, seçilenler ayrı işlere bölünür.
 
