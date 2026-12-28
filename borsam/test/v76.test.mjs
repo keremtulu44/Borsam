@@ -41,6 +41,18 @@ test('v7.6 main.js: ajan köprü yöntemleri + rozetli kalıcılık + süpürme'
   }
 });
 
+test('Pine koşumlarında yapay 30 saniye yarışı yoktur', () => {
+  const main = read('../src/main.js');
+  for (const [name, method] of [['execAgentPine', 'runScript'], ['addPine', 'runIndicator']]) {
+    const start = main.indexOf(`async function ${name}(`);
+    assert.ok(start >= 0, `${name} bulunamadı`);
+    const body = main.slice(start, main.indexOf('\n}\n', start));
+    assert.ok(body.includes(`chart().${method}(code, { language: 'pine' })`), `${name} doğrudan grafik motorunu çağırmalı`);
+    assert.ok(!body.includes('Promise.race'), `${name} süresiz yarışma kullanmamalı`);
+    assert.ok(!body.includes('30_000'), `${name} 30 saniye sınırı içermemeli`);
+  }
+});
+
 test('v7.6 draw.js: measure/highlight render kolları', () => {
   const draw = read('../src/draw.js');
   assert.ok(draw.includes("kind === 'measure'"));

@@ -69,6 +69,79 @@ test('assistant request does not execute mutating operations before approval', a
   await assert.rejects(() => service.approve(pending.proposalId), /zaten|geçersiz|onay/i);
 });
 
+test('AI and offline mutating actions require a proposal and explicit approval', async () => {
+  for (const source of ['chat', 'offline']) {
+    let executions = 0;
+    let proposalCards = 0;
+    const service = new AssistantActionService({
+      now: () => now,
+      executor: async (_operations, { proposal }) => {
+        executions += 1;
+        assert.equal(proposal.status, 'applying');
+        return { ok: true, rendered: 1 };
+      },
+      onProposal: () => { proposalCards += 1; },
+    });
+    const pending = await service.request([draw], {
+      source,
+      context: { symbol: 'BIST:THYAO', timeframe: 'D' },
+    });
+    assert.equal(pending.status, 'approval_required');
+    assert.equal(pending.mutationApplied, false);
+    assert.equal(executions, 0);
+    assert.equal(proposalCards, 1);
+    const result = await service.approve(pending.proposalId);
+    assert.equal(result.status, 'applied');
+    assert.equal(result.mutationApplied, true);
+    assert.equal(result.result.rendered, 1);
+    assert.equal(executions, 1);
+    assert.equal(service.list().at(-1).status, 'applied');
+  }
+});
+
+test('partial and nested error results keep their real mutation state after approval', async () => {
+  const partialService = new AssistantActionService({
+    now: () => now,
+    executor: async () => ({ ok: true, rendered: 1, verified: false, partial: true }),
+  });
+  const pending = await partialService.request([draw], {
+    source: 'chat', context: { symbol: 'BIST:THYAO', timeframe: 'D' },
+  });
+  const partial = await partialService.approve(pending.proposalId);
+  assert.equal(partial.status, 'applied');
+  assert.equal(partial.mutationApplied, true);
+  assert.equal(partial.partial, true);
+  assert.equal(partial.verified, false);
+
+  const errorService = new AssistantActionService({
+    now: () => now,
+    executor: async () => ({ ok: true, results: [{ ok: false, error: 'nested render failed' }] }),
+  });
+  const errorPending = await errorService.request([draw], {
+    source: 'offline', context: { symbol: 'BIST:THYAO', timeframe: 'D' },
+  });
+  await assert.rejects(() => errorService.approve(errorPending.proposalId), /nested render failed/);
+  assert.equal(errorService.list().at(-1).status, 'rolled_back');
+  assert.equal(errorService.list().at(-1).mutationApplied, false);
+});
+
+test('all mutating sources remain fail-closed even when automatic approval is requested', async () => {
+  for (const source of ['chat', 'offline', 'mcp']) {
+    let executions = 0;
+    const service = new AssistantActionService({
+      now: () => now,
+      executor: async () => { executions += 1; return { ok: true }; },
+    });
+    const pending = await service.request([draw], {
+      source, autoApprove: true,
+      context: { symbol: 'BIST:THYAO', timeframe: 'D' },
+    });
+    assert.equal(pending.status, 'approval_required');
+    assert.equal(pending.mutationApplied, false);
+    assert.equal(executions, 0);
+  }
+});
+
 test('assistant scope mismatch cannot be approved and read-only actions execute directly', async () => {
   let executions = 0;
   const service = new AssistantActionService({ now: () => now, executor: async () => { executions += 1; return 'ok'; } });

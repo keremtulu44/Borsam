@@ -1,5 +1,6 @@
-// BIST 30 / BIST 50 istek üzerine (on-demand) tarayıcı ve sinyal filtresi.
-// Açılışta sıfır ağ isteği; kullanıcı veya AI istediğinde paralel kuyrukla tarayıp önbelleğe alır.
+// BIST 30 / BIST 50 otomatik tarayıcı ve sinyal filtresi.
+// Uygulama/Piyasalar açılışında taze cache yoksa paralel kuyrukla tarar; taze
+// cache varsa ağ isteği oluşturmaz ve kullanıcı/AI isteğinde de aynı önbelleği kullanır.
 import { barsOf } from './yahoo.js';
 import { findAsset } from './assets.js';
 import { cleanTail, closedBars, isSyntheticBar, rsi, emaSeries, bollinger, performance, sma, structure, supportResistance, round } from './analysis.js';

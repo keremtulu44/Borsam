@@ -17,7 +17,7 @@ import { DrawCursor } from './cursor.js';
 import { captureChartJpeg, compressImageFile } from './vision.js';
 import { orchestrate, extractJson } from './orchestrator.js';
 import {
-  PRESETS, UNIVERSES, loadScanCache, saveScanCache, scanUniverse, scanBreadth,
+  PRESETS, PRESET_CONFIG, UNIVERSES, loadScanCache, saveScanCache, scanUniverse, scanBreadth,
   filterScanRows, cloudRowsToLocal, isScannerQuery, detectUniverse, shortlistForAi, PICKER_SYSTEM,
 } from './scanner.js';
 import { bistStatus, computeFreshness } from './market-status.js';
@@ -39,7 +39,9 @@ import { DrawingTemplateStore } from './drawing-template-store.js';
 import { evaluateAlertHistorical, alertExecutionMode } from './alert-preview.js';
 import { newDrawingIds, normalizeDrawingSpec, toVelaPayload } from './drawing-model.js';
 import { VelaDrawingAdapter } from './drawing-runtime.js';
-import { classifyOperation, normalizeScope, stableStringify } from '../../shared/approval-contract.js';
+import { BorsamTouchDrawings, TOUCH_GROUP_LABELS, touchDrawingCatalog, touchToolHint } from './touch-drawings.js';
+import { canonicalAssetId, canonicalScopeKey, storageScopeKey as toStorageScopeKey } from './asset-scope.js';
+import { classifyOperation, stableStringify } from '../../shared/approval-contract.js';
 import { $, el, load, save as saveStorage, sleep, num, pct, spanPrice, TF, TAPE, TAPE_SHORT, shortCode, svg, ICONS, avIcon } from './ui-helpers.js';
 
 
@@ -121,10 +123,11 @@ let currentView = 'home';
 let lastHubView = 'home';
 let scanUniv = 'bist30';
 let scanPreset = 'all';
-let scanState = loadScanCache('bist30'); // null ise açılışta sıfır ağ isteği!
+let scanState = loadScanCache('bist30'); // taze cache varsa açılışta yeniden tarama yapılmaz
 let scanCacheScope = 'local';
 let scanAbort = null;
 let scanRunning = false;
+let scanError = null;
 let penArmed = false;
 
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -154,6 +157,7 @@ let drawingAdapter = null;
 let drawingPreview = null;
 let drawingStyleController = null;
 let drawingStyleUI = null;
+let touchDrawings = null;
 let drawingPersistenceDepth = 0;
 let drawingMetadata = {};
 
@@ -396,10 +400,9 @@ async function execAgentPine(code) {
   await ensureChart();
   await ready({ needChart: true });
   if (typeof chart()?.runScript !== 'function') return { ok: false, code: 'pine_failed', error: 'runScript bu grafik motorunda desteklenmiyor.' };
-  const r = await Promise.race([
-    chart().runScript(code, { language: 'pine' }),
-    sleep(30_000).then(() => ({ ok: false, error: new Error('Kod 30 saniyede bitmedi.'), run: null })),
-  ]);
+  // Pine koşumu grafik motorunun kendi yaşam döngüsünde tamamlanır; yapay
+  // 30 saniye yarışması uzun koşumları hatalı başarısız sayıyordu.
+  const r = await chart().runScript(code, { language: 'pine' });
   if (!r?.ok || !r.run) {
     return { ok: false, code: 'pine_failed', error: String(r?.error?.message ?? r?.error ?? 'Pine koşumu başarısız.').slice(0, 500) };
   }
@@ -414,9 +417,8 @@ const chart = () => ws?.chart ?? null;
 const rawSymbol = () => chart()?.market?.symbol ?? activeAssetId;
 const assetId = () => {
   if (!hasChart()) return activeAssetId;
-  const s = String(rawSymbol());
-  if (s.includes(':')) { const [m, c] = s.split(':'); return `${m.toUpperCase()}:${c.toUpperCase()}`; }
-  return findAsset(s)?.id ?? `BIST:${s.toUpperCase()}`;
+  const canonical = canonicalAssetId(rawSymbol());
+  return findAsset(canonical)?.id ?? canonical;
 };
 const asset = () => findAsset(assetId());
 const ticker = () => asset()?.code ?? assetId().replace(/^.*:/, '');
@@ -424,7 +426,12 @@ const tf = () => (hasChart() ? (normTf(chart().market.timeframe) ?? 'D') : activ
 // v7.5.0 (S6) — çizimler zaman dilimine özeldir: aynı sembolde her TF kendi çizim kümesini taşır.
 // Böylece 15dk'da çizilen destek/direnç günlük grafikte "doğrulanmış" sayılmaz; her TF kendinde kalır.
 const legacyStoreKey = () => storageKeyOf(assetId());
-const storeKey = () => `${legacyStoreKey()}#${tf()}`;
+// Mantıksal transaction/proposal kapsamı her zaman canonical asset id kullanır
+// (BIST:THYAO#D). localStorage ise eski THYAO#D / FX_USDTRY#D anahtarlarını
+// korur; böylece AI/MCP kapsamı ile saklama anahtarı birbirine karışmaz.
+const storeKey = () => canonicalScopeKey('', { symbol: assetId(), timeframe: tf() });
+const canonicalScope = (scope) => canonicalScopeKey(scope, { symbol: assetId(), timeframe: tf() });
+const storageScopeKey = (scope = storeKey()) => toStorageScopeKey(scope);
 let loadedScope = null;
 const getCursor = () => {
   if (!hasChart()) return null;
@@ -438,25 +445,28 @@ const getCursor = () => {
  */
 function restoreScope(scope, { migrateFrom = null } = {}) {
   if (!hasChart()) return;
+  const nextScope = canonicalScope(scope);
+  const nextStorageScope = storageScopeKey(nextScope);
   // market:changed zaten yeni kapsamdayken önceki kapsamın store'unu YENİ grafiğin
   // içeriğiyle kaydetmek, eski TF'nin çizimlerini bozardı. Önceki state her drawing
   // olayında keep ile zaten korunur; burada yalnızca aktif kapsamın eşitliğini kontrol ederiz.
-  if (loadedScope && loadedScope !== scope && loadedScope === storeKey()) {
+  if (loadedScope && loadedScope !== nextScope && loadedScope === storeKey()) {
+    const previousStorageScope = storageScopeKey(loadedScope);
     try {
-      save(`draw.${loadedScope}`, chart().drawings.toJSON());
-      save(`auto.${loadedScope}`, auto?.owned ?? {});
-      save(`drawmeta.${loadedScope}`, drawingMetadata ?? {});
+      save(`draw.${previousStorageScope}`, chart().drawings.toJSON());
+      save(`auto.${previousStorageScope}`, auto?.owned ?? {});
+      save(`drawmeta.${previousStorageScope}`, drawingMetadata ?? {});
     } catch { /* yoksay */ }
   }
-  loadedScope = scope;
-  auto = new AutoDraw(chart, load(`auto.${scope}`, {}));
-  const storedMetadata = load(`drawmeta.${scope}`, {});
+  loadedScope = nextScope;
+  auto = new AutoDraw(chart, load(`auto.${nextStorageScope}`, {}));
+  const storedMetadata = load(`drawmeta.${nextStorageScope}`, {});
   drawingMetadata = storedMetadata && typeof storedMetadata === 'object' && !Array.isArray(storedMetadata) ? storedMetadata : {};
-  let saved = load(`draw.${scope}`, null);
+  let saved = load(`draw.${nextStorageScope}`, null);
   if (!saved && migrateFrom) {
     // Eski sürüm çizimleri sembol bazlıydı: aktif TF'ye bir kez taşınır, sonra TF'ler ayrı kalır.
     saved = load(`draw.${migrateFrom}`, null);
-    if (saved) save(`draw.${scope}`, saved);
+    if (saved) save(`draw.${nextStorageScope}`, saved);
   }
   const previousDepth = drawingPersistenceDepth;
   drawingPersistenceDepth += 1; // fromJSON/clear event'leri bu yüklemeyi keep'e çevirmez.
@@ -472,9 +482,10 @@ const keep = () => {
   // yalnızca DrawingTransactionManager.persist callback'ini çağırır.
   if (drawingPersistenceDepth > 0 || !hasChart() || !auto || assetId() !== currentChartAsset) return;
   if (loadedScope !== storeKey()) return;
-  save(`draw.${storeKey()}`, chart().drawings.toJSON());
-  save(`auto.${storeKey()}`, auto.owned);
-  save(`drawmeta.${storeKey()}`, drawingMetadata ?? {});
+  const storageScope = storageScopeKey();
+  save(`draw.${storageScope}`, chart().drawings.toJSON());
+  save(`auto.${storageScope}`, auto.owned);
+  save(`drawmeta.${storageScope}`, drawingMetadata ?? {});
 };
 
 // ---------- Ortak drawing runtime (snapshot → apply → verify → commit/rollback) ----------
@@ -487,12 +498,12 @@ const isDrawingOperation = (operation = {}) => {
 };
 
 function operationScopeKey(operation = {}) {
-  if (operation.scopeKey) return String(operation.scopeKey);
+  if (operation.scopeKey) return canonicalScope(operation.scopeKey);
   const params = operation.params ?? operation;
   const symbol = operation.symbol ?? params.symbol ?? params.assetId ?? params.ticker ?? null;
   const timeframe = operation.timeframe ?? params.timeframe ?? params.tf ?? null;
   if (!symbol && !timeframe) return null;
-  return normalizeScope(symbol ?? assetId(), timeframe ?? tf());
+  return canonicalScopeKey('', { symbol: symbol ?? assetId(), timeframe: timeframe ?? tf() });
 }
 
 function operationCreatesIndicator(operation = {}) {
@@ -789,13 +800,14 @@ function verifyAppMutationState(context, report) {
 let appReturnScopeAfterPersist = null;
 
 async function activateDrawingScope(scopeKey) {
-  const index = String(scopeKey ?? '').lastIndexOf('#');
+  const canonical = canonicalScope(scopeKey);
+  const index = canonical.lastIndexOf('#');
   if (index < 1) throw Object.assign(new Error('Geçersiz grafik kapsamı.'), { code: 'scope_invalid' });
-  const symbol = String(scopeKey).slice(0, index);
-  const timeframe = String(scopeKey).slice(index + 1);
+  const symbol = canonical.slice(0, index);
+  const timeframe = canonical.slice(index + 1);
   if (!findAsset(symbol)) throw Object.assign(new Error('Rollback kapsamındaki varlık bulunamadı.'), { code: 'asset_not_found' });
   await ensureSymbolAndTf(symbol, timeframe);
-  if (loadedScope !== scopeKey) restoreScope(scopeKey);
+  if (loadedScope !== canonical) restoreScope(canonical);
 }
 
 function ensureDrawingRuntime() {
@@ -808,11 +820,13 @@ function ensureDrawingRuntime() {
     setMetadata: (value) => { drawingMetadata = value && typeof value === 'object' ? value : {}; },
     activateScope: activateDrawingScope,
     onPersist: ({ scopeKey, document, owned, metadata }) => {
-      if (storeKey() !== scopeKey) throw Object.assign(new Error('Persistence kapsamı değişti.'), { code: 'scope_mismatch' });
+      if (canonicalScope(storeKey()) !== canonicalScope(scopeKey)) throw Object.assign(new Error('Persistence kapsamı değişti.'), { code: 'scope_mismatch' });
       // Transaction event gate'i kapalıyken tek yetkili yazma budur.
-      saveStorage(`draw.${scopeKey}`, document);
-      saveStorage(`auto.${scopeKey}`, owned);
-      saveStorage(`drawmeta.${scopeKey}`, metadata);
+      // Mantıksal scope canonical; fiziksel kayıt anahtarı eski biçimini korur.
+      const storageScope = storageScopeKey(scopeKey);
+      saveStorage(`draw.${storageScope}`, document);
+      saveStorage(`auto.${storageScope}`, owned);
+      saveStorage(`drawmeta.${storageScope}`, metadata);
     },
   });
   drawingPreview = new DrawingPreview({
@@ -877,7 +891,8 @@ function ensureDrawingRuntime() {
 
 async function prepareDrawingScope(operation = {}) {
   const params = operation.params ?? operation;
-  const symbol = operation.symbol ?? params.symbol ?? params.assetId ?? params.ticker ?? null;
+  const rawSymbol = operation.symbol ?? params.symbol ?? params.assetId ?? params.ticker ?? null;
+  const symbol = rawSymbol ? canonicalAssetId(rawSymbol) : null;
   const timeframe = operation.timeframe ?? params.timeframe ?? params.tf ?? null;
   if (symbol && !findAsset(symbol)) {
     throw Object.assign(new Error('Hedef varlık borsam varlık listesinde bulunamadı; işlem yapılmadı.'), { code: 'asset_not_found' });
@@ -907,36 +922,71 @@ async function executeDrawingOperations(operations, { proposal = null, source = 
   const manager = ensureDrawingRuntime();
   let targetScope;
   let requestScope;
+  let returnScopeKey = null;
+  let activateScope = null;
+  let scopeTransition = false;
   const operationScopes = [...new Set(list.map(operationScopeKey).filter(Boolean))];
   if (operationScopes.length > 1) {
     throw Object.assign(new Error('Tek transaction’da farklı hedef kapsamlar birleştirilemez.'), { code: 'mixed_scope' });
   }
-  const currentScope = loadedScope ?? storeKey();
-  if (operationScopes.some((scope) => scope !== currentScope)) {
-    throw Object.assign(new Error('Farklı symbol/TF kapsamına geçiş bu transaction’da desteklenmiyor; önce grafiği hedef kapsama manuel olarak alıp tekrar deneyin.'), { code: 'scope_change_transaction_required' });
+  const currentScope = canonicalScope(loadedScope ?? storeKey());
+  const proposalTargetScope = source !== 'manual' && proposal?.scopeKey
+    ? canonicalScope(proposal.scopeKey) : null;
+  const scopeChangeError = () => Object.assign(new Error('Farklı symbol/TF kapsamına geçiş bu transaction’da desteklenmiyor; önce grafiği hedef kapsama manuel olarak alıp tekrar deneyin.'), { code: 'scope_change_transaction_required' });
+  if (source === 'manual' && operationScopes.some((scope) => scope !== currentScope)) throw scopeChangeError();
+  if (source !== 'manual' && !proposal && operationScopes.some((scope) => scope !== currentScope)) throw scopeChangeError();
+  if (proposalTargetScope && operationScopes.some((scope) => scope !== proposalTargetScope)) {
+    throw Object.assign(new Error('Onaylanan işlem kapsamı proposal hedef kapsamıyla eşleşmiyor.'), { code: 'scope_mismatch' });
   }
-  const needsChart = snapshotType === 'combined' || list.some((operation) => (
+  const operationNeedsChart = list.some((operation) => (
     isDrawingOperation(operation) || operationCreatesIndicator(operation)
     || ['symbol', 'asset', 'timeframe'].includes(String(operation.type ?? '').toLowerCase())
   ));
-  if (snapshotType === 'drawing' || needsChart) {
-    // Manuel araç mevcut kapsamı hazırlar; AI/MCP yalnız aynı kapsamda grafik
-    // hazırlayabilir. Farklı sembol/TF'ye snapshot öncesinde geçiş yapılmaz.
-    targetScope = source === 'manual' || !hasChart()
-      ? await prepareDrawingScope(list[0])
-      : currentScope;
-    if (snapshotType === 'combined') {
-      await ensureChart(assetId());
-      await ready({ needChart: true });
-      targetScope = loadedScope ?? storeKey();
+  if (source !== 'manual' && proposal) {
+    // Proposal'ın hedef scope'u request scope'undan farklı olabilir. Bu
+    // açık onaylanmış hedefi reddetmek yerine, hash/scope denetimlerinden
+    // sonra hedef grafiğe geçişi transaction'ın rollback sınırına al.
+    targetScope = canonicalScope(proposalTargetScope ?? operationScopes[0] ?? currentScope);
+    requestScope = canonicalScope(proposal.requestScopeKey ?? currentScope);
+    requireCurrentTransactionScope(proposal, currentScope, targetScope, requestScope);
+    if (currentScope !== targetScope) {
+      // Drawing içeren çapraz kapsam isteğinde yalnız drawing snapshot'ı
+      // global app state'i kapsamaz; combined snapshot kullan.
+      if (snapshotType === 'drawing' && list.some(isDrawingOperation)) snapshotType = 'combined';
+      returnScopeKey = currentScope;
+      activateScope = async (nextScope) => {
+        await activateDrawingScope(nextScope);
+        if (nextScope === targetScope && snapshotType === 'combined') {
+          await ensureChart(assetId());
+          await ready({ needChart: true });
+        }
+      };
+      // Manager bu geçişi per-scope lock altında ve persistence kapalıyken
+      // yapar; snapshot/rollback hatası da aynı kapsam dönüşü yolunu kullanır.
+      scopeTransition = true;
     }
-    requestScope = proposal?.requestScopeKey ?? (source === 'manual' ? targetScope : assistantContext().scopeKey);
   } else {
-    targetScope = currentScope;
-    requestScope = proposal?.requestScopeKey ?? targetScope;
+    const needsChart = snapshotType === 'combined' || operationNeedsChart;
+    if (snapshotType === 'drawing' || needsChart) {
+      targetScope = source === 'manual' || !hasChart()
+        ? await prepareDrawingScope(list[0])
+        : currentScope;
+      requestScope = proposal?.requestScopeKey ?? (source === 'manual' ? targetScope : assistantContext().scopeKey);
+    } else {
+      targetScope = currentScope;
+      requestScope = proposal?.requestScopeKey ?? targetScope;
+    }
+    targetScope = canonicalScope(targetScope);
+    requestScope = canonicalScope(requestScope);
+    if (source !== 'manual') requireCurrentTransactionScope(proposal, currentScope, targetScope, requestScope);
   }
-  if (source !== 'manual') requireCurrentTransactionScope(proposal, targetScope);
-  const allowedScopeKeys = [...new Set([targetScope, requestScope, ...operationScopes].filter(Boolean))];
+  if (snapshotType === 'combined' && !scopeTransition) {
+    await ensureChart(assetId());
+    await ready({ needChart: true });
+    targetScope = canonicalScope(loadedScope ?? storeKey());
+  }
+  const allowedScopeKeys = [...new Set([targetScope, requestScope, ...operationScopes]
+    .filter(Boolean).map((scope) => canonicalScope(scope)))];
   const transaction = await manager.execute({
     scopeKey: targetScope,
     requestScopeKey: requestScope,
@@ -946,6 +996,8 @@ async function executeDrawingOperations(operations, { proposal = null, source = 
     proposal: source === 'manual' ? null : proposal,
     signal,
     snapshotType,
+    returnScopeKey,
+    activateScope,
     apply: async (context) => {
       const results = [];
       const drawingTracked = snapshotType !== 'app';
@@ -1116,13 +1168,20 @@ async function executeDrawingOperations(operations, { proposal = null, source = 
   return transaction;
 }
 
-function requireCurrentTransactionScope(proposal, currentScope) {
-  const target = proposal?.scopeKey ?? currentScope;
-  if (target !== currentScope) {
-    throw Object.assign(new Error('Farklı symbol/TF kapsamına geçiş bu transaction’da desteklenmiyor; önce grafiği hedef kapsama manuel olarak alıp tekrar deneyin.'), { code: 'scope_change_transaction_required' });
+function requireCurrentTransactionScope(proposal, currentScope, targetScope = currentScope, requestScope = currentScope) {
+  const target = canonicalScope(proposal?.scopeKey ?? targetScope);
+  const current = canonicalScope(currentScope);
+  const requested = canonicalScope(proposal?.requestScopeKey ?? requestScope);
+  const resolvedTarget = canonicalScope(targetScope);
+  // Proposal hedefi transaction hedefiyle aynı olmalı; aktif grafik ya
+  // özgün istek kapsamında ya da kullanıcı hedefe manuel geçtikten sonra
+  // onaylanan hedef kapsamda olabilir. Üçüncü bir kapsam asla kabul edilmez.
+  if (target !== resolvedTarget || (current !== target && current !== requested)) {
+    throw Object.assign(new Error('Grafik kapsamı onaylanmış işlem kapsamıyla eşleşmiyor.'), { code: 'scope_mismatch' });
   }
   // requestScopeKey hedef kapsamdan farklı olabilir; onay hash’i bunu zaten
-  // korur. Önemli olan apply anında aktif grafiğin hedef kapsamda olmasıdır.
+  // korur. apply anında aktif grafiğin hedef kapsamda olması manager tarafından
+  // ayrıca checkScope(scopeKey) ile doğrulanır.
   return currentScope;
 }
 
@@ -1183,10 +1242,8 @@ async function executeManualDrawingOperation(operation, call = null) {
 
 async function addPine(code) {
   await ensureChart();
-  const r = await Promise.race([
-    chart().runIndicator(code, { language: 'pine' }),
-    sleep(30_000).then(() => ({ ok: false, error: 'Kod 30 saniyede bitmedi.' })),
-  ]);
+  // runIndicator da aynı Pine yaşam döngüsünü kullanır; ayrıca süre sınırı koyma.
+  const r = await chart().runIndicator(code, { language: 'pine' });
   if (r.ok) { scripts.set(r.handle.id, code); keepScripts(); }
   return r;
 }
@@ -1197,7 +1254,7 @@ async function ensureChart(targetId = activeAssetId) {
   if (chartBooting) { await chartBooting; return ws; }
   chartBooting = (async () => {
     if (!localeReady) { registerLocale(tr); localeReady = true; }
-    activeAssetId = findAsset(targetId)?.id ?? activeAssetId;
+    activeAssetId = findAsset(canonicalAssetId(targetId))?.id ?? activeAssetId;
     currentChartAsset = activeAssetId;
     ws = new VelaWorkspace('#chart', {
       layout: false,
@@ -1225,9 +1282,32 @@ async function ensureChart(targetId = activeAssetId) {
       // v7.6.1: son fiyat çizgisi canlı-bar easing'i yüzünden mum kapanışından ayrılıyordu — easing kapalı.
       animations: { liveBar: 0 },
     });
+    // Dokunmatik çizim ve nesne düzenleme Borsam ownership'ında kalır. Vela
+    // hâlâ model/boyama/kalıcılık sağlar; native pointer interaction kapatılır.
+    try {
+      touchDrawings?.destroy?.();
+      touchDrawings = new BorsamTouchDrawings({
+        chart: chart(),
+        host: $('chart'),
+        onSelect: (id) => showDrawingStyle(id).catch((error) => showToast('Stil paneli açılamadı', error?.message || String(error))),
+        onToolChange: (type) => { penArmed = Boolean(type); syncMbar(); },
+        onCreated: (id, type, meta) => {
+          if (meta?.edited) return;
+          showToast('Çizim eklendi', type);
+          if (['text', 'callout', 'note', 'pricenote', 'comment', 'signpost', 'pricelabel'].includes(type)) {
+            showDrawingStyle(id).catch((error) => showToast('Not düzenlenemedi', error?.message || String(error)));
+          }
+        },
+        onError: (error) => showToast('Dokunmatik çizim', error?.message || String(error)),
+      }).attach();
+    } catch (error) {
+      touchDrawings = null;
+      try { chart()?.renderer?.set?.('drawingsInteractive', true); } catch { /* yoksay */ }
+      console.warn('Borsam touch drawing layer unavailable:', error);
+    }
     keepEditorOpen($('chart'));
     loadedScope = storeKey();
-    auto = new AutoDraw(chart, load(`auto.${storeKey()}`, {}));
+    auto = new AutoDraw(chart, load(`auto.${storageScopeKey()}`, {}));
     cursor = new DrawCursor(chart, $('chart'), { calm });
     // v7.6.1: kayıtlı grafik ayarlarındaki "son fiyatı canlandır" (animLiveBar) açılışta
     // fiyat çizgisini mum kapanışından ayırıyordu (çizgi yumuşatılmış, mum gerçek değerden
@@ -1235,7 +1315,7 @@ async function ensureChart(targetId = activeAssetId) {
     try { chart()?.renderer?.set?.('animLiveBar', 0); } catch { /* renderer hazır değilse forceFramePaint koruması var */ }
 
     for (const ev of ['drawing:created', 'drawing:edited', 'drawing:removed', 'drawing:history', 'drawing:replaced', 'drawing:groups']) {
-      chart().on(ev, keep);
+      chart().on(ev, () => { keep(); touchDrawings?.refresh(); });
     }
     // Native/manual Vela olaylarında app-side ownership index'i de güncellenir.
     // Transaction sırasında bu listener'lar persistence gate'i nedeniyle yazmaz;
@@ -1243,12 +1323,12 @@ async function ensureChart(targetId = activeAssetId) {
     chart().on('drawing:created', ({ id }) => {
       if (drawingPersistenceDepth > 0 || !id || drawingMetadata[id]) return;
       drawingMetadata[id] = { owner: 'user', source: 'manual', proposalId: null };
-      save(`drawmeta.${storeKey()}`, drawingMetadata);
+      save(`drawmeta.${storageScopeKey()}`, drawingMetadata);
     });
     chart().on('drawing:removed', ({ id }) => {
       if (drawingPersistenceDepth > 0 || !id || !drawingMetadata[id]) return;
       delete drawingMetadata[id];
-      save(`drawmeta.${storeKey()}`, drawingMetadata);
+      save(`drawmeta.${storageScopeKey()}`, drawingMetadata);
     });
     chart().on('drawing:click', ({ id }) => {
       if (!id || penArmed || drawingPersistenceDepth > 0 || drawingTransaction?.active?.size) return;
@@ -1344,8 +1424,12 @@ function goView(next) {
   }
 
   if (next === 'home') renderHome();
-  else if (next === 'markets') renderMarkets();
-  else if (next === 'ai') {
+  else if (next === 'markets') {
+    renderMarkets();
+    // Piyasalar sekmesinin açılışı: taze önbellek varsa ağ isteği oluşturmaz;
+    // yoksa tek bir otomatik tarama kuyruğa alınır.
+    ensureMarketsScan().catch((error) => showToast('Tarama başlatılamadı', error?.message || String(error)));
+  } else if (next === 'ai') {
     syncAiAssetPill();
     refreshAiStatus();
     if (!$('ai-hub-log').childElementCount) renderWelcomeInto($('ai-hub-log'));
@@ -1648,9 +1732,10 @@ function makeRadarRow(r) {
   return el('div', { className: 'wrow' }, mainBtn, starBtn);
 }
 
-async function runRadarScan(universe = scanUniv, { force = true } = {}) {
-  if (scanRunning) return;
+async function runRadarScan(universe = scanUniv, { force = true, notify = true } = {}) {
+  if (scanRunning) return scanState;
   scanUniv = universe;
+  scanError = null;
   for (const b of document.querySelectorAll('[data-univ]')) b.setAttribute('aria-pressed', String(b.dataset.univ === universe));
   scanRunning = true;
   const ac = new AbortController();
@@ -1659,6 +1744,9 @@ async function runRadarScan(universe = scanUniv, { force = true } = {}) {
   $('scan-progress').hidden = false;
   $('scan-prog-fill').style.width = '0%';
   $('scan-prog-txt').textContent = `${UNIVERSES[universe].label} taranıyor…`;
+  // Açılıştaki arka plan taraması listede yükleme durumunu da gösterir.
+  renderMarkets();
+  let completed = null;
   try {
     const res = await scanUniverse(universe, {
       force,
@@ -1668,19 +1756,70 @@ async function runRadarScan(universe = scanUniv, { force = true } = {}) {
         $('scan-prog-txt').textContent = `${done}/${total} · ${code} hesaplanıyor…`;
       },
     });
+    if (!res.rows?.length) throw new Error('Piyasa verisi alınamadı. Bağlantınızı kontrol edip tekrar deneyin.');
+    completed = res;
     scanCacheScope = 'local';
     scanState = res;
-    renderMarkets();
-    showToast(`${res.label} tarandı`, `${res.rows.length} hisse analiz edildi`);
+    scanError = null;
   } catch (e) {
-    if (e?.name === 'AbortError') showToast('Tarama durduruldu');
-    else showToast('Tarama hatası', e.message);
+    scanError = e?.name === 'AbortError' ? 'Tarama durduruldu.' : (e?.message || 'Tarama tamamlanamadı.');
   } finally {
     scanRunning = false;
     scanAbort = null;
     $('btn-scan-run').disabled = false;
     $('scan-progress').hidden = true;
+    // Yükleme/hatayı render ederken scanRunning=false olmalıdır.
+    renderMarkets();
   }
+  if (notify) {
+    if (scanError) showToast(scanError === 'Tarama durduruldu.' ? 'Tarama durduruldu' : 'Tarama hatası', scanError);
+    else if (completed) showToast(`${completed.label} tarandı`, `${completed.rows.length} hisse analiz edildi`);
+  }
+  return scanState;
+}
+
+function renderMarketDashboard(rows) {
+  const wrap = $('markets-dashboard');
+  if (!wrap) return;
+  if (!rows?.length) { wrap.replaceChildren(); wrap.hidden = true; return; }
+  const rising = rows.filter((row) => Number(row.gunluk) > 0).length;
+  const oversold = rows.filter((row) => row.rsi14 != null && row.rsi14 <= PRESET_CONFIG.oversoldRsi).length;
+  const volume = rows.filter((row) => Number(row.hacimKati) >= PRESET_CONFIG.volumeRatio).length;
+  const stat = (label, value, preset, tone = '') => el('button', {
+    type: 'button', className: `market-stat ${tone}`,
+    onclick: () => {
+      scanPreset = preset;
+      for (const button of document.querySelectorAll('#radar-presets button')) {
+        button.setAttribute('aria-selected', String(button.textContent === (PRESETS.find(([id]) => id === preset)?.[1] ?? '')));
+      }
+      renderMarkets();
+    },
+  }, el('strong', { textContent: String(value) }), el('span', { textContent: label }));
+  wrap.replaceChildren(
+    stat('taranan hisse', rows.length, 'all'),
+    stat('yükselen', rising, 'gainers', 'up'),
+    stat(`RSI ≤ ${PRESET_CONFIG.oversoldRsi}`, oversold, 'oversold', 'ai'),
+    stat(`hacim ≥ ${PRESET_CONFIG.volumeRatio}×`, volume, 'volume'),
+    el('div', { className: 'market-dashboard-note', textContent: scanState?.source === 'cloud' ? 'Bulut taraması · worker sonuçları' : 'Yerel tarama · kapanmış günlük barlar' }),
+  );
+  wrap.hidden = false;
+}
+
+async function ensureMarketsScan({ force = false, notify = false } = {}) {
+  if (scanRunning) return scanState;
+  const cached = loadScanCache(scanUniv, undefined, scanCacheScope);
+  if (cached && !force) {
+    scanState = cached;
+    scanError = null;
+    renderMarkets();
+    return cached;
+  }
+  // Başarısız otomatik taramayı her sekme açılışında tekrar ağ trafiğine
+  // sokma; kullanıcı açıkça "Tekrar tara" derse yeniden dener.
+  if (scanError && !force) return scanState;
+  // Açılıştaki tarama arka plan işlemidir; AI/home ekranında toast
+  // göstermez. Kullanıcı "Yenile"/ "Tekrar tara" ile açıkça istediğinde bildirir.
+  return runRadarScan(scanUniv, { force, notify });
 }
 
 function renderMarkets() {
@@ -1689,6 +1828,7 @@ function renderMarkets() {
   $('markets-clear').hidden = !q;
   $('radar-controls').hidden = Boolean(q);
   const box = $('markets-list');
+  $('markets-dashboard').hidden = true;
 
   // Arama yazıldığında TÜM 630+ hisse / emtia / döviz anında listelenir
   if (q) {
@@ -1704,14 +1844,34 @@ function renderMarkets() {
     return;
   }
 
-  // Radar modu: önbellekte taze tarama yoksa kullanıcıdan "Tara" ister (açılışta sıfır ağ isteği!)
+  // Radar modu: taze önbellek varsa hazır gösterilir; yoksa otomatik tarama
+  // başlatılır. Yükleme ve hata, boş liste gibi görünmez.
   const cached = scanState?.universe === scanUniv
     ? scanState
     : loadScanCache(scanUniv, undefined, scanCacheScope);
   if (cached) scanState = cached;
-  if (!scanState || scanState.universe !== scanUniv || !scanState.rows?.length) {
+  const hasRows = scanState?.universe === scanUniv && scanState.rows?.length;
+  if (!hasRows) {
+    $('markets-dashboard').hidden = true;
     $('scan-breadth').hidden = true;
-    $('scan-meta').textContent = `${UNIVERSES[scanUniv].label} hazır · istek üzerine taranır`;
+    if (scanRunning) {
+      $('scan-meta').textContent = `${UNIVERSES[scanUniv].label} taranıyor…`;
+      $('btn-scan-run').textContent = 'Taranıyor';
+      box.replaceChildren(el('div', { className: 'scan-empty scan-loading', role: 'status' },
+        el('strong', { textContent: `${UNIVERSES[scanUniv].label} İndikatör Radarı` }),
+        el('p', { textContent: 'Günlük barlar alınıyor ve teknik göstergeler hesaplanıyor. Lütfen bekleyin.' })));
+      return;
+    }
+    if (scanError) {
+      $('scan-meta').textContent = `${UNIVERSES[scanUniv].label} · tarama tamamlanamadı`;
+      $('btn-scan-run').textContent = 'Tekrar tara';
+      box.replaceChildren(el('div', { className: 'scan-empty scan-error', role: 'alert' },
+        el('strong', { textContent: 'Tarama tamamlanamadı' }),
+        el('p', { textContent: scanError }),
+        el('button', { type: 'button', className: 'btn main', textContent: 'Tekrar tara', onclick: () => runRadarScan(scanUniv, { force: true }) })));
+      return;
+    }
+    $('scan-meta').textContent = `${UNIVERSES[scanUniv].label} hazır · otomatik tarama bekleniyor`;
     $('btn-scan-run').textContent = 'Tara';
     box.replaceChildren(el('div', { className: 'scan-empty' },
       el('strong', { textContent: `${UNIVERSES[scanUniv].label} İndikatör Radarı` }),
@@ -1720,17 +1880,19 @@ function renderMarkets() {
     return;
   }
 
-  $('btn-scan-run').textContent = 'Yenile';
+  $('btn-scan-run').textContent = scanRunning ? 'Yenileniyor…' : 'Yenile';
+  renderMarketDashboard(scanState.rows);
   const mins = Math.max(0, Math.round((Date.now() - scanState.at) / 60_000));
   const filtered = filterScanRows(scanState.rows, scanPreset, customFilterValues());
   $('scan-meta').textContent = `${scanState.label} · ${filtered.length}/${scanState.rows.length} hisse · ${mins === 0 ? 'az önce' : `${mins} dk önce`}`;
   renderBreadth(scanState.rows);
+  const errorNotice = scanError ? el('p', { className: 'note err', role: 'alert', textContent: `Yenileme hatası: ${scanError}` }) : null;
 
   if (!filtered.length) {
-    box.replaceChildren(el('p', { className: 'note', style: 'text-align:center;padding:24px 8px', textContent: 'Bu filtreye uyan hisse bulunamadı. Filtreleri gevşetebilir veya sıfırlayabilirsin.' }));
+    box.replaceChildren(...(errorNotice ? [errorNotice] : []), el('p', { className: 'note', style: 'text-align:center;padding:24px 8px', textContent: 'Bu filtreye uyan hisse bulunamadı. Filtreleri gevşetebilir veya sıfırlayabilirsin.' }));
     return;
   }
-  box.replaceChildren(...filtered.map(makeRadarRow));
+  box.replaceChildren(...(errorNotice ? [errorNotice] : []), ...filtered.map(makeRadarRow));
 }
 
 $('markets-search').oninput = renderMarkets;
@@ -1739,9 +1901,11 @@ for (const b of document.querySelectorAll('[data-univ]')) {
   b.onclick = () => {
     scanUniv = b.dataset.univ;
     scanCacheScope = 'local';
+    scanError = null;
     for (const x of document.querySelectorAll('[data-univ]')) x.setAttribute('aria-pressed', String(x === b));
     scanState = loadScanCache(scanUniv, undefined, 'local');
     renderMarkets();
+    ensureMarketsScan().catch((error) => showToast('Tarama başlatılamadı', error?.message || String(error)));
   };
 }
 $('btn-scan-run').onclick = () => runRadarScan(scanUniv, { force: true });
@@ -1777,6 +1941,7 @@ $('btn-scan-cloud')?.addEventListener('click', async (ev) => {
       source: 'cloud', timeframe: data?.timeframe ?? 'D', preset: scanPreset,
     };
     saveScanCache(scanUniv, scanState, 'cloud');
+    scanError = null;
     renderMarkets();
     showToast('Bulut taraması tamam', `${rows.length} hisse worker'dan geldi`);
   } catch (e) {
@@ -1858,6 +2023,7 @@ async function runAiStockPicker(query, signal = null) {
       bar.update({ step: 1, total: 3, label: `${uLabel} önbellekten alındı (${data.rows.length} hisse)` });
     }
     scanState = data;
+    scanError = null;
     if (signal?.aborted) { bar.stop(); return; }
 
     // 2) Kodla filtrelenmiş ilk 12 adayı çıkar
@@ -2041,17 +2207,12 @@ for (const b of document.querySelectorAll('#mbar [data-tf]')) {
 }
 $('btn-mbar-pen').onclick = () => {
   if (!hasChart()) return;
-  try {
-    const drawings = chart().drawings;
-    const setTool = typeof drawings.setTool === 'function'
-      ? (type) => drawings.setTool(type)
-      : typeof drawings.setActiveTool === 'function' ? (type) => drawings.setActiveTool(type) : null;
-    if (!setTool) throw new Error('Manuel çizim aracı bu renderer’da desteklenmiyor.');
-    penArmed = !penArmed;
-    setTool(penArmed ? 'trendline' : null);
-    syncMbar();
-    showToast(penArmed ? 'Çizgi aracı aktif' : 'Seçim moduna dönüldü', penArmed ? 'Grafiğe dokunup sürükleyerek çiz' : '');
-  } catch (error) { showToast('Çizim aracı açılamadı', error?.message || String(error)); }
+  if (touchDrawings?.activeTool) {
+    touchDrawings.disarm();
+    showToast('Seçim moduna dönüldü');
+    return;
+  }
+  showDraw();
 };
 $('btn-mbar-undo').onclick = async () => {
   if (!hasChart()) return;
@@ -2128,7 +2289,7 @@ function showToast(title, sub = '') {
 
 // ---------- Varlık Açma ----------
 async function openAsset(id, { switchToChart = false } = {}) {
-  const a = findAsset(id);
+  const a = findAsset(canonicalAssetId(id));
   if (!a) return `${String(id).slice(0, 16)} bulunamadı.`;
   activeAssetId = a.id;
   save('lastAsset', a.id);
@@ -2447,9 +2608,9 @@ function renderWelcomeInto(container) {
   const card = (t, s, q, cls = '') => el('button', { type: 'button', className: `qcard ${cls}`, onclick: () => submit(q) },
     el('strong', { textContent: t }), el('small', { textContent: s }));
   const links = [['Teknik skor', 'Teknik skorumu göster'], ['Destek & direnç', 'Destek ve direnç çiz'], ['Altın vs Gümüş', 'Altın ve gümüşü karşılaştır']];
-  const w = el('div', { className: 'welcome' },
+  const w = el('div', { className: 'welcome minimal' },
     el('div', { className: 'welcome-top' }, el('h3', { textContent: 'Ne analiz edelim?' }), el('span', { className: 'w-ctx', textContent: ctxPill })),
-    el('p', { textContent: 'Çok adımlı grafik analizi, canlı çizim, güncel haber veya Türkçe komut yaz.' }),
+    el('p', { textContent: 'Grafik analizi, canlı çizim ve güncel haber için Türkçe komut yaz.' }),
     el('div', { className: 'quick-grid' },
       card('Grafik analizi', 'Görsel + MTF + canlı çizim', `${ticker()} grafik analizi`, 'ai'),
       card('Özel çizim', 'AI tespit eder ve çizer', 'Bu grafiğe özel çiz', 'ai'),
@@ -2862,7 +3023,10 @@ async function showDrawingStyle(selectedId = null) {
     applyPatches: (patches) => drawingAdapter.applyPatches(patches),
     removeDrawings: (ids) => drawingAdapter.removeMany(ids),
     setGroups: (groups) => drawingAdapter.setGroups(groups),
-    selectDrawing: (ids) => drawingAdapter.select(ids),
+    selectDrawing: (ids) => {
+      drawingAdapter.select(ids);
+      touchDrawings?.select(ids?.[0] ?? null, { open: false });
+    },
     preview: drawingPreview,
     capabilities: drawingAdapter.capabilities?.() ?? {},
     getScopeKey: () => storeKey(),
@@ -2905,9 +3069,21 @@ const DRAW_GROUPS = [
   { title: 'Akıllı Para (ICT)', icon: ICONS.layers, cls: 'ict', ids: ['yapi', 'bosluk', 'orderblock', 'likidite'] },
   { title: 'Risk Yönetimi', icon: ICONS.shield, cls: 'risk', ids: ['plan'] },
 ];
-function showDraw() {
+
+// Çizim paletinden bir eyleme geçerken sohbetin grafik üzerindeki pointer
+// bölgesini kapatıp kullanıcıyı doğrudan dokunmatik düzenleme yüzeyine al.
+function enterDrawingSurface() {
+  if (currentView !== 'chart') goView('chart');
+  openChat(false);
+  $('ask').blur();
+}
+
+async function showDraw() {
+  try { await ensureChart(assetId()); } catch (error) { showToast('Grafik açılamadı', error?.message || String(error)); return; }
+  if (!touchDrawings) { showToast('Dokunmatik çizim katmanı hazır değil'); return; }
   const on = new Set(auto ? auto.active() : []);
   const byId = new Map(tools.map((t) => [t.id, t]));
+  const catalog = touchDrawingCatalog();
   const body = [];
   const styleEntry = el('button', { className: 'row lead' },
     avIcon(ICONS.layers, 'ict'),
@@ -2924,35 +3100,84 @@ function showDraw() {
     svg(ICONS.chevron));
   smart.onclick = () => { sheet.close(); submit('Bu grafiğe özel çiz'); };
   body.push(smart);
+
+  const selectMode = el('button', { type: 'button', className: 'row lead touch-mode-row' },
+    avIcon(ICONS.line),
+    el('span', { className: 'grow' }, el('strong', { textContent: 'Seç · sürükle · büyüt' }), el('small', { textContent: 'Manuel ve AI çizimleri aynı dokunmatik katmanda düzenlenir' })),
+    svg(ICONS.chevron));
+  selectMode.onclick = () => {
+    // Sheet kapanırken odağı eski chat input'una geri verebilir; bu yüzden
+    // sohbeti ancak kapanıştan sonra kapatıyoruz.
+    sheet.close();
+    enterDrawingSurface();
+    touchDrawings.disarm();
+    touchDrawings.setEnabled(true);
+    showToast('Nesne düzenleme aktif', 'Nesneye dokun; sürükle veya tutamaçtan büyüt');
+  };
+  body.push(selectMode);
+
+  const search = el('input', { className: 'touch-tool-search', type: 'search', placeholder: 'Çizim aracı ara…', ariaLabel: 'Çizim aracı ara' });
+  const group = el('select', { className: 'touch-tool-group', ariaLabel: 'Çizim grubu' },
+    el('option', { value: 'all', textContent: 'Tüm araçlar' }),
+    ...[...new Set(catalog.map((tool) => tool.group))].map((id) => el('option', { value: id, textContent: TOUCH_GROUP_LABELS[id] ?? id })));
+  const grid = el('div', { className: 'touch-tool-grid' });
+  const renderTools = () => {
+    const query = search.value.trim().toLocaleLowerCase('tr');
+    const items = catalog.filter((tool) => (group.value === 'all' || tool.group === group.value)
+      && (!query || `${tool.label} ${tool.type} ${tool.groupLabel}`.toLocaleLowerCase('tr').includes(query)));
+    grid.replaceChildren(...items.map((tool) => {
+      const button = el('button', { type: 'button', className: 'touch-tool' },
+        el('span', { className: 'touch-tool-icon' }, svg(ICONS.line)),
+        el('span', { className: 'touch-tool-copy' }, el('strong', { textContent: tool.label }), el('small', { textContent: touchToolHint(tool) })));
+      button.dataset.tool = tool.type;
+      button.onclick = () => {
+        try {
+          sheet.close();
+          enterDrawingSurface();
+          touchDrawings.arm(tool.type);
+          showToast(`${tool.label} aktif`, tool.hint);
+        } catch (error) { showToast('Araç açılamadı', error?.message || String(error)); }
+      };
+      return button;
+    }));
+    if (!items.length) grid.replaceChildren(el('p', { className: 'note', textContent: 'Eşleşen araç bulunamadı.' }));
+  };
+  search.oninput = renderTools;
+  group.onchange = renderTools;
+  body.push(el('div', { className: 'touch-tool-filters' }, search, group), grid);
+
+  // Önceki hazır/AI çizim akışı korunur; manuel paletin altında sade bir detay
+  // olarak açılır. Böylece 79 Vela aracı ana listeyi bozmaz.
+  const aiDetails = el('details', { className: 'draw-ai-details' }, el('summary', { textContent: 'Hazır / AI çizimleri' }));
   for (const g of DRAW_GROUPS) {
     const items = g.ids.map((id) => byId.get(id)).filter(Boolean);
     if (!items.length) continue;
     const activeCount = items.filter((t) => on.has(t.id)).length;
-    body.push(el('div', { className: 'sect' }, g.title, activeCount ? el('span', { className: 's-badge', textContent: `${activeCount} aktif` }) : ''));
+    aiDetails.append(el('div', { className: 'sect' }, g.title, activeCount ? el('span', { className: 's-badge', textContent: `${activeCount} aktif` }) : ''));
     for (const t of items) {
       const mark = svg(ICONS.check, 'tick');
       const b = el('button', { className: 'row' },
         avIcon(g.icon, g.cls),
-        el('span', { className: 'grow' }, t.title, el('small', { textContent: t.hint })),
-        mark);
+        el('span', { className: 'grow' }, t.title, el('small', { textContent: t.hint })), mark);
       b.setAttribute('aria-pressed', String(on.has(t.id)));
       b.onclick = async () => {
         const activeNow = b.getAttribute('aria-pressed') === 'true';
         sheet.close();
         try {
           const r = await executeManualDrawingOperation({ type: activeNow ? 'erase' : 'draw', tool: t.id });
-          if (!activeNow) { openChat(); say(r); }
-          else showToast(`${t.title} kaldırıldı`);
+          if (!activeNow) { openChat(); say(r); } else showToast(`${t.title} kaldırıldı`);
         } catch (e) { openChat(); say(e.message, 'err'); }
       };
-      body.push(b);
+      aiDetails.append(b);
     }
   }
+  body.push(aiDetails);
   const count = hasChart() ? chart().drawings.all().length : 0;
   const foot = el('div', {},
     el('button', { className: `btn ${count ? 'danger' : ''}`, textContent: count ? `Tüm çizimleri temizle (${count})` : 'Grafikte çizim yok', disabled: !count, onclick: () => { executeManualDrawingOperation({ type: 'clear' }).then(() => sheet.close()).catch((e) => showToast('Çizimler temizlenemedi', e.message)); } }));
   foot.dataset.foot = '1';
   body.push(foot);
+  renderTools();
   show('Çizim Araçları', ...body);
 }
 
@@ -3193,7 +3418,7 @@ setInterval(checkAlarmLoop, 30_000);
 async function ensureSymbolAndTf(symbol, timeframe) {
   let targetId = activeAssetId;
   if (symbol) {
-    const a = findAsset(symbol);
+    const a = findAsset(canonicalAssetId(symbol));
     if (!a) throw new Error(`Varlık bulunamadı: ${symbol}`);
     targetId = a.id;
   } else if (currentView !== 'chart') {
@@ -3269,10 +3494,46 @@ const countRendered = (toolKey) => {
 let mcpUiUpdater = null;
 let assistantActionService = null;
 const proposalCards = new Map();
+
+function proposalPreviewRows(proposal) {
+  return (proposal?.operations ?? []).map((operation, index) => {
+    const params = operation?.params ?? operation ?? {};
+    const type = String(operation?.type ?? operation?.method ?? 'işlem');
+    const target = operation?.symbol ?? params.symbol ?? params.assetId ?? params.ticker ?? null;
+    const timeframe = operation?.timeframe ?? params.timeframe ?? params.tf ?? null;
+    const detail = params.tool
+      ? (isTool(params.tool) ? toolTitle(params.tool) : String(params.tool))
+      : params.id && ['indicator', 'remove_indicator'].includes(type)
+        ? (nameOf(params.id) ?? String(params.id))
+        : type;
+    const targetLabel = target ? ` · ${target}` : '';
+    const timeframeLabel = timeframe ? ` · ${TF[timeframe] ?? timeframe}` : '';
+    return el('div', { className: 'proposal-preview-row' },
+      el('strong', { textContent: `${index + 1}. ${detail}` }),
+      el('small', { textContent: `${targetLabel || ' · Aktif grafik'}${timeframeLabel}` }));
+  });
+}
+
+function showProposalPreview(proposal) {
+  if (!proposal) return;
+  const rows = proposalPreviewRows(proposal);
+  const body = el('div', { className: 'proposal-preview' },
+    el('p', { className: 'note', textContent: `Hedef kapsam: ${proposal.scopeKey}` }),
+    rows.length ? el('div', { className: 'proposal-preview-list' }, ...rows)
+      : el('p', { className: 'note', textContent: 'Bu istek için işlem detayı bulunmuyor.' }),
+    el('p', { className: 'note', textContent: 'Bu ekran yalnızca önizlemedir; kalıcı değişiklik yapılmadı. Onaylamak için karttaki uygulama düğmesini kullanın.' }));
+  const foot = el('div', {}, el('button', {
+    type: 'button', className: 'btn', textContent: 'Kapat', onclick: () => sheet.close(),
+  }));
+  foot.dataset.foot = '1';
+  show('İşlem önizlemesi', body, foot);
+}
+
 function paintProposalCard(proposal, result = null, { append = false } = {}) {
   if (!proposal) return null;
   const card = renderActionCard(proposal, {
     result,
+    onPreview: (p) => showProposalPreview(p),
     onApprove: async (p) => {
       try {
         if (p.source === 'mcp') await mcpBridge.approveProposal(p.id, { scopeKey: storeKey() });
@@ -3308,7 +3569,9 @@ function showMcpProposal(payload, proposal) {
   }
 }
 
-// AI/offline/result.actions aynı proposal servisini kullanır; perform() yalnız onay sonrası executor'dır.
+// AI/offline/result.actions ve MCP aynı proposal kapısından geçer. Bütün
+// mutating istekler önce önizleme/kart gösterir; executor yalnız kullanıcı
+// onayından sonra transaction'a girer.
 assistantActionService = new AssistantActionService({
   executor: async (operations, { proposal = null, source = 'chat', signal = null } = {}) => {
     return executeAssistantOperations(operations, { proposal, source, signal });
@@ -3318,7 +3581,9 @@ assistantActionService = new AssistantActionService({
     if (!document.hidden) showToast('AI onayı bekleniyor', `${proposal.scopeKey} · kalıcı işlem yapılmadı`);
   },
   onResult: (proposal, payload) => {
-    paintProposalCard(proposal, payload);
+    // Proposal kartı oluşturulmuşsa sonuç aynı kartta güncellenir; UI hatası
+    // yeni bir kart oluşturarak onay akışını değiştirmez.
+    if (proposalCards.has(proposal.id)) paintProposalCard(proposal, payload);
     if (!document.hidden && payload?.partial) {
       showToast('AI kısmi uygulama', 'Bazı nesneler doğrulanamadı; tam başarı olarak bildirilmedi.');
     } else if (!document.hidden && payload?.status && payload.status !== 'applied') {
@@ -3331,7 +3596,11 @@ function assistantContext(extra = {}) {
   return { symbol: assetId(), timeframe: tf(), scopeKey: storeKey(), ...extra };
 }
 async function requestAssistantActions(actions, { source = 'offline', signal = null, context = {} } = {}) {
-  return assistantActionService.request(actions, { source, signal, context: assistantContext(context) });
+  return assistantActionService.request(actions, {
+    source,
+    signal,
+    context: assistantContext(context),
+  });
 }
 function assistantNotes(result) {
   if (result?.status !== 'executed') return [];
@@ -4534,6 +4803,9 @@ if (isApp) App.addListener('backButton', () => {
 
 // ---------- Başlangıç (Hızlı: Vela açılışta yüklenmez!) ----------
 goView('home');
+// Uygulama açılışı ve Piyasalar sekmesi aynı cache-aware otomatik tarama
+// akışını kullanır. loadScanCache taze kaydı döndürürse ağ isteği oluşmaz.
+ensureMarketsScan().catch((error) => showToast('Tarama başlatılamadı', error?.message || String(error)));
 refreshTape();
 refreshAiStatus();
 if (settings.mcp?.autoStart && settings.mcp?.url && settings.mcp?.token) {

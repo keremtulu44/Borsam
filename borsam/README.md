@@ -1,9 +1,9 @@
-# Borsam v7.7.0 (Build 18 / versionCode 18)
+# Borsam v7.7.0 (Build 20 / versionCode 20)
 
 BIST hisseleri, altın/gümüş ve döviz için grafik + çizim + yapay zekâ + hibrit MCP köprüsü asistanı.
 Kişisel kullanım için Android uygulaması (Capacitor).
 
-## v7.7.0 (Build 18 / versionCode 18)
+## v7.7.0 (Build 20 / versionCode 20)
 - **Veri zinciri:** Worker REST → TradingView → Yahoo → son iyi önbellek; ETag ve tek-uçan-istek birleştirme ile gereksiz ağ trafiği azaltılır.
 - **Bulut radar:** `scan_bist` presetleri, zaman dilimi ve filtreler Worker ile aynı eşikleri kullanır; yerel ve bulut önbellekleri ayrı tutulur.
 - **Bulut yedek:** İzleme listesi, alarmlar, son varlıklar, görünüm ayarları ve Pine kütüphanesi token/anahtar olmadan Worker'da saklanır; kaçırılmış alarmlar listelenir.

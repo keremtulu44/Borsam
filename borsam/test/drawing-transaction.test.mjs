@@ -256,3 +256,86 @@ test('TTL expiry during commit persistence rolls back instead of applying', asyn
   assert.equal(rollbackPersists, 1);
   assert.equal(restores, 1);
 });
+
+test('approved scope transition commits on target and rollback returns to request scope', async () => {
+  const request = 'BIST:THYAO#D';
+  const target = 'BIST:THYAO#240';
+  const documents = new Map([
+    [request, [{ id: 'old-d', type: 'box' }]],
+    [target, [{ id: 'old-240', type: 'box' }]],
+  ]);
+  let scope = request;
+  const persistCalls = [];
+  const activateScope = async (next) => { scope = next; };
+  const manager = new DrawingTransactionManager({
+    capture: async (scopeKey) => ({ scopeKey, drawings: structuredClone(documents.get(scopeKey)), owned: {} }),
+    restore: async (scopeKey, snapshot) => { documents.set(scopeKey, structuredClone(snapshot.drawings)); },
+    persist: async (scopeKey, payload) => { persistCalls.push({ scopeKey, rolledBack: Boolean(payload.rolledBack) }); },
+    getScope: () => scope,
+  });
+  const operations = [{ type: 'draw' }];
+  const options = {
+    scopeKey: target, requestScopeKey: request, returnScopeKey: request,
+    activateScope, source: 'manual', operations,
+  };
+  const applied = await manager.execute({
+    ...options,
+    apply: async () => {
+      documents.get(target).push({ id: 'new-240', type: 'box' });
+      return { ok: true, drawn: 1, rendered: 1 };
+    },
+  });
+  assert.equal(applied.status, 'applied');
+  assert.equal(scope, target, 'commit hedef kapsama kalmalı');
+  assert.equal(documents.get(target).length, 2);
+  assert.deepEqual(persistCalls.at(-1), { scopeKey: target, rolledBack: false });
+
+  documents.set(target, [{ id: 'old-240', type: 'box' }]);
+  scope = request;
+  persistCalls.length = 0;
+  await assert.rejects(() => manager.execute({
+    ...options,
+    apply: async () => {
+      documents.get(target).push({ id: 'partial', type: 'box' });
+      throw new Error('render failed');
+    },
+  }), /render failed/);
+  assert.equal(scope, request, 'rollback istek kapsamına dönmeli');
+  assert.deepEqual(documents.get(target), [{ id: 'old-240', type: 'box' }]);
+  assert.deepEqual(documents.get(request), [{ id: 'old-d', type: 'box' }]);
+  assert.deepEqual(persistCalls.at(-1), { scopeKey: target, rolledBack: true });
+});
+
+test('failed return to request scope keeps approved proposal applying', async () => {
+  const request = 'BIST:THYAO#D';
+  const target = 'BIST:THYAO#240';
+  const operations = [{ type: 'draw' }];
+  const draft = createProposal({
+    id: 'pr_return_error', source: 'mcp', operations,
+    symbol: 'BIST:THYAO', timeframe: '240', scopeKey: target, requestScopeKey: request, now: 1_000,
+  });
+  const waiting = requestApproval(draft, { now: 1_000 });
+  const approved = approveProposal(waiting, { now: 1_001, approvalHash: waiting.approvalHash });
+  let scope = request;
+  const manager = new DrawingTransactionManager({
+    now: () => 1_002,
+    capture: async (scopeKey) => ({ scopeKey, drawings: [], owned: {} }),
+    restore: async () => {},
+    persist: async () => {},
+    getScope: () => scope,
+  });
+  await assert.rejects(() => manager.execute({
+    scopeKey: target, requestScopeKey: request, returnScopeKey: request,
+    activateScope: async (next) => {
+      if (next === request) throw new Error('return scope unavailable');
+      scope = next;
+    },
+    source: 'mcp', proposal: approved, operations,
+    apply: async () => { throw new Error('render failed'); },
+  }), (error) => {
+    assert.equal(error.proposal.status, 'applying');
+    assert.match(error.restoreError.message, /return scope unavailable/);
+    return true;
+  });
+  assert.equal(scope, target, 'başarısız kapsam dönüşünde hedefte kalmak güvenli');
+});
