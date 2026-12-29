@@ -91,7 +91,7 @@ export class DrawCursor {
       svg.id = 'draw-trail';
       const pl = document.createElementNS(NS, 'polyline');
       pl.setAttribute('fill', 'none');
-      pl.setAttribute('stroke', '#818cf8');
+      pl.setAttribute('stroke', '#6f90b8');
       pl.setAttribute('stroke-width', '1.8');
       pl.setAttribute('stroke-dasharray', '4 3');
       pl.setAttribute('opacity', '.8');
@@ -106,7 +106,7 @@ export class DrawCursor {
       const d = document.createElement('div');
       d.id = 'draw-cursor';
       d.setAttribute('aria-hidden', 'true');
-      d.innerHTML = '<svg viewBox="0 0 24 24"><path d="M4 3l16 7.5-7 2-3.5 7z" fill="#818cf8" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>';
+      d.innerHTML = '<svg viewBox="0 0 24 24"><path d="M4 3l16 7.5-7 2-3.5 7z" fill="#6f90b8" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>';
       const t = document.createElement('span');
       t.className = 'dc-tag';
       t.hidden = true;

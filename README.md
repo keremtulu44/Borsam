@@ -10,6 +10,7 @@ Bu klasör, **Borsam v7.7.0** (build 20, şema `2026-12-26.v7`) için **7/24 ça
 - **Analiz ve tarama:** `get_full_analysis`, skor kartı, destek/direnç ve `scan_bist` ortak 220 barlık temiz seri ve `full-v2` skor profilini kullanır. Tarama zaman dilimi, preset eşikleri ve filtre sınırları yanıtta açıklanır.
 - **Kullanıcı durumu ve alarmlar:** İzleme listesi, alarmlar, son varlıklar, görünüm ayarları ve Pine kütüphanesi token/anahtar içermeden Worker Durable Object'te yedeklenir; kaçırılmış alarm olayları ayrı uçtan okunabilir.
 - **Sürüm kimliği:** Worker ve uygulama `7.7.0`, build `20`, şema `2026-12-26.v7`; kök ve uygulama `package-lock.json` dosyaları da aynı sürümü taşır.
+- **Görsel & deneyim paketi (27.12.2026):** Grafik motoru artık gerçekten tembel yükleniyor — açılış JS paketi **4.33 MB → 0.45 MB** (gzip 1.19 MB → 0.15 MB); Vela + Pine tek seferde yalnız grafik ilk açıldığında geliyor. Grafik açılırken boş siyah alan yerine iskelet + durum metni gösteriliyor. Çizim paletindeki 79 aracın artık kendi/grubunun ikonu var (önceden hepsi aynı çizgi ikonuydu). Tema token'ları düzeltildi (`--border`, `--gold`, `--r-*`), açık tema altın vurgusu WCAG AA'ya çekildi, canlı fiyat rakamları `tabular-nums` ile titremiyor. Ana ekran nabız kartları 60 sn'lik yenilemede DOM'u yeniden kurmuyor (odak/kaydırma korunuyor), sparkline'larda gradyan alan dolgusu ve skor halkasında çizim animasyonu var, bildirimler sıralı toast kuyruğuna alındı, alarm tetiklendiğinde üstte kalıcı uyarı bandı + titreşim gösteriliyor. Ayarlar → Görünüm'e **"Açılışta tarama"** anahtarı eklendi (kapalıyken açılışta hiç ağ isteği yapılmaz).
 - **REST/MCP guard birliği (27.12.2026):** `/api/scan/*`, `/api/phone/command` ve araç tabanlı `borsam://bist30`/`borsam://watchlist` resource okumaları artık doğrudan `scanBist`/ham Relay yerine `runTool` akışını kullanır. Bütçe, dedupe, döngü, approval/proposal ve ortak hata/meta zarfı her yüzeyde de aynıdır; telefon ucu ve watchlist resource'u yalnız tam token + MCP telefon grubu komutlarını kabul eder. Yeni regression: `test/rest-guards.test.mjs`.
 
 ## 26.12.2026 v7.5.1 Sürümü (Dış test bulguları: çizim iddiası = ölçülen nesne sayısı)
@@ -135,7 +136,13 @@ curl https://borsam-mcp.SENINADIN.workers.dev/contract.json   # ajan sözleşmes
 curl https://borsam-mcp.SENINADIN.workers.dev/skill.md        # skill paketi (ne zaman + protokol + tarifler)
 ```
 
-Yerel testler: kök `npm test`; uygulama testleri için `cd borsam && npm test`.
+Yerel testler: kök `npm test` (129 test); uygulama testleri için `cd borsam && npm ci && npm test` (304 test: 302 pass + 2 canvas skip).
+
+Uygulama paketi dört ek kapı içerir:
+- `test/ux-visual.test.mjs` — tembel grafik motoru, tema token/kontrast (WCAG tablosu), yeni görsel kimlik (mor-indigo yerine mürekkep + altın + çelik mavisi), iskelet, toast kuyruğu, alarm bandı, çizim HUD’u, **40/44px dokunma hedefi**, **10.5px yazı tabanı**, `#dock` tek `z-index` ve HUD genişlik sınırı gibi statik sözleşmeler.
+- `test/drawing-edit.test.mjs` — çizim düzenleme çekirdeği: z-sırasına göre isabet, mum seviyesine mıknatıs, klavye adımı, değişiklik özeti, kopya/katman ve grup kuralları (saf fonksiyon testleri).
+- `test/app-smoke.test.mjs` — `happy-dom` üzerinde uygulamayı **gerçekten yükleyip** ana ekranı, görünüm geçişlerini, tembel Vela yüklemesini ve yeni görsel bileşenleri çalıştırır.
+- `test/drawing-style-ui-events.test.mjs` / `test/touch-drawings.test.mjs` — panel olayları (draft → Uygula, güvenli kapatma) ve dokunmatik katmanın seç/sürükle/büyüt sözleşmesi.
 
 ## APK İmza Kimliği (Signing) — KALICI KURAL
 

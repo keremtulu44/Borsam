@@ -57,8 +57,13 @@ test('touch drawing drag and handle resize commit through the public update API'
   assert.equal(dragged.updates.length, 1);
   assert.notDeepEqual(dragged.drawings[0].anchors, [{ time: 0, price: 0 }, { time: 100, price: 100 }]);
 
+  // Tutamaçlar artık yalnız seçili nesnede görünür: önce dokun(seç), sonra tutamaçtan büyüt.
   const resized = harness();
-  resized.touch.pointerDownAt(0, 0, { pointerType: 'mouse' });
+  assert.equal(resized.touch.pointerDownAt(0, 0, { pointerType: 'mouse' }), true);
+  assert.equal(resized.touch.gesture.kind, 'drag');
+  assert.deepEqual(resized.touch.selectedIds, [String(resized.drawings[0].id)]);
+  resized.touch.pointerUpAt(0, 0, { pointerType: 'mouse' });
+  assert.equal(resized.touch.pointerDownAt(0, 0, { pointerType: 'mouse' }), true);
   assert.equal(resized.touch.gesture.kind, 'resize');
   resized.touch.pointerMoveAt(10, 15, { pointerType: 'mouse' });
   resized.touch.pointerUpAt(10, 15, { pointerType: 'mouse' });
@@ -67,11 +72,16 @@ test('touch drawing drag and handle resize commit through the public update API'
 });
 
 test('locked drawings can be selected but cannot be dragged or resized', () => {
-  const { touch, drawings, updates, selected } = harness({ locked: true });
+  const { touch, drawings, updates, selections } = harness({ locked: true });
   const before = structuredClone(drawings[0]);
+  const notices = [];
+  touch.onNotice = (kind, message) => notices.push({ kind, message });
   assert.equal(touch.pointerDownAt(50, 50, { pointerType: 'mouse' }), false);
   assert.equal(touch.gesture, null);
-  assert.deepEqual(selected, [String(before.id)]);
+  assert.deepEqual(touch.selectedIds, [String(before.id)]);
+  assert.deepEqual(selections.at(-1), [String(before.id)]);
+  // Sessiz kalmak yerine neden taşınamadığı açıklanır.
+  assert.equal(notices.at(-1)?.kind, 'locked');
   touch.pointerMoveAt(70, 80, { pointerType: 'mouse' });
   touch.pointerUpAt(70, 80, { pointerType: 'mouse' });
   assert.deepEqual(drawings[0], before);
