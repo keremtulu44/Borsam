@@ -4837,6 +4837,7 @@ function showSettings() {
         segBtn(settings.mcp.permission, v, t, () => {
           settings.mcp.permission = v; save('settings', settings); mcpBridge.pushState(); showSettings();
         }))),
+      el('p', { className: 'set-hint', textContent: MCP_PROFILE_HINT[settings.mcp.permission] ?? '' }),
       el('label', { className: 'mcp-check' }, mcpAuto, el('span', { textContent: 'Uygulama açılınca otomatik bağlan' })),
       el('div', { className: 'acts' }, mcpToggle),
       el('div', { className: 'mcp-copy-row' },
@@ -5054,6 +5055,12 @@ async function showAnalysis() {
 $('btn-hub-analysis')?.addEventListener('click', () => showAnalysis().catch((e) => showToast('Analiz hatası', e.message)));
 
 // ---------- Ajan Konsolu (v7.5.0) ----------
+// v7.9: izin profillerinin ne anlama geldiği Ayarlar'da açıkça yazılır (onay davranışı profille değişir).
+const MCP_PROFILE_HINT = {
+  readonly: 'Salt Okunur: ajan yalnız veri okur; grafiğe dokunamaz.',
+  chart_alert: 'Grafik & Alarm: ajan varlık/zaman dilimi/görünümü kendisi değiştirir; çizim, silme ve ayar değişiklikleri için onay kartı çıkar.',
+  full: 'Tam Kontrol: ajan onay beklemeden çizer, siler, indikatör/replay kullanır. Yalnız kendi cihazında, tek kullanıcı için.',
+};
 // MCP'yi kullanan ajanın ne yaptığını şeffaf gösterir: bağlantı, RTT/saat sapması, izin profili,
 // araç çağrıları (süre + hata kodu + çizim doğrulaması), guardrail olayları ve oturum özeti.
 let agentConsoleTimer = null;

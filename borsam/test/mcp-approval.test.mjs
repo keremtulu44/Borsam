@@ -34,7 +34,10 @@ test('MCP fallback scope canonicalizes short BIST and FX symbols', () => {
   assert.equal(legacy.currentScopeKey(), 'FX:USDTRY#D');
 });
 
-test('full permission never bypasses user approval for MCP mutations', async () => {
+// v7.9 onay politikası: Tam Kontrol (full) profili ajanın kendi başına uygulaması
+// demektir; onay kartı açılmaz. Gezinme komutları (hisse/zaman dilimi) ise tüm
+// profillerde onay istemez — yalnızca gerçek mutasyonlar onay kartına düşer.
+test('Tam Kontrol (full): ajan mutation komutunu onay beklemeden uygular', async () => {
   let calls = 0;
   let proposalCards = 0;
   const { client, ws } = makeClient({
@@ -46,15 +49,37 @@ test('full permission never bypasses user approval for MCP mutations', async () 
   });
   await client.handleMessage(ws, JSON.stringify({ type: 'capabilities', approvalProtocol: APPROVAL_PROTOCOL_VERSION }));
   await client.handleMessage(ws, command());
-  assert.equal(calls, 0, 'full yetki handler onayını bypass edemez');
-  assert.equal(proposalCards, 1);
-  assert.equal(client.listProposals().length, 1);
+  assert.equal(calls, 1, 'Tam Kontrol profilinde komut doğrudan çalışmalı');
+  assert.equal(proposalCards, 0, 'onay kartı açılmamalı');
+  assert.equal(client.listProposals().length, 0);
   assert.equal(ws.sent[0].ok, true);
-  assert.equal(ws.sent[0].result.status, 'approval_required');
-  assert.equal(ws.sent[0].result.mutationApplied, false);
-  const applied = await client.approveProposal(ws.sent[0].result.proposalId, { scopeKey: 'BIST:THYAO#D' });
-  assert.equal(applied.status, 'applied');
-  assert.equal(calls, 1);
+  assert.equal(ws.sent[0].result.drawn, 1);
+});
+
+test('gezinme: open_asset / set_viewport hiçbir profilde onay kartı açmaz', async () => {
+  for (const permission of ['chart_alert', 'readonly', 'full']) {
+    let proposalCards = 0;
+    let applied = 0;
+    const handlers = {
+      open_asset: async (p) => { applied += 1; return { ok: true, symbol: p.symbol, timeframe: p.timeframe ?? 'D', timeframeApplied: true }; },
+      set_viewport: async () => { applied += 1; return { ok: true }; },
+    };
+    const { client, ws } = makeClient(handlers, {
+      getConfig: () => ({ permission }),
+      onProposal: () => { proposalCards += 1; },
+    });
+    await client.handleMessage(ws, JSON.stringify({ type: 'cmd', id: 'nav1', method: 'open_asset', params: { symbol: 'BIST:THYAO', timeframe: '15' } }));
+    const navAllowed = permission !== 'readonly';
+    if (navAllowed) {
+      assert.equal(proposalCards, 0, `${permission}: open_asset onay istememeli`);
+      assert.equal(applied, 1, `${permission}: open_asset doğrudan uygulanmalı`);
+      assert.equal(ws.sent.at(-1).ok, true);
+      assert.equal(ws.sent.at(-1).result.timeframeApplied, true);
+    } else {
+      assert.equal(ws.sent.at(-1).ok, false, 'salt okunur profilde gezinme reddedilmeli');
+      assert.equal(applied, 0);
+    }
+  }
 });
 
 test('full profile still fails closed for an unknown MCP method', async () => {

@@ -1,11 +1,12 @@
 // Borsam MCP Worker & Android App sürüm / şema / derleme meta verisi (P3).
-export const APP_VERSION = '7.7.0';
-export const WORKER_VERSION = '7.7.0';
-export const APP_BUILD = 20;
+export const APP_VERSION = '7.9.0';
+export const WORKER_VERSION = '7.9.0';
+export const APP_BUILD = 22;
 export const SCHEMA_VERSION = '2026-12-26.v7';
 export const MIN_COMPAT_APP_VERSION = '7.0';
 
 export const RELEASE_NOTES = {
+  v79: 'Tam kontrol: open_asset/set_viewport gezinme komutu sayılır (onay kartı açmaz, tüm profillerde geçer); Tam Kontrol (full) profili mutating komutları onay beklemeden uygular. requiresApproval() shared sözleşmede; çizim/silme yalnız readonly ve chart_alert profillerinde onaya düşer.',
   v77: 'Veri zinciri + TV beslemesi: /api/candles ETag (304), /api/tv/quote (TradingView tarayıcı kotası) ve /api/tv/candles (TV_CHARTDATA_URL yapılandırmasıyla; yoksa 503 tv_not_configured). Kullanıcı durumu yedeği /api/user-state (PUT yalnız tam token, DO depolama) ve kaçırılmış alarmlar /api/alarms/events + ack; DO alarmı BIST seansında yedek alarmları tarar.',
   v77approval: 'P0 async approval: 40 araç + get_proposal_status, correlated proposal/result kanalı, TTL/socket fail-closed davranışı ve kısmi sonuç etiketleri. Tüm izin profillerinde mutating komutlar kullanıcı onayı olmadan handler çalıştırmaz; full/Tam Kontrol profili de bypass sağlamaz. CONTRACT_VERSION 2026-12-27.1; browser/Android runtime ve Pine ticari dağıtım gate’i ayrıca doğrulanmalı.',
   v76: 'MCP Özgürlük Paketi (39 araç): göz (get_chart_state/set_viewport), replay (manage_replay), indikatör yönetimi (manage_indicators), Pine koşumu (run_pine/get_pine_output), üç test yöntemi (Pine backtest / replay adım adım / test_signal), derin veri penceresi + asOf geçmişte analiz, measure/highlight sketch türleri ve get_confluence kesişim haritası. Ajan sözleşmesi 2026-12-26.a4; telefon bütçesi 90/dk. Ajan öğeleri kalıcı + "Ajan" rozetli, açılışta pasif.',
@@ -21,6 +22,19 @@ export const RELEASE_NOTES = {
 };
 
 export const CHANGELOG = [
+  {
+    version: '7.9.0',
+    build: APP_BUILD,
+    schemaVersion: SCHEMA_VERSION,
+    date: '2026-12-29',
+    summary: 'Tam kontrol: ajan hisse/zaman dilimi/görünümü kendisi değiştirir; Tam Kontrol profilinde onay kartı yok. Görsel kontrol düzeltmeleri.',
+    changes: [
+      'ONAY POLİTİKASI: open_asset ve set_viewport artık gezinme (navigation) komutudur — kayıtlı veriye dokunmaz, hiçbir izin profilinde onay kartı açmaz. Ajan tek çağrıda varlık + zaman dilimi değiştirip devam eder.',
+      'TAM KONTROL: full profilinde draw_layer/draw_custom_sketch/delete_drawings/clear_drawings/undo_drawing/manage_indicators/manage_replay/run_pine/manage_alerts/toggle_watchlist onay beklemeden uygulanır. readonly ve chart_alert profillerinde mutasyonlar approval_required döndürmeye devam eder (fail-closed davranış ve bilinmeyen metot reddi korunur).',
+      'UYGULAMA İÇİ ASİSTAN: symbol/asset/timeframe/viewport eylemleri gezinme sayılır ve onay kartı açmadan uygulanır; çizim/silme/indikatör eylemleri onay ister.',
+      'GÖRSEL KONTROL: koyu temada --down 4.42 → 5.24 (AA), açık tema CTA gradyanı 4.25 → 5.36/7.56; mor gölge kalıntıları tokenlara bağlandı; grafik analiz paleti (destek/direnç, OB, FVG, trend, fib) mat tonlara çekildi; dokunmatik hedefler 40/44 px; 10.5 px yazı tabanı; ölü #dock z-index kaldırıldı; seçim çubuğu 360 px ekranda taşmıyor ve sohbet panelinin altında kalıyor.',
+    ],
+  },
   {
     version: '7.7.0',
     build: APP_BUILD,

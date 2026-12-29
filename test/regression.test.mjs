@@ -6,6 +6,7 @@ import { MCP_TOOLS } from '../src/mcp.js';
 import { ANALYSIS_LIMIT, barCloseAt } from '../src/market.js';
 import { facts, bollinger, cleanTail, zoneSet } from '../src/lib/analysis.js';
 import { normalizeSketch } from '../borsam/src/draw.js';
+import { APP_VERSION, WORKER_VERSION, APP_BUILD } from '../src/lib/version.js';
 
 const TOKEN = 'secret-full-123';
 const RO = 'secret-ro-456';
@@ -133,9 +134,9 @@ test('F2: /health configured:true + doğru kod; configured:false ise 503', async
   const d = await ok.json();
   assert.equal(d.ok, true);
   assert.equal(d.configured, true);
-  assert.equal(d.version, '7.7.0');
-  assert.equal(d.appVersion, '7.7.0');
-  assert.equal(d.build, 20);
+  assert.equal(d.version, WORKER_VERSION);
+  assert.equal(d.appVersion, APP_VERSION);
+  assert.equal(d.build, APP_BUILD);
   assert.ok(d.schemaVersion && d.changelog);
 
   const noCfg = makeEnv({ configured: false });

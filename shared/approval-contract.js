@@ -17,14 +17,23 @@ const READ_ONLY_METHODS = new Set([
   'get_pine_output', 'list_drawings',
 ]);
 const MUTATING_METHODS = new Set([
-  'open_asset', 'draw_layer', 'draw_custom_sketch', 'clear_drawings',
-  'delete_drawings', 'undo_drawing', 'set_viewport', 'manage_replay',
+  'draw_layer', 'draw_custom_sketch', 'clear_drawings',
+  'delete_drawings', 'undo_drawing', 'manage_replay',
   'manage_indicators', 'run_pine', 'toggle_watchlist', 'manage_alerts',
 ]);
+// v7.9: GÖRÜNÜM komutları veri değiştirmez, tek dokunuşla geri alınır (hisse/zaman
+// dilimi değiştirmek kayıtlı veriye dokunmaz). Onay kartı istemezler; aksi halde
+// ajan her varlık/zaman dilimi geçişinde kullanıcıyı bekletiyordu.
+const NAVIGATION_METHODS = new Set(['open_asset', 'set_viewport']);
+// Tam Kontrol profili: izin verilen tüm komutları ajan kendisi uygular.
+export const APPROVAL_BYPASS_PROFILE = 'full';
 const READ_ONLY_ACTION_TYPES = new Set([
   'market_summary', 'scorecard', 'bulk_summary', 'mtf', 'ask', 'quote',
   'candles', 'scan', 'analysis', 'chart_state', 'list_drawings',
 ]);
+// v7.9: uygulama içi asistanın "hisse/zaman dilimi/görünüm değiştir" eylemleri de
+// gezinmedir: kayıtlı veriye dokunmaz, onay kartı açmadan uygulanır.
+const NAVIGATION_ACTION_TYPES = new Set(['symbol', 'asset', 'timeframe', 'viewport']);
 const MUTATING_ACTION_TYPES = new Set([
   'draw', 'sketch', 'erase', 'clear', 'level', 'style', 'visibility', 'lock', 'zorder', 'reorder', 'group', 'ungroup', 'delete', 'indicator', 'remove_indicator',
   'symbol', 'asset', 'timeframe', 'pine', 'watch', 'watchlist', 'alert',
@@ -85,6 +94,7 @@ function methodOperation(method, params = {}) {
   if (name === 'manage_replay' && action === 'state') return { mutating: false, kind: 'replay_read', method: name };
   if (name === 'capture_chart_image' && !params?.applyViewport) return { mutating: false, kind: 'frame_read', method: name };
   if (READ_ONLY_METHODS.has(name)) return { mutating: false, kind: 'device_read', method: name };
+  if (NAVIGATION_METHODS.has(name)) return { mutating: false, kind: 'navigation', method: name };
   if (MUTATING_METHODS.has(name)) {
     const kind = name.startsWith('draw') || ['clear_drawings', 'delete_drawings', 'undo_drawing'].includes(name)
       ? 'drawing' : name === 'run_pine' ? 'pine' : name === 'manage_alerts' ? 'alert'
@@ -105,6 +115,7 @@ export function classifyOperation(operation = {}) {
   }
   const type = String(operation?.type ?? operation?.kind ?? '').trim().toLowerCase();
   if (READ_ONLY_ACTION_TYPES.has(type)) return { mutating: false, kind: type || 'read', type };
+  if (NAVIGATION_ACTION_TYPES.has(type)) return { mutating: false, kind: 'navigation', type };
   if (MUTATING_ACTION_TYPES.has(type)) {
     const kind = ['draw', 'sketch', 'erase', 'clear', 'level', 'style', 'visibility', 'lock', 'zorder', 'reorder', 'group', 'ungroup', 'delete'].includes(type) ? 'drawing'
       : ['indicator', 'remove_indicator'].includes(type) ? 'indicator'
@@ -114,6 +125,19 @@ export function classifyOperation(operation = {}) {
     return { mutating: true, kind, type, reason: 'ai_mutating_action' };
   }
   return { mutating: true, kind: 'unknown', type, reason: 'unknown_operation' };
+}
+
+/**
+ * Onay gerekiyor mu? (profil + sınıflandırma)
+ * - `full` (Tam Kontrol): ajan, izinli her komutu kullanıcı onayı beklemeden uygular.
+ * - `readonly` / `chart_alert`: yalnızca gerçek mutasyonlar onay kartına düşer;
+ *   gezinme (open_asset / set_viewport) onay istemez.
+ * Bilinmeyen metodun sınıflandırması mutating olduğu için fail-closed kalır.
+ */
+export function requiresApproval({ permission = 'chart_alert', method = '', params = {}, operation = null } = {}) {
+  const operationInfo = operation ?? classifyOperation({ method, params });
+  if (!operationInfo?.mutating) return false;
+  return permission !== APPROVAL_BYPASS_PROFILE;
 }
 
 export function classifyOperations(operations = []) {
