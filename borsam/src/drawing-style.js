@@ -7,6 +7,7 @@ import {
   ownerOf,
   patchDrawingSpec,
 } from './drawing-model.js';
+import { toolIconPath, toolLabel } from './drawing-icons.js';
 
 export const STYLE_PRESETS = Object.freeze({
   destek: { lineColor: '#22c55e', fillColor: '#22c55e', fillOpacity: 0.18, lineWidth: 1.5, lineStyle: 'solid' },
@@ -223,10 +224,14 @@ export function objectTreeRows(drawings = [], groups = []) {
       : owner === 'mcp' ? 'MCP'
         : ['ai', 'assistant', 'agent'].includes(owner) ? 'AI'
           : owner === 'preview' ? 'Önizleme' : 'Kullanıcı';
+    const type = drawing?.type ?? drawing?.kind ?? 'unknown';
     return {
       id,
-      type: drawing?.type ?? drawing?.kind ?? 'unknown',
-      label: drawing?.text?.value || drawing?.label || drawing?.type || 'Çizim',
+      type,
+      typeLabel: toolLabel(type),
+      icon: toolIconPath(type),
+      label: drawing?.text?.value || drawing?.label || toolLabel(type),
+      color: normalizeColor(drawing?.style?.lineColor ?? drawing?.style?.fillColor ?? null, null) ?? null,
       owner,
       ownerLabel,
       visible: drawing?.visible !== false,

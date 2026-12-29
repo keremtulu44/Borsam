@@ -3,6 +3,9 @@ import { el } from './ui-helpers.js';
 import {
   applyStylePatch, objectTreeRows, presetStyle, STYLE_PRESETS,
 } from './drawing-style.js';
+import {
+  groupHidden, groupMembers, renameGroup as renameGroupList, removeGroups, summarizeEdits,
+} from './drawing-edit.js';
 import { DrawingPreview } from './drawing-preview.js';
 import { patchDrawingSpec } from './drawing-model.js';
 import { DRAWING_TEMPLATE_NAME_MAX, normalizeDrawingTemplates, templateSettings } from './drawing-template-store.js';
@@ -53,6 +56,7 @@ export class DrawingStyleController {
     selectDrawing = null, preview = null, capabilities = {}, onChange = null,
     getScopeKey = null, getTemplates = () => [], saveTemplate = null,
     deleteTemplate = null, getTheme = () => 'dark', onTheme = null,
+    duplicate = null,
     source = 'manual', proposal = null, assertAllowed = null,
     idFactory = () => `group_${Date.now().toString(36)}`,
   } = {}) {
@@ -73,6 +77,7 @@ export class DrawingStyleController {
     this.deleteTemplateCallback = deleteTemplate;
     this.getTheme = getTheme;
     this.onTheme = onTheme;
+    this.duplicate = duplicate;
     this.source = source;
     this.proposal = proposal;
     this.assertAllowed = assertAllowed;
@@ -96,7 +101,20 @@ export class DrawingStyleController {
 
   rows() {
     return objectTreeRows(this.getDrawings(), this.getGroups?.() ?? [])
-      .map((row) => ({ ...row, selected: this.selectedIds.includes(row.id) }));
+      .map((row) => ({
+        ...row,
+        selected: this.selectedIds.includes(row.id),
+        // Grup başlığı göz düğmesi: grubun tamamı gizliyse "göster" sunulur.
+        groupHidden: row.groupId ? groupHidden(row.groupId, this.getGroups?.() ?? [], this.getDrawings()) : false,
+      }));
+  }
+
+  /** Panelin "Uygula (n)" sayacı: kaç nesnede, hangi alanlar değişti. */
+  changeSummary() {
+    const pairs = this.selectedIds.map((id) => ({
+      before: this.originals.get(id), after: this.drafts.get(id),
+    }));
+    return summarizeEdits(pairs);
   }
 
   _drawing(id) {
@@ -531,6 +549,75 @@ export class DrawingStyleController {
     return { ...result, warning: 'Grup çıkarma transaction ile kaydedildi; Vela setGroups native drawing undo history’sine girmez.' };
   }
 
+  /** Bir veya çok nesneyi tek işlemde görünür/gizli yapar. */
+  async setVisibleMany(ids = [], visible = true) {
+    const list = [...new Set(asArray(ids).map(idOf).filter(Boolean))]
+      .filter((id) => { const drawing = this._drawing(id); return drawing && !drawing.locked; });
+    if (!list.length) throw makeError('Görünürlüğü değiştirilecek (kilitsiz) nesne yok.', 'selection_required');
+    if (this.dirty) throw makeError('Önce draft’i Uygula veya Vazgeç.', 'draft_pending');
+    const patches = list.map((id) => ({ id, patch: { visible: Boolean(visible) } }));
+    return this._objectTransaction(
+      patches.map((item) => ({ type: 'visibility', ...item })),
+      () => this._applyPatches(patches),
+    );
+  }
+
+  async setLockedMany(ids = [], locked = true) {
+    const list = [...new Set(asArray(ids).map(idOf).filter(Boolean))]
+      .filter((id) => this._drawing(id));
+    if (!list.length) throw makeError('Kilitlenecek nesne yok.', 'selection_required');
+    if (this.dirty) throw makeError('Önce draft’i Uygula veya Vazgeç.', 'draft_pending');
+    const patches = list.map((id) => ({ id, patch: { locked: Boolean(locked) } }));
+    return this._objectTransaction(
+      patches.map((item) => ({ type: 'lock', ...item })),
+      () => this._applyPatches(patches),
+    );
+  }
+
+  /** Kopyalama adapter'ı (chart.drawings.add) main.js'ten enjekte edilir. */
+  async duplicateSelected(ids = this.selectedIds) {
+    const list = [...new Set(asArray(ids).map(idOf).filter(Boolean))];
+    if (!list.length) throw makeError('Kopyalanacak nesne seç.', 'selection_required');
+    if (typeof this.duplicate !== 'function') throw makeError('Kopyalama API’sı hazır değil.', 'duplicate_unsupported');
+    for (const id of list) this._assertObjectAllowed(id, 'edit');
+    let createdIds = [];
+    const result = await this._objectTransaction([{ type: 'duplicate', ids: list }], async () => {
+      createdIds = asArray(await this.duplicate(list)).map(idOf).filter(Boolean);
+      return { ok: true, createdIds };
+    });
+    if (createdIds.length) {
+      try { this.selectMany(createdIds); } catch { /* seçim yeni kimliklere geçemezse işlem yine geçerli */ }
+    }
+    return { ...(result ?? {}), createdIds };
+  }
+
+  /** Grup adını değiştir (transaction + kalıcılık aynı kapıdan). */
+  async renameGroup(groupId, name) {
+    const clean = String(name ?? '').trim();
+    if (!clean) throw makeError('Grup adı gerekli.', 'group_name_required');
+    if (!this.setGroups) throw makeError('Drawing grup API’sı hazır değil.', 'groups_unsupported');
+    const groups = renameGroupList(this.getGroups?.() ?? [], groupId, clean);
+    return this._objectTransaction([{ type: 'group', id: groupId, name: clean }], async () => {
+      await this.setGroups(groups);
+      return { ok: true, groups };
+    });
+  }
+
+  /** Grubu çöz: nesneler silinmez, yalnız grup bağı kalkar. */
+  async deleteGroup(groupId) {
+    if (!this.setGroups) throw makeError('Drawing grup API’sı hazır değil.', 'groups_unsupported');
+    const groups = removeGroups(this.getGroups?.() ?? [], [groupId]);
+    return this._objectTransaction([{ type: 'ungroup', groupId }], async () => {
+      await this.setGroups(groups);
+      return { ok: true, groups };
+    });
+  }
+
+  groupRows(groupId) {
+    const ids = new Set(groupMembers(this.getGroups?.() ?? [], groupId));
+    return this.rows().filter((row) => ids.has(row.id));
+  }
+
   templates() {
     return normalizeDrawingTemplates(this.getTemplates?.() ?? []);
   }
@@ -652,38 +739,96 @@ export function mountDrawingStyleUI(container, controller, { onClose = null, onT
     } else previewHandle = { kind: 'timer', id: globalThis.setTimeout(run, 16) };
   };
 
+  const TREE_ICONS = {
+    eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6',
+    eyeoff: 'M3 3l18 18M2 12s4-7 10-7c2 0 4 .6 5.4 1.4M12 19c-6 0-10-7-10-7s1.4-2.4 3.6-4.2',
+    lock: 'M7 11V8a5 5 0 0 1 10 0v3M5 11h14v9H5z',
+    unlock: 'M7 11V8a5 5 0 0 1 9-3M5 11h14v9H5z',
+    front: 'M12 3 4 7l8 4 8-4zM4 12l8 4 8-4M4 17l8 4 8-4',
+    back: 'M4 7l8-4 8 4-8 4zM4 12l8 4 8-4',
+    copy: 'M9 9h11v11H9zM4 15V4h11',
+    trash: 'M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14',
+    edit: 'M4 20h4L20 8l-4-4L4 16z',
+  };
+  const iconButton = (icon, label, onClick, className = 'icon-btn') => {
+    const button = el('button', { type: 'button', className, ariaLabel: label });
+    button.setAttribute('aria-label', label);
+    button.title = label;
+    try {
+      button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="${TREE_ICONS[icon] ?? TREE_ICONS.edit}"/></svg>`;
+    } catch { button.textContent = label; }
+    button.onclick = (event) => { event?.stopPropagation?.(); onClick(); };
+    return button;
+  };
+  const collapsedGroups = new Set();
   const renderTree = () => {
     const rows = controller.rows();
-    tree.replaceChildren(...rows.map((row) => {
-      const rowEl = el('div', { className: `object-tree-item ${row.selected ? 'selected' : ''}`, role: 'listitem' });
-      const select = el('button', {
-        type: 'button', className: 'row object-tree-row',
-        textContent: `${row.label} · ${row.type} · ${row.ownerLabel}${row.groupName ? ` · ${row.groupName}` : ''}`,
-      });
-      aria(select, 'aria-pressed', row.selected);
-      aria(select, 'aria-label', `${row.label}, sahip ${row.ownerLabel}, ${row.visible ? 'görünür' : 'gizli'}, ${row.locked ? 'kilitli' : 'kilitsiz'}`);
-      select.onclick = () => {
-        try { cancelScheduledPreview(); controller.select(row.id); setTab('style'); renderStyle(); }
-        catch (error) { state.textContent = error.message; }
-      };
+    const groupIds = [...new Set(rows.map((row) => row.groupId).filter(Boolean))];
+    const looseRows = rows.filter((row) => !row.groupId);
+    const nodes = [];
+    for (const groupId of groupIds) {
+      const members = rows.filter((row) => row.groupId === groupId);
+      const name = members[0]?.groupName ?? 'Grup';
+      const hidden = members.every((row) => !row.visible);
+      const collapsed = collapsedGroups.has(groupId);
+      const header = el('div', { className: 'object-tree-group' },
+        iconButton(collapsed ? 'back' : 'front', collapsed ? 'Grubu aç' : 'Grubu daralt', () => {
+          if (collapsed) collapsedGroups.delete(groupId); else collapsedGroups.add(groupId);
+          try { renderTree(); } catch { /* yoksay */ }
+        }, 'icon-btn ghost'),
+        el('strong', { className: 'grow', textContent: name }),
+        el('span', { className: 's-badge', textContent: `${members.length}` }),
+        iconButton(hidden ? 'eyeoff' : 'eye', hidden ? 'Grubu göster' : 'Grubu gizle', () => runObject(() => controller.setVisibleMany(members.map((row) => row.id), hidden))),
+        iconButton('edit', 'Grubu yeniden adlandır', () => {
+          const input = el('input', { type: 'text', value: name, maxlength: '80', placeholder: 'Grup adı', ariaLabel: 'Grup adı' });
+          header.replaceChildren(input, actionButton('Kaydet', () => runObject(() => controller.renameGroup(groupId, input.value))),
+            actionButton('Vazgeç', () => renderTree()));
+          input.focus?.();
+        }),
+        iconButton('trash', 'Grubu çöz (nesneler kalır)', () => runObject(() => controller.deleteGroup(groupId))));
+      nodes.push(header);
+      if (!collapsed) for (const row of members) nodes.push(rowNode(row));
+    }
+    for (const row of looseRows) nodes.push(rowNode(row));
+    tree.replaceChildren(...nodes);
+    if (!rows.length) tree.append(el('p', { className: 'note', textContent: 'Grafikte çizim nesnesi yok.' }));
+
+    function rowNode(row) {
+      const item = el('div', { className: `object-tree-item${row.selected ? ' selected' : ''}`, role: 'listitem' });
+      const swatch = el('span', { className: 'object-tree-swatch', ariaLabel: row.color ? 'Çizgi rengi' : 'Renk yok' });
+      if (row.color) swatch.style.background = row.color; else swatch.dataset.empty = '1';
       const check = el('input', { type: 'checkbox', checked: row.selected, ariaLabel: `${row.label} seçimini çoklu seç` });
-      aria(check, 'aria-label', `${row.label} seçimini çoklu seç`);
       check.onchange = () => {
         try { cancelScheduledPreview(); controller.select(row.id, { additive: true }); renderTree(); }
         catch (error) { state.textContent = error.message; }
       };
-      const badges = el('span', { className: 's-badge', textContent: `${row.visible ? 'GÖR' : 'GİZL'} · ${row.locked ? 'KİLİT' : 'AÇIK'} · ${row.zIndex}` });
-      rowEl.append(check, select, badges);
+      const select = el('button', { type: 'button', className: 'row object-tree-row' });
+      aria(select, 'aria-pressed', row.selected);
+      aria(select, 'aria-label', `${row.label}, ${row.typeLabel}, sahip ${row.ownerLabel}, ${row.visible ? 'görünür' : 'gizli'}, ${row.locked ? 'kilitli' : 'kilitsiz'}`);
+      const iconWrap = el('span', { className: 'object-tree-icon' });
+      try { iconWrap.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="${row.icon}"/></svg>`; } catch { /* ikon süslemesi */ }
+      select.append(iconWrap, el('span', { className: 'object-tree-text' },
+        el('strong', { textContent: row.label }),
+        el('small', { textContent: `${row.typeLabel} · ${row.ownerLabel} · z${row.zIndex}${row.groupName ? ` · ${row.groupName}` : ''}` })));
+      select.onclick = (event) => {
+        try {
+          cancelScheduledPreview();
+          controller.select(row.id, { additive: Boolean(event?.ctrlKey || event?.metaKey) });
+          setTab('style');
+          renderStyle();
+          renderTree();
+        } catch (error) { state.textContent = error.message; }
+      };
       const actions = el('div', { className: 'object-tree-actions' },
-        actionButton(row.visible ? 'Gizle' : 'Göster', () => runObject(() => controller.toggleVisible(row.id))),
-        actionButton(row.locked ? 'Kilidi aç' : 'Kilitle', () => runObject(() => controller.toggleLocked(row.id))),
-        actionButton('Öne', () => runObject(() => controller.reorder(row.id, 'front'))),
-        actionButton('Arkaya', () => runObject(() => controller.reorder(row.id, 'back'))),
-        actionButton('Sil', () => runObject(() => controller.deleteSelected([row.id])), 'btn sm danger'));
-      rowEl.append(actions);
-      return rowEl;
-    }));
-    if (!rows.length) tree.append(el('p', { className: 'note', textContent: 'Grafikte çizim nesnesi yok.' }));
+        iconButton(row.visible ? 'eye' : 'eyeoff', row.visible ? 'Gizle' : 'Göster', () => runObject(() => controller.setVisibleMany([row.id], !row.visible))),
+        iconButton(row.locked ? 'unlock' : 'lock', row.locked ? 'Kilidi aç' : 'Kilitle', () => runObject(() => controller.setLockedMany([row.id], !row.locked))),
+        iconButton('front', 'Öne getir', () => runObject(() => controller.reorder(row.id, 'front'))),
+        iconButton('back', 'Arkaya gönder', () => runObject(() => controller.reorder(row.id, 'back'))),
+        iconButton('copy', 'Kopyala', () => runObject(() => controller.duplicateSelected([row.id]))),
+        iconButton('trash', 'Sil', () => runObject(() => controller.deleteSelected([row.id])), 'icon-btn danger'));
+      item.append(swatch, check, select, actions);
+      return item;
+    }
   };
 
   const renderStyle = () => {
@@ -746,6 +891,7 @@ export function mountDrawingStyleUI(container, controller, { onClose = null, onT
         state.textContent = problems.length ? problems.join(' · ') : 'Değişiklik ghost önizlemesinde; kalıcı kayıt için Uygula.';
         if (!result.errors.length && !result.unsupported.length) schedulePreview();
       } catch (error) { state.textContent = error.message; }
+      syncDirty();
     };
     color.oninput = () => changed({ style: { lineColor: color.value } });
     fillColor.oninput = () => changed({ style: { fillColor: fillColor.value } });
@@ -817,8 +963,8 @@ export function mountDrawingStyleUI(container, controller, { onClose = null, onT
     cancelScheduledPreview();
     try {
       const result = await callback();
-      state.textContent = result?.warning ?? 'Nesne işlemi transaction ile uygulandı.';
-      renderTree(); renderStyle();
+      state.textContent = result?.warning ?? 'Nesne işlemi kaydedildi.';
+      renderTree(); renderStyle(); syncDirty();
     } catch (error) { state.textContent = error.message; }
   }
 
@@ -887,25 +1033,63 @@ export function mountDrawingStyleUI(container, controller, { onClose = null, onT
     cancelScheduledPreview();
     try {
       const result = await controller.apply();
-      state.textContent = result?.status === 'unchanged' ? 'Değişiklik yok.' : 'Stil uygulandı; tek transaction tamamlandı.';
-      renderTree(); renderStyle();
-    } catch (error) { state.textContent = error.message; }
+      state.textContent = result?.status === 'unchanged' ? 'Değişiklik yok.' : 'Stil uygulandı; tek işlemde kaydedildi.';
+      renderTree(); renderStyle(); syncDirty();
+    } catch (error) { state.textContent = error.message; syncDirty(); }
   }, 'btn main');
   const cancelButton = actionButton('Vazgeç', () => {
     cancelScheduledPreview();
-    controller.cancel(); renderStyle(); state.textContent = 'Draft önceki nesne state’ine döndü.';
+    controller.cancel(); renderStyle(); syncDirty();
+    state.textContent = 'Değişiklikler geri alındı; nesne eski hâlinde.';
   });
+  // Kapatma davranışı: kaydedilmemiş draft sessizce ÇÖPE ATILMAZ. Önce
+  // kullanıcıya "Uygula / Vazgeç" hatırlatılır; boş panel tek dokunuşta kapanır.
+  const dirtyCount = () => {
+    const summary = controller.changeSummary?.();
+    if (summary) return summary.count;
+    return controller.dirty ? 1 : 0;
+  };
+  // "Kapat": kaydedilmemiş draft'ı sessizce çöpe atmaz; önce kaydet/geri al.
   const cancelDraftOrClose = () => {
     cancelScheduledPreview();
-    if (controller.draft && controller.dirty) {
-      controller.cancel(); renderStyle(); state.textContent = 'Draft iptal edildi.';
-    } else onClose?.();
+    if (dirtyCount()) {
+      state.textContent = 'Kaydedilmemiş değişiklik var: “Uygula” ile kaydet ya da “Vazgeç” ile geri al, sonra kapat.';
+      applyButton.dataset.attention = '1';
+      applyButton.focus?.();
+      return;
+    }
+    onClose?.();
+  };
+  // Escape: panelden çıkış niyeti; draft geri alınır ve durum açıkça yazılır.
+  const escapeAction = () => {
+    cancelScheduledPreview();
+    if (controller.dirty) {
+      controller.cancel();
+      renderStyle();
+      syncDirty();
+      state.textContent = 'Değişiklikler geri alındı; nesne önceki hâlinde.';
+      return;
+    }
+    onClose?.();
   };
   const closeButton = actionButton('Kapat', () => cancelDraftOrClose());
+
+  /** Footer'ı draft durumuna göre günceller (sayaç + uyarı rengi). */
+  function syncDirty() {
+    const summary = controller.changeSummary?.() ?? { count: 0, labels: [] };
+    const dirty = summary.count > 0;
+    applyButton.textContent = dirty ? `Uygula (${summary.count})` : 'Uygula';
+    applyButton.dataset.dirty = dirty ? '1' : '0';
+    if (dirty) delete applyButton.dataset.attention;
+    if (!dirty || controller.errors.length || controller.unsupported.length) return;
+    const labels = summary.labels.slice(0, 4).join(', ');
+    state.textContent = `${summary.count} nesne · ${labels}${summary.labels.length > 4 ? '…' : ''} · kaydetmek için Uygula`;
+  }
   const groupButton = actionButton('Seçili grubla', () => runObject(() => controller.groupSelected(groupName.value)));
   const ungroupButton = actionButton('Gruptan çıkar', () => runObject(() => controller.ungroupSelected()));
+  const duplicateButton = actionButton('Kopyala', () => runObject(() => controller.duplicateSelected()), 'btn sm');
   const deleteButton = actionButton('Seçili nesneleri sil', () => runObject(() => controller.deleteSelected()), 'btn danger');
-  const objectTools = el('div', { className: 'object-tree-tools' }, groupName, groupButton, ungroupButton, deleteButton);
+  const objectTools = el('div', { className: 'object-tree-tools' }, groupName, groupButton, ungroupButton, duplicateButton, deleteButton);
   container.replaceChildren(
     tablist, tree, styleBox, toolsBox, objectTools,
     state,
@@ -914,16 +1098,23 @@ export function mountDrawingStyleUI(container, controller, { onClose = null, onT
   const onKeyDown = (event) => {
     if (event.key !== 'Escape') return;
     event.preventDefault();
-    cancelDraftOrClose();
+    escapeAction();
   };
   const onDocumentKeyDown = (event) => {
     if (destroyed || event.key !== 'Escape' || event.defaultPrevented) return;
     event.preventDefault();
-    cancelDraftOrClose();
+    escapeAction();
   };
   container.addEventListener('keydown', onKeyDown);
   globalThis.document?.addEventListener?.('keydown', onDocumentKeyDown);
-  renderTree(); renderStyle(); setTab(activeTab);
+  // Controller kendi emit'lerinde paneli bilgilendirir; footer sayacı buradan
+  // beslenir (draft -> "Uygula (n)").
+  const previousOnChange = controller.onChange;
+  controller.onChange = (...args) => {
+    try { previousOnChange?.(...args); } catch { /* UI hatası state'i bozmaz */ }
+    syncDirty();
+  };
+  renderTree(); renderStyle(); setTab(activeTab); syncDirty();
   const initialTab = [...tablist.children].find((button) => button.dataset.tab === activeTab) ?? tablist.children[0];
   initialTab?.focus?.();
   return {

@@ -109,15 +109,26 @@ test('MCP normalization uses the same BIST and FX canonical mapping', () => {
   assert.equal(alias.params.timeframe, 'D');
 });
 
-test('timeframe-only proposal keeps request scope and approved target scope distinct', () => {
+test('timeframe-only action is navigation: no approval proposal is created', () => {
   const prepared = prepareAssistantProposal([{ type: 'timeframe', timeframe: '240' }], {
     source: 'chat', now,
     context: { symbol: 'THYAO', timeframe: 'D', scopeKey: 'THYAO#D' },
   });
+  assert.equal(prepared.requiresApproval, false, 'zaman dilimi geçişi onay istemez');
+  assert.equal(prepared.proposal, null, 'gezinme için proposal üretilmemeli');
+});
+
+test('drawing proposal with timeframe keeps request scope and approved target scope distinct', () => {
+  const prepared = prepareAssistantProposal([{ type: 'draw', tool: 'trend', timeframe: '240' }], {
+    source: 'chat', now,
+    context: { symbol: 'THYAO', timeframe: 'D', scopeKey: 'THYAO#D' },
+  });
+  assert.equal(prepared.requiresApproval, true, 'çizim onay ister');
   assert.equal(prepared.proposal.requestScopeKey, 'BIST:THYAO#D');
   assert.equal(prepared.proposal.scopeKey, 'BIST:THYAO#240');
   assert.equal(prepared.proposal.operations[0].scopeKey, 'BIST:THYAO#240');
-  assert.equal(prepared.proposal.operations[0].tf, '240');
+  assert.equal(prepared.proposal.operations[0].timeframe, '240');
+  assert.equal(prepared.proposal.operations[0].symbol, 'BIST:THYAO');
 });
 
 test('proposal request and target scopes canonicalize without weakening hashes', () => {

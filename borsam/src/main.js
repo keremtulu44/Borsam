@@ -1,7 +1,3 @@
-import { VelaWorkspace } from '@luxalgo/vela/workspace';
-import { registerLocale } from '@luxalgo/vela/plugin';
-import tr from '@luxalgo/vela/locales/tr';
-import { PineWorkerEngine } from '@luxalgo/vela-pinets';
 import { App } from '@capacitor/app';
 import { SystemBars } from '@capacitor/core';
 import { isApp, proxyYahoo } from './net.js';
@@ -38,11 +34,44 @@ import { DrawingStyleController, mountDrawingStyleUI } from './drawing-style-ui.
 import { DrawingTemplateStore } from './drawing-template-store.js';
 import { evaluateAlertHistorical, alertExecutionMode } from './alert-preview.js';
 import { newDrawingIds, normalizeDrawingSpec, toVelaPayload } from './drawing-model.js';
+import { duplicateSpec } from './drawing-edit.js';
 import { VelaDrawingAdapter } from './drawing-runtime.js';
-import { BorsamTouchDrawings, TOUCH_GROUP_LABELS, touchDrawingCatalog, touchToolHint } from './touch-drawings.js';
 import { canonicalAssetId, canonicalScopeKey, storageScopeKey as toStorageScopeKey } from './asset-scope.js';
 import { classifyOperation, stableStringify } from '../../shared/approval-contract.js';
 import { $, el, load, save as saveStorage, sleep, num, pct, spanPrice, TF, TAPE, TAPE_SHORT, shortCode, svg, ICONS, avIcon } from './ui-helpers.js';
+
+// ---------- Tembel grafik motoru (Vela) ----------
+// Grafik motoru + Pine yorumlayıcısı uygulamanın en ağır parçası (~3.5 MB).
+// Ana ekran, Piyasalar ve AI sekmeleri bu paket olmadan açılır; grafik ilk kez
+// açıldığında (veya çizim paleti istendiğinde) tek seferde yüklenir.
+let vela = null;
+let velaLoading = null;
+async function loadVela() {
+  if (vela) return vela;
+  if (!velaLoading) {
+    velaLoading = (async () => {
+      const [workspace, plugin, locale, pinets, touch] = await Promise.all([
+        import('@luxalgo/vela/workspace'),
+        import('@luxalgo/vela/plugin'),
+        import('@luxalgo/vela/locales/tr'),
+        import('@luxalgo/vela-pinets'),
+        import('./touch-drawings.js'),
+      ]);
+      vela = {
+        VelaWorkspace: workspace.VelaWorkspace,
+        registerLocale: plugin.registerLocale,
+        locale: locale.default,
+        PineWorkerEngine: pinets.PineWorkerEngine,
+        BorsamTouchDrawings: touch.BorsamTouchDrawings,
+        TOUCH_GROUP_LABELS: touch.TOUCH_GROUP_LABELS,
+        touchDrawingCatalog: touch.touchDrawingCatalog,
+        touchToolHint: touch.touchToolHint,
+      };
+      return vela;
+    })().catch((error) => { velaLoading = null; throw error; });
+  }
+  return velaLoading;
+}
 
 
 // ---------- Durum ----------
@@ -56,6 +85,12 @@ const settings = {
   // İlk açılışta sistem temasına uy (kayıtlı tercih varsa o kazanır).
   theme: globalThis.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark',
   mcp: { url: '', token: '', permission: 'chart_alert', autoStart: false },
+  // Açılışta BIST 30 radar taraması: kişisel kullanımda mobil veri/pil tüketimini
+  // kontrol edebilmek için Ayarlar'dan kapatılabilir.
+  autoScan: true,
+  // Mıknatıs: sürüklerken çizim mum dibine/tepesine oturur (kişisel kullanımda
+  // ince hizalama en çok zaman kazandıran ayar).
+  drawingSnap: true,
   ...loadedSettings,
   apiMode: loadedSettings?.apiMode === 'ask' ? 'ask' : 'chat',
 };
@@ -134,7 +169,7 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const paintTheme = () => {
   document.documentElement.dataset.theme = settings.theme;
-  document.querySelector('meta[name=theme-color]').content = settings.theme === 'dark' ? '#080a0f' : '#f6f7f9';
+  document.querySelector('meta[name=theme-color]').content = settings.theme === 'dark' ? '#0a0b0d' : '#f4f2ee';
   if (isApp) SystemBars.setStyle({ style: settings.theme === 'dark' ? 'DARK' : 'LIGHT' });
 };
 paintTheme();
@@ -1249,14 +1284,48 @@ async function addPine(code) {
 }
 
 let localeReady = false;
+// ---------- Grafik iskeleti ----------
+// Motor hazır olana kadar boş siyah alan yerine durum bilgisi gösterilir.
+let chartSkeleton = null;
+function showChartSkeleton(label = 'Grafik hazırlanıyor…', hint = 'Mum serisi ve çizim motoru yükleniyor.') {
+  if (chartSkeleton?.isConnected) return chartSkeleton;
+  const node = el('div', { className: 'chart-skeleton', role: 'status' },
+    el('div', { className: 'chart-skel-grid' }),
+    el('div', { className: 'chart-skel-body' },
+      el('div', { className: 'chart-skel-bars' }, ...Array.from({ length: 6 }, () => el('i'))),
+      el('strong', { textContent: label }),
+      el('small', { textContent: hint })));
+  $('chart-main')?.append(node);
+  $('chart-main')?.classList.add('chart-loading');
+  chartSkeleton = node;
+  return node;
+}
+function setChartSkeletonLabel(label, hint) {
+  if (!chartSkeleton) return;
+  const strong = chartSkeleton.querySelector('.chart-skel-body strong');
+  const small = chartSkeleton.querySelector('.chart-skel-body small');
+  if (strong && label) strong.textContent = label;
+  if (small && hint) small.textContent = hint;
+}
+function hideChartSkeleton() {
+  const node = chartSkeleton;
+  chartSkeleton = null;
+  $('chart-main')?.classList.remove('chart-loading');
+  if (!node?.isConnected) return;
+  node.classList.add('fade');
+  setTimeout(() => node.remove(), calm ? 0 : 240);
+}
+
 async function ensureChart(targetId = activeAssetId) {
   if (ws) return ws;
   if (chartBooting) { await chartBooting; return ws; }
+  showChartSkeleton();
   chartBooting = (async () => {
-    if (!localeReady) { registerLocale(tr); localeReady = true; }
+    const mods = await loadVela();
+    if (!localeReady) { mods.registerLocale(mods.locale); localeReady = true; }
     activeAssetId = findAsset(canonicalAssetId(targetId))?.id ?? activeAssetId;
     currentChartAsset = activeAssetId;
-    ws = new VelaWorkspace('#chart', {
+    ws = new mods.VelaWorkspace('#chart', {
       layout: false,
       symbol: activeAssetId,
       timeframe: { D: '1D', M: '1M' }[tf()] ?? tf(),
@@ -1270,7 +1339,7 @@ async function ensureChart(targetId = activeAssetId) {
         emtia: () => new MarketProvider('EMTIA'),
         fx: () => new MarketProvider('FX'),
       },
-      engines: { pine: () => new PineWorkerEngine() },
+      engines: { pine: () => new mods.PineWorkerEngine() },
       timeframes: ['5', '15', '30', '60', '240', '1D', 'W', '1M'],
       persist: 'borsam.workspace',
       watermark: false,
@@ -1282,14 +1351,33 @@ async function ensureChart(targetId = activeAssetId) {
       // v7.6.1: son fiyat çizgisi canlı-bar easing'i yüzünden mum kapanışından ayrılıyordu — easing kapalı.
       animations: { liveBar: 0 },
     });
+    setChartSkeletonLabel('Grafik çiziliyor…', 'Mumlar, göstergeler ve çizim katmanı yerleştiriliyor.');
     // Dokunmatik çizim ve nesne düzenleme Borsam ownership'ında kalır. Vela
     // hâlâ model/boyama/kalıcılık sağlar; native pointer interaction kapatılır.
     try {
       touchDrawings?.destroy?.();
-      touchDrawings = new BorsamTouchDrawings({
+      touchDrawings = new mods.BorsamTouchDrawings({
         chart: chart(),
         host: $('chart'),
-        onSelect: (id) => showDrawingStyle(id).catch((error) => showToast('Stil paneli açılamadı', error?.message || String(error))),
+        getBars: () => bars(),
+        getPriceStep: () => {
+          const close = Number(bars().at(-1)?.close ?? bars().at(-1)?.price);
+          if (!Number.isFinite(close) || close <= 0) return null;
+          return Math.max(0.0001, Number((close * 0.0005).toPrecision(2)));
+        },
+        snap: settings.drawingSnap !== false,
+        // Tek dokunuş artık panel açmaz (panel grafiği kapatıyordu); çift dokunuş
+        // ve HUD'daki kalem düğmesi stili açar.
+        onOpenStyle: (id) => showDrawingStyle(id).catch((error) => showToast('Stil paneli açılamadı', error?.message || String(error))),
+        onAction: (action, ids) => handleDrawingAction(action, ids).catch((error) => showToast('Çizim işlemi', error?.message || String(error))),
+        onNotice: (kind, message) => {
+          if (kind === 'snap') { settings.drawingSnap = touchDrawings?.snapEnabled !== false; save('settings', settings); }
+          showToast(kind === 'locked' ? 'Kilitli çizim' : 'Mıknatıs', message);
+        },
+        onSelectionChange: (ids) => {
+          // Mbar'daki çizim düğmesi seçim durumunu yansıtsın.
+          try { $('btn-draw')?.setAttribute('aria-label', ids.length ? `Çizim: ${ids.length} nesne seçili` : 'Çizim araçları'); } catch { /* yoksay */ }
+        },
         onToolChange: (type) => { penArmed = Boolean(type); syncMbar(); },
         onCreated: (id, type, meta) => {
           if (meta?.edited) return;
@@ -1358,6 +1446,7 @@ async function ensureChart(targetId = activeAssetId) {
     });
 
     await Promise.race([chart().ready(), sleep(15_000)]);
+    hideChartSkeleton();
     // S6: açılışta yalnız aktif kapsamın (sembol#TF) çizimleri yüklenir.
     restoreScope(storeKey(), { migrateFrom: legacyStoreKey() });
     sweepAgentPassive();
@@ -1370,7 +1459,13 @@ async function ensureChart(targetId = activeAssetId) {
       (async () => { for (const c of oldPine) await addPine(c); })();
     }
   })();
-  try { await chartBooting; } finally { chartBooting = null; }
+  try { await chartBooting; }
+  catch (error) {
+    // Çağıran taraf kullanıcıya tek bir mesaj gösterir; burada yalnız iskeleti kapat.
+    hideChartSkeleton();
+    throw error;
+  } finally { chartBooting = null; }
+  hideChartSkeleton();
   return ws;
 }
 
@@ -1487,24 +1582,50 @@ async function refreshAiStatus() {
 }
 
 // ---------- Mini Grafikli Satır Bileşeni (Ana Ekran + Piyasalar) ----------
+const SVG_NS = 'http://www.w3.org/2000/svg';
+let sparkGradientSeq = 0;
 function makeSparkSvg(bs) {
   if (!bs?.length) return null;
   const closes = bs.map((x) => x.close);
-  const d = sparkPath(closes, 58, 22);
+  const W = 58, H = 22, PAD = 2;
+  const d = sparkPath(closes, W, H, PAD);
   if (!d) return null;
   const up = closes.at(-1) >= closes[0];
-  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  s.setAttribute('viewBox', '0 0 58 22');
-  s.setAttribute('class', up ? 'up' : 'down');
+  const s = document.createElementNS(SVG_NS, 'svg');
+  s.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  // preserveAspectRatio="none" genişliği esnek tutar; çizgi kalınlığı sabit kalır.
+  s.setAttribute('preserveAspectRatio', 'none');
+  s.setAttribute('class', `spark-svg ${up ? 'up' : 'down'}`);
   s.setAttribute('aria-hidden', 'true');
-  const pl = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+  // Çizginin altında yumuşak alan dolgusu (renk currentColor'dan gelir).
+  const gid = `spark-grad-${++sparkGradientSeq}`;
+  const defs = document.createElementNS(SVG_NS, 'defs');
+  const grad = document.createElementNS(SVG_NS, 'linearGradient');
+  grad.setAttribute('id', gid);
+  grad.setAttribute('gradientUnits', 'userSpaceOnUse');
+  grad.setAttribute('x1', '0'); grad.setAttribute('y1', '0');
+  grad.setAttribute('x2', '0'); grad.setAttribute('y2', String(H));
+  const stopTop = document.createElementNS(SVG_NS, 'stop');
+  stopTop.setAttribute('offset', '0');
+  stopTop.setAttribute('class', 'spark-stop-top');
+  const stopBottom = document.createElementNS(SVG_NS, 'stop');
+  stopBottom.setAttribute('offset', '1');
+  stopBottom.setAttribute('class', 'spark-stop-bottom');
+  grad.append(stopTop, stopBottom);
+  defs.append(grad);
+  const area = document.createElementNS(SVG_NS, 'polygon');
+  area.setAttribute('points', `${d} ${W - PAD},${H} ${PAD},${H}`);
+  area.setAttribute('fill', `url(#${gid})`);
+  area.setAttribute('stroke', 'none');
+  const pl = document.createElementNS(SVG_NS, 'polyline');
   pl.setAttribute('points', d);
   pl.setAttribute('fill', 'none');
   pl.setAttribute('stroke', 'currentColor');
   pl.setAttribute('stroke-width', '1.6');
   pl.setAttribute('stroke-linejoin', 'round');
   pl.setAttribute('stroke-linecap', 'round');
-  s.append(pl);
+  pl.setAttribute('vector-effect', 'non-scaling-stroke');
+  s.append(defs, area, pl);
   return s;
 }
 
@@ -1574,27 +1695,65 @@ function toggleWatch(id) {
 }
 
 // ---------- Görünüm 1: Ana Ekran ----------
+// Nabız kartları bir kez kurulur; 60 sn'lik yenilemede yalnızca metin güncellenir.
+// Her turda DOM'u yeniden kurmak odaklanılmış öğeyi yok edip yatay şeridin
+// kaydırma konumunu sıfırlıyordu (görünür "titreme").
+const pulseEls = new Map();
+
+function paintPulseCard(id) {
+  const row = pulseEls.get(id);
+  if (!row) return;
+  const a = findAsset(id), q = tapeQuotes.get(id);
+  if (q?.price != null) {
+    row.price.textContent = fmtPrice(q.price, a);
+    row.price.classList.remove('pending');
+  }
+  if (q?.change != null) {
+    row.chg.textContent = pct(q.change);
+    row.chg.className = `pc-chg ${q.change < 0 ? 'down' : 'up'}`;
+  }
+}
+
 function renderPulse() {
   const box = $('home-pulse');
+  const built = box.childElementCount === TAPE.length && TAPE.every((id) => pulseEls.has(id));
+  if (built) {
+    for (const id of TAPE) paintPulseCard(id);
+    return;
+  }
+  pulseEls.clear();
   box.replaceChildren(...TAPE.map((id) => {
     const a = findAsset(id);
     const q = tapeQuotes.get(id);
-    const pEl = el('span', { className: 'pc-price', textContent: q?.price != null ? fmtPrice(q.price, a) : '…' });
+    const pEl = el('span', {
+      className: `pc-price${q?.price == null ? ' pending' : ''}`,
+      textContent: q?.price != null ? fmtPrice(q.price, a) : '…',
+    });
     const cEl = el('span', { className: `pc-chg ${q?.change != null ? (q.change < 0 ? 'down' : 'up') : ''}`, textContent: q?.change != null ? pct(q.change) : ' ' });
-    return el('button', {
+    const card = el('button', {
       type: 'button',
       className: 'pulse-card',
       onclick: () => openAsset(id, { switchToChart: true }).catch((e) => showToast('Hata', e.message)),
-    }, el('span', { className: 'pc-name', textContent: TAPE_SHORT[a.code] ?? a.code }), pEl, cEl);
+    }, el('span', { className: 'pc-name', textContent: TAPE_SHORT[a?.code] ?? a?.code ?? id }), pEl, cEl);
+    pulseEls.set(id, { card, price: pEl, chg: cEl });
+    return card;
   }));
 }
 
+// "Son Grafik" kartı da yalnız varlık değişince yeniden kurulur.
+let resumeState = { key: '', strong: null };
 function renderResumeCard() {
   const slot = $('home-resume-slot');
   const lastId = recent[0] ?? activeAssetId;
   const a = findAsset(lastId);
-  if (!a) { slot.replaceChildren(); return; }
+  if (!a) { slot.replaceChildren(); resumeState = { key: '', strong: null }; return; }
   const q = tapeQuotes.get(a.id);
+  const label = `${shortCode(a)}${q?.price != null ? ` · ${fmtPrice(q.price, a)}` : ''}`;
+  if (resumeState.key === a.id && resumeState.strong?.isConnected) {
+    resumeState.strong.textContent = label;
+    return;
+  }
+  const strongEl = el('strong', { textContent: label });
   slot.replaceChildren(el('div', { className: 'resume-card' },
     el('button', {
       type: 'button',
@@ -1602,7 +1761,7 @@ function renderResumeCard() {
       onclick: () => openAsset(a.id, { switchToChart: true }).catch((e) => showToast('Hata', e.message)),
     },
     el('span', { className: 'resume-kicker', textContent: 'Son Grafik' }),
-    el('strong', { textContent: `${shortCode(a)}${q?.price != null ? ` · ${fmtPrice(q.price, a)}` : ''}` })),
+    strongEl),
     el('div', { className: 'resume-acts' },
       el('button', {
         type: 'button',
@@ -1621,6 +1780,7 @@ function renderResumeCard() {
           submit(`${a.code} grafik analizi ve çizim`);
         },
       }))));
+  resumeState = { key: a.id, strong: strongEl };
 }
 
 function renderHome() {
@@ -2174,9 +2334,15 @@ async function refreshHeaderScore() {
   } catch { $('t-score').hidden = true; }
 }
 function paint(p, c, q, a = asset()) {
-  if (q.price == null) return;
+  // Fiyat gelmediyse eski değeri "canlı" gibi bırakmak yanıltıcıydı.
+  if (q?.price == null) {
+    p.textContent = '–';
+    if (c) { c.textContent = ''; c.className = ''; }
+    return;
+  }
   p.textContent = a ? fmtPrice(q.price, a) : num(q.price);
   if (q.change != null) { c.textContent = pct(q.change); c.className = q.change < 0 ? 'down' : 'up'; }
+  else if (c) { c.textContent = ''; c.className = ''; }
 }
 $('ticker').onclick = () => showAssetPicker((a) => openAsset(a.id, { switchToChart: true }).catch((e) => showToast('Hata', e.message)));
 $('t-score').onclick = () => {
@@ -2276,15 +2442,157 @@ async function refreshTape() {
   } catch { /* sessiz */ }
 }
 
-// ---------- Toast ----------
+// ---------- Toast (sıralı kuyruk) ----------
+// Aynı anda gelen bildirimler (ör. birden çok "Hızlı hareket") birbirini
+// siliyordu; artık sırayla gösterilir ve kuyruk sayacı görünür.
+const TOAST_MS = 3200;
+const TOAST_QUEUE_MAX = 4;
 let toastTimer = null;
-function showToast(title, sub = '') {
+let toastCurrent = null;
+const toastQueue = [];
+
+function paintToast() {
   const t = $('toast');
-  t.replaceChildren(el('strong', { textContent: title }), ...(sub ? [el('small', { textContent: sub })] : []));
+  if (!toastCurrent) {
+    t.hidden = true;
+    t.removeAttribute('data-more');
+    return;
+  }
+  const { title, sub, action } = toastCurrent;
+  t.replaceChildren(
+    el('strong', { textContent: title }),
+    ...(sub ? [el('small', { textContent: sub })] : []),
+    ...(action ? [el('button', {
+      type: 'button', className: 'toast-action', textContent: action.label,
+      onclick: () => {
+        // Eylem tıklanınca kuyruk ilerler; aynı işlem iki kez çalışmasın.
+        const run = toastCurrent?.action;
+        advanceToast();
+        try { run?.onClick?.(); } catch (error) { console.warn('toast action', error); }
+      },
+    })] : []),
+  );
+  if (action) t.dataset.action = '1'; else delete t.dataset.action;
+  if (toastQueue.length) t.dataset.more = `+${toastQueue.length}`;
+  else t.removeAttribute('data-more');
   t.hidden = false;
+}
+
+function advanceToast() {
   clearTimeout(toastTimer);
-  t.onclick = () => { t.hidden = true; };
-  toastTimer = setTimeout(() => { t.hidden = true; }, 4200);
+  toastCurrent = toastQueue.shift() ?? null;
+  paintToast();
+  if (toastCurrent) toastTimer = setTimeout(advanceToast, TOAST_MS);
+}
+
+function showToast(title, sub = '', action = null) {
+  const latest = toastCurrent ?? toastQueue.at(-1);
+  if (latest && latest.title === title && latest.sub === sub && !action) return;
+  if (toastQueue.length >= TOAST_QUEUE_MAX) toastQueue.shift();
+  toastQueue.push({ title, sub, action: action && typeof action.onClick === 'function' ? action : null });
+  if (!toastCurrent) advanceToast();
+  else paintToast();
+}
+
+/** Seçili çizimlerde ortak işlemler; grafik HUD'u ve stil paneli aynı kapıyı kullanır. */
+function chartDocsByIds(ids = []) {
+  const all = chart()?.drawings?.all?.() ?? [];
+  const byId = new Map(all.map((doc) => [String(doc?.id), doc]));
+  return ids.map((id) => byId.get(String(id))).filter(Boolean);
+}
+
+async function patchDrawings(patches = []) {
+  if (!patches.length) return;
+  await drawingAdapter.applyPatches(patches);
+  keep();
+}
+
+/** Kopyala: geometri birkaç bar sağa, katman en öne; sahiplik kullanıcı kalır. */
+function duplicateDrawings(ids = []) {
+  const all = chart()?.drawings?.all?.() ?? [];
+  const byId = new Map(all.map((doc) => [String(doc?.id), doc]));
+  const span = Math.max(60, Number(bars().at(-1)?.time ?? 0) - Number(bars().at(-2)?.time ?? 0) || 0);
+  const step = touchDrawings?.priceStep?.() ?? 0.01;
+  const created = [];
+  for (const id of ids) {
+    const doc = byId.get(String(id));
+    if (!doc) continue;
+    const copy = duplicateSpec(doc, { timeStep: span, priceStep: step * 8, drawings: all });
+    const init = { paneId: doc.paneId ?? 'price', anchors: copy.anchors, style: copy.style ?? {} };
+    if (doc.text !== undefined) init.text = copy.text;
+    if (doc.props !== undefined) init.props = copy.props;
+    const made = chart()?.drawings?.add?.(doc.type, init);
+    if (!made?.id) continue;
+    const newId = String(made.id);
+    created.push(newId);
+    drawingMetadata[newId] = { owner: 'user', source: 'manual', proposalId: null };
+  }
+  if (created.length) {
+    save(`drawmeta.${storageScopeKey()}`, drawingMetadata);
+    keep();
+  }
+  return created;
+}
+
+async function handleDrawingAction(action, ids = []) {
+  const list = [...new Set(ids.map(String).filter(Boolean))];
+  if (!list.length) return;
+  // HUD erken açılırsa transaction/adaptör henüz kurulmamış olabilir.
+  ensureDrawingRuntime();
+  const docs = chartDocsByIds(list);
+  if (!docs.length) return;
+  const locked = docs.some((doc) => doc.locked);
+  switch (action) {
+    case 'style':
+      showDrawingStyle(list[0]).catch((error) => showToast('Stil paneli açılamadı', error?.message || String(error)));
+      return;
+    case 'copy': {
+      const created = duplicateDrawings(list);
+      if (created.length) {
+        touchDrawings?.select(created, { open: false });
+        showToast(created.length > 1 ? `${created.length} çizim kopyalandı` : 'Çizim kopyalandı', 'Kopya 5 bar sağa taşındı');
+      } else showToast('Kopyalanamadı', 'Çizim Vela store’a eklenemedi');
+      return;
+    }
+    case 'lock': {
+      const next = !docs.every((doc) => doc.locked);
+      await patchDrawings(list.map((id) => ({ id, patch: { locked: next } })));
+      showToast(next ? 'Kilitlendi' : 'Kilidi açıldı', next ? 'Taşımak için kilidi açın' : '');
+      return;
+    }
+    case 'visibility': {
+      const next = !docs.every((doc) => doc.visible === false);
+      await patchDrawings(list.map((id) => ({ id, patch: { visible: next } })));
+      showToast(next ? 'Gösterildi' : 'Gizlendi');
+      return;
+    }
+    case 'front':
+    case 'back': {
+      const all = chart()?.drawings?.all?.() ?? [];
+      const values = all.map((doc) => Number(doc?.zIndex ?? 0)).filter((value) => Number.isFinite(value));
+      const base = action === 'front' ? Math.max(...values, 0) : Math.min(...values, 0);
+      await patchDrawings(list.map((id, index) => ({ id, patch: { zIndex: action === 'front' ? base + 1 + index : base - 1 - index } })));
+      showToast(action === 'front' ? 'Öne getirildi' : 'Arkaya gönderildi');
+      return;
+    }
+    case 'delete': {
+      if (locked) { showToast('Kilitli çizim silinemez', 'Önce kilidi açın'); return; }
+      const snapshot = docs.map((doc) => String(doc.id));
+      await drawingAdapter.removeMany(snapshot);
+      keep();
+      touchDrawings?.select([], { open: false });
+      showToast(snapshot.length > 1 ? `${snapshot.length} çizim silindi` : 'Çizim silindi', '', {
+        label: 'Geri al',
+        onClick: () => {
+          try { chart()?.drawings?.undo?.(); } catch { /* undo yoksa sessiz */ }
+          touchDrawings?.refresh();
+        },
+      });
+      return;
+    }
+    default:
+      return;
+  }
 }
 
 // ---------- Varlık Açma ----------
@@ -2324,7 +2632,20 @@ function renderScorecardCard(sc, title) {
   const R = 26, C = 2 * Math.PI * R, offset = C * (1 - sc.score / 100);
   const strokeColor = sc.tone === 'up' ? 'var(--up)' : sc.tone === 'down' ? 'var(--down)' : 'var(--accent)';
   const ring = el('div', { className: 'sc-ring' });
-  ring.innerHTML = `<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="${R}" stroke="var(--surface-3)" fill="none"/><circle cx="32" cy="32" r="${R}" stroke="${strokeColor}" fill="none" stroke-linecap="round" stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"/></svg><span class="sc-val ${sc.tone}">${sc.score}</span>`;
+  ring.innerHTML = `<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="${R}" stroke="var(--surface-3)" fill="none"/><circle class="ring-in" cx="32" cy="32" r="${R}" stroke="${strokeColor}" fill="none" stroke-linecap="round" stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}" style="--ring-circ:${C.toFixed(1)};--ring-offset:${offset.toFixed(1)}"/></svg><span class="sc-val ${sc.tone}">${sc.score}</span>`;
+  // Skor sayacı: halka çizilirken sayı 0'dan hedefe çıkar (hareket azaltmada atlanır).
+  const valEl = ring.querySelector('.sc-val');
+  if (valEl && !calm && sc.score > 0) {
+    const target = sc.score, t0 = performance.now(), dur = 700;
+    valEl.textContent = '0';
+    const tick = (now) => {
+      const p = Math.min(1, (now - t0) / dur), eased = 1 - (1 - p) ** 3;
+      valEl.textContent = String(Math.round(target * eased));
+      if (p < 1) requestAnimationFrame(tick);
+      else valEl.textContent = String(target);
+    };
+    requestAnimationFrame(tick);
+  }
   const rows = el('div', { className: 'sc-rows' }, ...sc.parts.map((p) => {
     const max = p.max || 20;
     const missing = p.pts == null;
@@ -3023,9 +3344,11 @@ async function showDrawingStyle(selectedId = null) {
     applyPatches: (patches) => drawingAdapter.applyPatches(patches),
     removeDrawings: (ids) => drawingAdapter.removeMany(ids),
     setGroups: (groups) => drawingAdapter.setGroups(groups),
+    duplicate: (ids) => duplicateDrawings(ids),
     selectDrawing: (ids) => {
-      drawingAdapter.select(ids);
-      touchDrawings?.select(ids?.[0] ?? null, { open: false });
+      const list = (Array.isArray(ids) ? ids : [ids]).map(String).filter(Boolean);
+      drawingAdapter.select(list);
+      touchDrawings?.select(list, { open: false });
     },
     preview: drawingPreview,
     capabilities: drawingAdapter.capabilities?.() ?? {},
@@ -3080,10 +3403,10 @@ function enterDrawingSurface() {
 
 async function showDraw() {
   try { await ensureChart(assetId()); } catch (error) { showToast('Grafik açılamadı', error?.message || String(error)); return; }
-  if (!touchDrawings) { showToast('Dokunmatik çizim katmanı hazır değil'); return; }
+  if (!touchDrawings || !vela) { showToast('Dokunmatik çizim katmanı hazır değil'); return; }
   const on = new Set(auto ? auto.active() : []);
   const byId = new Map(tools.map((t) => [t.id, t]));
-  const catalog = touchDrawingCatalog();
+  const catalog = vela.touchDrawingCatalog();
   const body = [];
   const styleEntry = el('button', { className: 'row lead' },
     avIcon(ICONS.layers, 'ict'),
@@ -3119,7 +3442,7 @@ async function showDraw() {
   const search = el('input', { className: 'touch-tool-search', type: 'search', placeholder: 'Çizim aracı ara…', ariaLabel: 'Çizim aracı ara' });
   const group = el('select', { className: 'touch-tool-group', ariaLabel: 'Çizim grubu' },
     el('option', { value: 'all', textContent: 'Tüm araçlar' }),
-    ...[...new Set(catalog.map((tool) => tool.group))].map((id) => el('option', { value: id, textContent: TOUCH_GROUP_LABELS[id] ?? id })));
+    ...[...new Set(catalog.map((tool) => tool.group))].map((id) => el('option', { value: id, textContent: vela.TOUCH_GROUP_LABELS[id] ?? id })));
   const grid = el('div', { className: 'touch-tool-grid' });
   const renderTools = () => {
     const query = search.value.trim().toLocaleLowerCase('tr');
@@ -3127,9 +3450,10 @@ async function showDraw() {
       && (!query || `${tool.label} ${tool.type} ${tool.groupLabel}`.toLocaleLowerCase('tr').includes(query)));
     grid.replaceChildren(...items.map((tool) => {
       const button = el('button', { type: 'button', className: 'touch-tool' },
-        el('span', { className: 'touch-tool-icon' }, svg(ICONS.line)),
-        el('span', { className: 'touch-tool-copy' }, el('strong', { textContent: tool.label }), el('small', { textContent: touchToolHint(tool) })));
+        el('span', { className: 'touch-tool-icon', ariaHidden: 'true' }, svg(tool.icon ?? ICONS.line)),
+        el('span', { className: 'touch-tool-copy' }, el('strong', { textContent: tool.label }), el('small', { textContent: vela.touchToolHint(tool) })));
       button.dataset.tool = tool.type;
+      button.title = `${tool.label} · ${tool.groupLabel}`;
       button.onclick = () => {
         try {
           sheet.close();
@@ -3332,7 +3656,10 @@ function showAlarms(presetId = assetId()) {
   };
   const testBtn = el('button', { className: 'btn', textContent: 'Test et', type: 'button', onclick: async () => {
     try { if ('Notification' in window && Notification.permission === 'default') await Notification.requestPermission(); } catch { /* yok */ }
-    showToast('Borsam bildirimi', 'Alarm bildirimleri aktif.');
+    const level = price.value ? fmtPrice(Number(price.value), a) : '–';
+    alarmHaptic();
+    showAlarmBanner([`${a.name} ${mode === 'above' ? '≥' : '≤'} ${level} · test uyarısı`]);
+    showToast('Test uyarısı gösterildi', 'Arka planda bildirim için bulut yedeği gerekir.');
   } });
 
   const rowOf = (x) => {
@@ -3392,6 +3719,48 @@ $('btn-alarm').onclick = () => showAlarms();
 $('btn-hub-alarm').onclick = () => showAlarms();
 syncAlarmBadge();
 
+// ---------- Alarm bildirimi (uygulama içi) ----------
+// Alarm yalnız 4 sn'lik toast ile duyuruluyordu; kullanıcı başka ekrandayken
+// kaçırıyordu. Artık üstte kalıcı bir uyarı bandı + hafif titreşim var.
+let alarmBannerEl = null;
+let alarmBannerTimer = null;
+
+function alarmHaptic() {
+  try { navigator.vibrate?.([140, 70, 140]); } catch { /* titreşim yok */ }
+}
+
+function dismissAlarmBanner() {
+  clearTimeout(alarmBannerTimer);
+  const node = alarmBannerEl;
+  alarmBannerEl = null;
+  if (!node) return;
+  node.classList.add('fade');
+  setTimeout(() => node.remove(), calm ? 0 : 200);
+}
+
+function showAlarmBanner(lines) {
+  const items = (Array.isArray(lines) ? lines : [lines]).filter(Boolean);
+  if (!items.length) return;
+  // Eski bant anında kaldırılır: aynı id'li iki düğüm aynı anda bulunmasın.
+  clearTimeout(alarmBannerTimer);
+  alarmBannerEl?.remove();
+  alarmBannerEl = null;
+  const closeBtn = el('button', {
+    type: 'button', className: 'ab-close', ariaLabel: 'Alarm uyarısını kapat',
+    onclick: dismissAlarmBanner, textContent: '×',
+  });
+  const node = el('div', { id: 'alarm-banner', role: 'alert' },
+    el('span', { className: 'ab-dot', ariaHidden: 'true' }),
+    el('div', { className: 'ab-body' },
+      el('strong', { textContent: items.length > 1 ? `${items.length} alarm tetiklendi` : 'Alarm tetiklendi' }),
+      ...items.slice(0, 3).map((line) => el('small', { textContent: line })),
+      items.length > 3 ? el('small', { textContent: `+${items.length - 3} alarm daha` }) : ''),
+    closeBtn);
+  document.body.append(node);
+  alarmBannerEl = node;
+  alarmBannerTimer = setTimeout(dismissAlarmBanner, 15_000);
+}
+
 async function checkAlarmLoop() {
   if (!alerts.length || document.hidden) return;
   // v7.7 poll disiplini (P0-3): BIST seansı kapalıyken BIST alarmları yoklanmaz
@@ -3404,12 +3773,15 @@ async function checkAlarmLoop() {
   const { fired, remaining } = checkAlerts(alerts, prices);
   if (!fired.length) return;
   alerts = remaining; save('alerts', alerts); syncAlarmBadge();
+  const bannerLines = [];
   for (const f of fired) {
     const a = findAsset(f.assetId);
     const label = `${a?.name ?? f.assetId}: ${fmtPrice(f.seenPrice, a)} (${f.condition === 'above' ? '≥' : '≤'} ${fmtPrice(f.price, a)})`;
     showToast('Alarm tetiklendi', label);
     say(`Alarm tetiklendi: ${label}. Tek seferlik alarm listeden kaldırıldı.`, 'note');
+    bannerLines.push(label);
   }
+  if (bannerLines.length) { alarmHaptic(); showAlarmBanner(bannerLines); }
 }
 setInterval(checkAlarmLoop, 30_000);
 
@@ -4465,6 +4837,7 @@ function showSettings() {
         segBtn(settings.mcp.permission, v, t, () => {
           settings.mcp.permission = v; save('settings', settings); mcpBridge.pushState(); showSettings();
         }))),
+      el('p', { className: 'set-hint', textContent: MCP_PROFILE_HINT[settings.mcp.permission] ?? '' }),
       el('label', { className: 'mcp-check' }, mcpAuto, el('span', { textContent: 'Uygulama açılınca otomatik bağlan' })),
       el('div', { className: 'acts' }, mcpToggle),
       el('div', { className: 'mcp-copy-row' },
@@ -4498,7 +4871,19 @@ function showSettings() {
       el('div', { className: 'sc-title' }, el('span', { textContent: 'Görünüm' })),
       el('div', { className: 'seg', style: 'margin-top:8px' },
         segBtn(settings.theme, 'dark', 'Koyu', () => { settings.theme = 'dark'; save('settings', settings); paintTheme(); if (ws) ws.setTheme('dark'); showSettings(); }),
-        segBtn(settings.theme, 'light', 'Açık', () => { settings.theme = 'light'; save('settings', settings); paintTheme(); if (ws) ws.setTheme('light'); showSettings(); }))),
+        segBtn(settings.theme, 'light', 'Açık', () => { settings.theme = 'light'; save('settings', settings); paintTheme(); if (ws) ws.setTheme('light'); showSettings(); })),
+      el('label', { htmlFor: 's-autoscan', textContent: 'Açılışta tarama' }),
+      el('label', { className: 'check-row' },
+        el('input', {
+          id: 's-autoscan', type: 'checkbox', checked: settings.autoScan !== false,
+          onchange: (e) => {
+            settings.autoScan = e.target.checked;
+            save('settings', settings);
+            showToast(e.target.checked ? 'Açılışta tarama açık' : 'Açılışta tarama kapalı',
+              e.target.checked ? 'Uygulama açılınca BIST 30 taraması arka planda başlar.' : 'Piyasalar sekmesinde "Tara" ile elle başlatabilirsin.');
+          },
+        }),
+        el('span', { textContent: 'Uygulama açılınca radar taraması arka planda başlasın (kapalıysa veri/pil harcanmaz).' }))),
     el('p', { className: 'pad note', style: 'margin:8px 4px', textContent: `Borsam v${APP_VERSION} (derleme ${APP_BUILD} · şema ${SCHEMA_VERSION}) · Fiyatlar Yahoo Finance üzerinden ~15 dk gecikmeli gelir. Gram altın ons × kur hesabıdır. Yatırım tavsiyesi değildir. Grafik: Vela™ (LuxAlgo).` }));
 }
 $('btn-settings').onclick = showSettings;
@@ -4670,6 +5055,12 @@ async function showAnalysis() {
 $('btn-hub-analysis')?.addEventListener('click', () => showAnalysis().catch((e) => showToast('Analiz hatası', e.message)));
 
 // ---------- Ajan Konsolu (v7.5.0) ----------
+// v7.9: izin profillerinin ne anlama geldiği Ayarlar'da açıkça yazılır (onay davranışı profille değişir).
+const MCP_PROFILE_HINT = {
+  readonly: 'Salt Okunur: ajan yalnız veri okur; grafiğe dokunamaz.',
+  chart_alert: 'Grafik & Alarm: ajan varlık/zaman dilimi/görünümü kendisi değiştirir; çizim, silme ve ayar değişiklikleri için onay kartı çıkar.',
+  full: 'Tam Kontrol: ajan onay beklemeden çizer, siler, indikatör/replay kullanır. Yalnız kendi cihazında, tek kullanıcı için.',
+};
 // MCP'yi kullanan ajanın ne yaptığını şeffaf gösterir: bağlantı, RTT/saat sapması, izin profili,
 // araç çağrıları (süre + hata kodu + çizim doğrulaması), guardrail olayları ve oturum özeti.
 let agentConsoleTimer = null;
@@ -4805,7 +5196,10 @@ if (isApp) App.addListener('backButton', () => {
 goView('home');
 // Uygulama açılışı ve Piyasalar sekmesi aynı cache-aware otomatik tarama
 // akışını kullanır. loadScanCache taze kaydı döndürürse ağ isteği oluşmaz.
-ensureMarketsScan().catch((error) => showToast('Tarama başlatılamadı', error?.message || String(error)));
+// Ayarlar → Görünüm → "Açılışta tarama" kapalıysa açılışta hiç ağ isteği yapılmaz.
+if (settings.autoScan !== false) {
+  ensureMarketsScan().catch((error) => showToast('Tarama başlatılamadı', error?.message || String(error)));
+}
 refreshTape();
 refreshAiStatus();
 if (settings.mcp?.autoStart && settings.mcp?.url && settings.mcp?.token) {
@@ -4840,6 +5234,11 @@ if (!isApp) {
     showAlarms,
     showSettings,
     showAgentConsole,
+    // Önizleme/DOM smoke testleri için görsel yardımcılar.
+    loadVela,
+    showToast,
+    showAlarmBanner,
+    can: () => Boolean(vela),
     mcpBridge,
     captureChartJpeg: () => (hasChart() ? captureChartJpeg(chart(), { hostEl: $('chart'), theme: settings.theme }) : null),
   };

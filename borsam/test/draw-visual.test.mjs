@@ -132,7 +132,7 @@ const cases = {
       pts: [{ x: 120, y: 100 }, { x: 440, y: 280 }],
       rect, style: {}, text: null, extra: {},
     },
-    family: '#eab308',
+    family: AMBER,
   },
   scenario: {
     geom: {

@@ -9,6 +9,37 @@ Kişisel kullanım için Android uygulaması (Capacitor).
 - **Bulut yedek:** İzleme listesi, alarmlar, son varlıklar, görünüm ayarları ve Pine kütüphanesi token/anahtar olmadan Worker'da saklanır; kaçırılmış alarmlar listelenir.
 - **MCP köprüsü:** Native foreground-service köprüsü tembel yüklenir; tarayıcı/Node testlerinde native referansı hatasına yol açmaz.
 
+## Çizim düzenleme v2 + görsel kimlik (29.12.2026)
+- **Seçim artık grafiği kapatmıyor:** Tek dokunuş yalnız nesneyi seçer; seçili nesnenin üzerinde yüzen **işlem çubuğu** (stil · kopyala · kilit · göster/gizle · öne · arkaya · sil) açılır. Stil paneli çift dokunuş / kalem düğmesi ile açılır.
+- **Çoklu seçim:** Grafikte `Shift`/`Ctrl` ile eklemeli seçim; seçilen tüm nesneler birlikte taşınır, tek işlemde (`updateMany`) yazılır. Paneldeki seçim listesiyle grafik aynı state’i paylaşır.
+- **Mıknatıs:** Sürüklerken çizim en yakın **mum açılış/yüksek/düşük/kapanış** seviyesine ve mevcut çizim seviyelerine oturur; zaman ekseni bar başlangıcına hizalanır. Ekranda kılavuz çizgisi + fiyat etiketi, oturduğunda hafif titreşim. Yerleştirme çubuğundaki **Mıknatıs** düğmesiyle kapanır (tercih `settings.drawingSnap`).
+- **Doğru nesne yakalanır:** İsabet testi artık `zIndex` sırasına uyar (önce `docs.reverse()` kullanılıyordu; “Öne getir” sonrası hâlâ alttaki nesne seçiliyordu). Tutamaçlar yalnız seçili nesnede görünür.
+- **Klavye:** Ok tuşları seçili çizimi 1 bar / 4 tick kaydırır (`Shift` ×10) ve 420 ms sonra **tek işlemde** yazar (her tuş undo adımı üretmez). `Delete` siler, `Ctrl/⌘+Z` geri alır, `Enter` stili açar, `Esc` seçimi bırakır.
+- **Geri alınabilir silme:** Silme sonrası toast’ta **Geri al** düğmesi çıkar. Kilitli nesne silinemez/taşınamaz ve nedeni söylenir.
+- **Nesne ağacı:** Her satırda renk şeridi + araç ikonu + Türkçe araç adı; gruplar başlık olarak listelenir (gizle/göster, yeniden adlandır, grubu çöz); satır başına kopyala; panelde **“Uygula (n)”** sayacı ve kaydedilmemiş değişiklikle kapatmaya çalışınca uyarı (draft sessizce atılmaz).
+- **Görsel kimlik:** Mor-indigo “AI” paleti kaldırıldı. Yeni sistem: sıcak mürekkep grileri + **altın** marka (`--accent`), **çelik mavisi** asistan/bilgi rengi (`--ai`, `--ai-2`, `--ai-line`), matlaştırılmış yeşil/kırmızı, açık temada sıcak kâğıt zemini (`#f4f2ee`). Birincil düğmeler 135° mor gradient yerine altın `--btn-primary` kullanır; odak halkası marka altını; gölgeler katmanlı ve yumuşak; tipografi tek `--font-ui` yığınında. Tüm metin çiftleri WCAG AA korunuyor.
+- **Test kapısı:** `npm test` → **311 test (309 pass + 2 canvas skip)**. Yeni `test/drawing-edit.test.mjs` (saf düzenleme mantığı) + `ux-visual` içinde çizim/HUD/palet sözleşmeleri.
+- **Genel görsel kontrol (29.12.2026):** Kalan mor kalıntılar (AI orb/düğme gölgeleri, “kaldığın yerden devam” kartı) temizlendi; koyu temada `--down` AA’ya çekildi (`#e76b7d`), açık tema CTA gradyanı beyaz metinle AA (`#8a641d→#6d4f11`); grafik analiz renkleri (destek/direnç, OB, FVG, trend, fib) neon tondan mat tonlara alındı. Dokunmatikte hedefler 40px (ana eylem 44px), grafik araç çubuğu 38px yüksekliğe çıktı, 10px altı etiket kalmadı, ölü `#dock z-index:45` silindi, seçim çubuğu 360px ekranda taşmıyor (sohbet panelinin de altında kalıyor).
+
+## Tam kontrol + APK (29.12.2026 · v7.9.0 / build 22)
+- **Ajan kendi kendine yönetir:** `open_asset` ve `set_viewport` artık **gezinme** komutudur — varlık ve zaman dilimini ajan onay kartı beklemeden değiştirir (tüm profillerde). `readonly` profilinde grafiğe dokunmaz.
+- **Tam Kontrol (full) profili:** çizim, serbest çizim, silme, geri alma, indikatör, replay, Pine, alarm ve takip listesi komutları **onay beklemeden** uygulanır. `chart_alert` profilinde bunlar onay kartına düşmeye devam eder; bilinmeyen metot her profilde reddedilir (fail-closed korunur).
+- **Politika tek yerde:** `shared/approval-contract.js` → `requiresApproval({permission, method, params})`. Köprü (`src/mcp-bridge.js`) yalnız bunu çağırır; ajan kılavuzu (`src/guide.js`) da yeni davranışı anlatır.
+- **Ayarlar → MCP Köprüsü:** izin profillerinin ne yaptığı seçili profilin altında tek satırda yazılı.
+- **Order block denetimi:** `test/order-blocks.test.mjs` — yükseliş/düşüş kırılımında son ters mumun bant olarak bulunması, bölge altına kapanışta geçersizleşme ve OB/FVG renklerinin ayrışması.
+- **APK:** `bash scripts/yayinla.sh` paketi + `python3 borsam/tools/apk_imzala.py --surum 22 --taban <build21>.apk`. İmza kimliği `DC:FA:74:86:…:8C:D7` (build 18'den beri aynı).
+
+## Görsel & deneyim paketi (27.12.2026)
+- **Açılış hızı:** Grafik motoru (`@luxalgo/vela` + Pine yorumlayıcısı) statik import edilmiyor; `loadVela()` ile yalnız grafik/palet ilk istendiğinde yükleniyor. Açılış paketi **4.33 MB → 0.45 MB** (gzip **1.19 MB → 0.15 MB**). Ana ekran, Piyasalar ve AI sekmeleri motordan bağımsız açılır.
+- **Grafik iskeleti:** Motor yüklenirken `#chart` boş kalmıyor; ızgara dokusu + "Grafik hazırlanıyor… / Grafik çiziliyor…" durumu ve yumuşak kapanış gösteriliyor (15 sn'lik `ready()` yarışı artık sessiz değil).
+- **Çizim paleti:** 79 aracın her biri kendi ikonunu taşır (`toolIconPath`, grup yedeğiyle); ikon yoksa grubunun simgesi kullanılır. Palet artık metin okumadan taranabilir.
+- **Tema sistemi:** `--border`, `--gold` ve `--r-xs/sm/md/lg` tanımlandı (önceden `var(--border, rgba(255,255,255,…))` beyaz-saydam değere düşüyordu; açık temada onay kartı/Ajan Konsolu çerçevesiz görünüyordu). Açık tema altın vurgusu AA'ya çekildi; tema değişiminde kabuk yüzeyleri yumuşak geçiş yapıyor; sistem teması değişimi dinleniyor.
+- **Veri görselleştirme:** Sparkline'lar gradyan alan dolgusuyla çizilir; teknik skor halkası hedefe doğru animasyonla çizilir ve sayı sayarak gelir (`prefers-reduced-motion`'da ikisi de kapalı).
+- **Bildirim disiplini:** Toast'lar sıralı kuyruğa alındı (aynı anda gelen "Hızlı hareket" bildirimleri birbirini silmiyor, kuyruk sayacı görünür). Alarm tetiklendiğinde üstte 15 sn kalabilen uyarı bandı + titreşim gösterilir; **"Test et"** artık uyarıyı gerçekten gösterir ve arka plan bildirimi için bulut yedeği gerektiğini söyler.
+- **Veri/pil kontrolü:** Ayarlar → Görünüm → **"Açılışta tarama"**. Kapalıyken açılışta BIST 30 taraması başlamaz (mobil veri/pil harcanmaz).
+- **Sağlamlık:** Ana ekran nabız kartları ve "Son Grafik" kartı her 60 sn'de DOM'u yeniden kurmuyor (odak ve yatay kaydırma korunur); fiyat gelmediğinde başlıkta eski değer "canlı" gibi kalmıyor (`–` gösterilir); canlı fiyat `tabular-nums` ile titremiyor.
+- **Test kapısı:** `npm test` → **311 test (309 pass + 2 canvas skip)**. Yeni: `test/ux-visual.test.mjs` (statik görsel sözleşmeler) + `test/app-smoke.test.mjs` (`happy-dom` ile gerçek DOM açılış smoke testi). Test komutu `node --test --test-force-exit` (uygulama zamanlayıcıları test sürecini asılı bırakmasın).
+
 ## v7.3.0 (APK 11.0 / versionCode 11) — geçmiş sürüm
 - **P0 1 öğe = 1 nesne:** Görünür ikinci çizim katmanı (`#borsam-vector-canvas`) kaldırıldı; doğrulama ekran dışı tuvalde. Her öğe tek Vela nesnesi + kendi native etiketi (`place`/`side`), `drawn == items.length`.
 - **P0 zone:** `time` tabanlı bölge verilen iki gerçek fiyatı kullanır (`low`/`high` desteği); ±ATR genişletme yalnız tek fiyatta.

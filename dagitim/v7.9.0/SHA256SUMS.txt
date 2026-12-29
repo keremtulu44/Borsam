@@ -1,0 +1,6 @@
+28f87333b9ab8204dec7e05f56cc262e7b8161be6353d8bee7f27608491c9719  borsam-v7.9.0-kaynak.zip
+6048e4ee678edc85c073bc5eafcc37aaaf2224e7c8c24459f42d68c12a75cae6  borsam-worker-7.9.0.zip
+fb6427855dc020541e174f2390b1d8155ec4fe38c54172163b266d0bf95f60e5  borsam-v22.apk
+4813189d0c66256b04c4e5a2497c69ba  borsam-v7.9.0-kaynak.zip
+af02cb4aaa9fa80898ab4c96ac56dd19  borsam-worker-7.9.0.zip
+b7df10ac776ea720d6764be5cb93f9d3  borsam-v22.apk

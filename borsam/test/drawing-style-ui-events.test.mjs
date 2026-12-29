@@ -153,13 +153,18 @@ test('tab list uses ARIA relationships and arrow-key roving focus', (t) => {
   assert.equal(treeTab.tabIndex, 0);
 });
 
-test('Kapat dirty draft’i önce iptal eder, ikinci Kapat kapanışı yapar', (t) => {
+test('Kapat dirty draft’i sessizce atmaz: önce uyarır, Vazgeç sonrası kapanır', (t) => {
   const f = mount(t);
   byLabel(f.container, 'Çizgi rengi').oninput();
   button(f.container, 'Kapat').onclick();
-  assert.equal(f.controller.cancelCalls, 1);
+  // Eski davranış draft'ı sessizce iptal ediyordu; yeni davranış korur ve uyarır.
+  assert.equal(f.controller.cancelCalls, 0);
   assert.equal(f.controller.closed, undefined);
   assert.equal(f.callbacks.size, 0);
+  const status = all(f.container, (node) => node.attributes.role === 'status')[0];
+  assert.match(status.textContent, /Kaydedilmemiş değişiklik/);
+  button(f.container, 'Vazgeç').onclick();
+  assert.equal(f.controller.cancelCalls, 1);
   button(f.container, 'Kapat').onclick();
   assert.equal(f.controller.closed, true);
 });
@@ -179,6 +184,6 @@ test('a preview promise resolving after Vazgeç cannot overwrite the cancelled s
   await Promise.resolve();
   await Promise.resolve();
   const status = all(f.container, (node) => node.attributes.role === 'status')[0];
-  assert.match(status.textContent, /Draft önceki nesne state/);
+  assert.match(status.textContent, /geri alındı/);
   assert.doesNotMatch(status.textContent, /ghost önizlemesinde/);
 });

@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../src/index.js';
+import { WORKER_VERSION, APP_BUILD } from '../src/lib/version.js';
 
 function makeYahooJson(n = 120, base = 200, drift = 0.5) {
   const now = Math.floor(Date.now() / 1000);
@@ -68,8 +69,8 @@ test('v7.7 /api/status: sürüm + BIST seans durumu taşır', async () => {
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.ok, true);
-  assert.equal(body.version, '7.7.0');
-  assert.equal(body.build, 20);
+  assert.equal(body.version, WORKER_VERSION);
+  assert.equal(body.build, APP_BUILD);
   assert.equal(body.minCompatAppVersion, '7.0');
   assert.ok(body.bist && typeof body.bist.open === 'boolean');
 });

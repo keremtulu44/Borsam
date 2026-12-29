@@ -4,12 +4,13 @@
 import * as A from './analysis.js';
 
 // Ayrık semantik renk paleti — farklı çizim aileleri üst üste gelince karışmaz.
-export const UP = '#10b981', DOWN = '#f43f5e';       // Destek / Direnç / Yapı
-export const OB_UP = '#06b6d4', OB_DOWN = '#f97316'; // Order Block (camgöbeği / turuncu)
-export const FVG_UP = '#818cf8', FVG_DOWN = '#c084fc'; // FVG boşlukları (indigo / mor)
-export const TREND_C = '#38bdf8', CH_C = '#94a3b8';  // Trend (gök mavisi) / Kanal (arduvaz)
-export const PAT_C = '#a78bfa';                      // Formasyon (menekşe)
-export const AMBER = '#eab308';                      // Likidite / Seviye (altın)
+// v7.9: neon tonlar matlaştırıldı — grafik renkleri de arayüz kimliğiyle aynı ailede.
+export const UP = '#2fbb8b', DOWN = '#e26274';            // Destek / Direnç / Yapı
+export const OB_UP = '#3fa3ba', OB_DOWN = '#d98246';      // Order Block (camgöbeği / kiremit)
+export const FVG_UP = '#7d93c2', FVG_DOWN = '#ab88c4';    // FVG boşlukları (çelik / leylak)
+export const TREND_C = '#5aa6d6', CH_C = '#94a3b8';       // Trend (gök mavisi) / Kanal (arduvaz)
+export const PAT_C = '#9a8ac2';                           // Formasyon (menekşe)
+export const AMBER = '#d3a93f';                           // Likidite / Seviye (altın)
 export const BLUE = TREND_C;
 export const TOP_Z_INDEX = 10000;                    // Mumların (candleZ=0) her zaman kesin üstünde
 
@@ -611,8 +612,8 @@ export function paintVectorObject(ctx, geom, theme = 'dark') {
     const [a, b] = pts;
     const x1 = Math.max(0, Math.min(a.x, b.x)), x2 = rightEdge;
     const ratios = [
-      [0, '#94a3b8'], [0.236, '#f43f5e'], [0.382, '#f97316'],
-      [0.5, '#eab308'], [0.618, '#10b981'], [0.786, '#38bdf8'], [1, '#818cf8'],
+      [0, '#94a3b8'], [0.236, '#e26274'], [0.382, '#d98246'],
+      [0.5, '#d3a93f'], [0.618, '#2fbb8b'], [0.786, '#5aa6d6'], [1, '#7d93c2'],
     ];
     for (let i = 0; i < ratios.length; i++) {
       const [r, rc] = ratios[i];

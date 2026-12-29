@@ -16,7 +16,11 @@ test('manuel çizim paleti Vela kayıtlarındaki bütün araçları eksiksiz ve 
     assert.ok(['click', 'drag', 'freehand'].includes(tool.placement), `${tool.type} için yerleşim modu geçersiz`);
     assert.ok(Number.isFinite(tool.min) && tool.min >= 1, `${tool.type} için minimum anchor geçersiz`);
     assert.ok(Number.isFinite(tool.max) && tool.max >= tool.min, `${tool.type} için maksimum anchor geçersiz`);
+    // Palet görsel: her araç kendi (veya grubunun) ikon path'ini taşır.
+    assert.ok(typeof tool.icon === 'string' && /^M/.test(tool.icon), `${tool.type} için ikon yolu yok`);
   }
+  // Aynı gruptaki araçlar bile farklı simge alabilmeli: en az 15 farklı ikon beklenir.
+  assert.ok(new Set(catalog.map((t) => t.icon)).size >= 15, 'araç ikonları yeterince çeşitli değil');
 });
 
 test('taze tarama önbelleği kullanılır; eski önbellek kullanılmaz ve yeniden tarama tetiklenir', () => {

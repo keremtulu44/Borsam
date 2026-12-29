@@ -97,7 +97,7 @@ Beklenen çıktı (v7.5.0 / build 13):
 | paket | `tr.borsam.app` |
 | versionCode / versionName | `13` / `13.0` |
 | v1 / v2 / v3 | `True / True / True` |
-| sertifika SHA-256 | `3D:E1:BF:A1:01:49:D0:EA:55:78:BB:4C:B1:16:C2:2A:D6:B3:03:58:7E:65:7F:17:F3:7B:61:CA:26:13:88:F0` |
+| sertifika SHA-256 | `3D:E1:BF:A1:01:49:D0:EA:55:78:BB:4C:B1:16:C2:2A:D6:B3:03:58:7E:65:7F:17:F3:7B:61:CA:26:13:88:F0` (build ≤17; build 18'den itibaren `DC:FA:74:86:D2:91:70…`) |
 | sha256 (dosya) | `e1acc3a8a0d3366fb6659054c95b5621f3b630520fdf9901837d06f507bbb0c8` |
 
 `apk_imzala.py` kendi v1 digest sayımını da yapar (`uyuşmazlık=0`), ancak yayın kapısı olarak

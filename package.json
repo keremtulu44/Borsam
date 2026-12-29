@@ -1,6 +1,6 @@
 {
   "name": "borsam-mcp-worker",
-  "version": "7.7.0",
+  "version": "7.9.0",
   "private": true,
   "type": "module",
   "description": "Borsam v7.7.0 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object Telefon Relay + REST + AI Kullanım Kılavuzu)",

@@ -6,7 +6,7 @@
 import { isApp } from './net.js';
 import { APP_VERSION, APP_BUILD, SCHEMA_VERSION } from './version.js';
 import {
-  APPROVAL_PROTOCOL_VERSION, approvalRequiredPayload, classifyOperation,
+  APPROVAL_PROTOCOL_VERSION, approvalRequiredPayload, classifyOperation, requiresApproval,
   proposalStatusPayload,
 } from '../../shared/approval-contract.js';
 import { AssistantActionService, ProposalStore } from './assistant-actions.js';
@@ -706,10 +706,14 @@ export class McpBridgeClient {
     }
 
     const classification = classifyOperation({ method: msg.method, params: msg.params ?? {} });
-    // Permission bir kimlik/izin kontrolüdür; kullanıcı onayı değildir.
-    // `full` dahil bütün profillerde mutating komut handler'ı onaydan önce
-    // çalıştırılamaz. Async kanal yoksa komut fail-closed reddedilir.
-    if (classification.mutating) {
+    // İzin (profil) ile onay ayrı şeylerdir. v7.9 onay politikası:
+    // - `full` (Tam Kontrol): ajan komutu doğrudan uygular (onay kartı yok).
+    // - `chart_alert` / `readonly`: mutasyonlar onay ister; gezinme
+    //   (open_asset / set_viewport) onay istemez.
+    // Onay gerekiyorsa async kanal yoksa komut fail-closed reddedilir.
+    if (requiresApproval({
+      permission: perm, method: msg.method, params: msg.params ?? {}, operation: classification,
+    })) {
       if (!this.asyncApproval || (this.requireApprovalHandshake && this.serverApprovalProtocol !== APPROVAL_PROTOCOL_VERSION)) {
         const note = 'approval_unsupported: Telefon async approval kanalı etkin değil veya sürüm eşleşmiyor; mutating komut çalıştırılmadı.';
         this.pushLog({ method: msg.method, tool: msg.method, ok: false, ms: 0, note, code: 'approval_unsupported' });

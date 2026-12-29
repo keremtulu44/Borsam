@@ -5,7 +5,7 @@ import worker from '../src/index.js';
 import { runTool, handleMcpJsonRpc } from '../src/mcp.js';
 import { scorecard } from '../src/lib/scorecard.js';
 import { facts, bollinger, cleanTail, zoneSet, supportResistance, isSyntheticBar } from '../src/lib/analysis.js';
-import { normalizeSketch, resolveColor, mergeZones, AutoDraw, dedupePlan } from '../borsam/src/draw.js';
+import { normalizeSketch, resolveColor, mergeZones, AutoDraw, dedupePlan, UP, DOWN } from '../borsam/src/draw.js';
 
 const TOKEN = 'secret-full-123';
 const RO = 'secret-ro-456';
@@ -236,10 +236,10 @@ test('E2/E3/E4: ≥%70 bölge birleştirme, kanal çift çizimi, renk ve bar sı
   assert.deepEqual(merged[0].tags, ['FVG', 'OB']);
 
   assert.equal(resolveColor('#10b981', 110, 100), '#10b981');
-  assert.equal(resolveColor('bull', 110, 100), '#10b981');
-  assert.equal(resolveColor('bear', 110, 100), '#f43f5e');
-  assert.equal(resolveColor(null, 110, 100), '#f43f5e');
-  assert.equal(resolveColor(null, 90, 100), '#10b981');
+  assert.equal(resolveColor('bull', 110, 100), UP);
+  assert.equal(resolveColor('bear', 110, 100), DOWN);
+  assert.equal(resolveColor(null, 110, 100), DOWN);
+  assert.equal(resolveColor(null, 90, 100), UP);
 
   const bs = bars();
   const rel = normalizeSketch([{ kind: 'level', points: [{ bar: -1, price: 300 }] }], [], bs, { barsBack: 5 });
