@@ -209,3 +209,33 @@ test('A3: bekçiler hiç çözülmezse sınırsız timer birikmez (retry zinciri
   h.auto.stop();
   assert.equal(h.auto.status().running, false);
 });
+
+test('A3: varsayılan native zamanlayıcılar tarayıcı alıcısıyla çağrılır (açılış ve debounce)', () => {
+  const names = ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'];
+  const originals = new Map(names.map((name) => [name, globalThis[name]]));
+  const receivers = [];
+  const fakeNative = (name, result) => function (...args) {
+    receivers.push({ name, receiver: this });
+    if (this !== globalThis) throw new Error('Illegal invocation');
+    return result;
+  };
+
+  try {
+    globalThis.setInterval = fakeNative('setInterval', 1);
+    globalThis.clearInterval = fakeNative('clearInterval', undefined);
+    globalThis.setTimeout = fakeNative('setTimeout', 2);
+    globalThis.clearTimeout = fakeNative('clearTimeout', undefined);
+    const auto = createAutoSave({
+      collect: () => ({ ok: false, skip: 'chart' }),
+      write: () => ({ ok: true }),
+    });
+
+    assert.doesNotThrow(() => auto.start(), 'native interval alıcı hatası açılışı durdurmamalı');
+    assert.doesNotThrow(() => auto.mark(), 'native timeout alıcı hatası debounce’u durdurmamalı');
+    assert.doesNotThrow(() => auto.stop(), 'native clear alıcı hatası temizlemeyi durdurmamalı');
+    assert.deepEqual(receivers.map((x) => x.name), ['setInterval', 'setTimeout', 'clearInterval', 'clearTimeout']);
+    for (const { name, receiver } of receivers) assert.equal(receiver, globalThis, `${name} yanlış alıcıyla çağrıldı`);
+  } finally {
+    for (const name of names) globalThis[name] = originals.get(name);
+  }
+});
