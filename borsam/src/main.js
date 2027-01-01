@@ -17,7 +17,7 @@ import {
   filterScanRows, cloudRowsToLocal, isScannerQuery, detectUniverse, shortlistForAi, PICKER_SYSTEM,
 } from './scanner.js';
 import { bistStatus, computeFreshness } from './market-status.js';
-import { facts, anchors, cleanTail, closedBars, barSpanMs, performance, sparkPath, zoneSet, tradePlan } from './analysis.js';
+import { facts, anchors, cleanTail, closedBars, barSpanMs, performance as perfStats, sparkPath, zoneSet, tradePlan } from './analysis.js';
 import { APP_VERSION, APP_BUILD, SCHEMA_VERSION, RELEASE_NOTES } from './version.js';
 import { scorecard } from './scorecard.js';
 import { INDICATOR_GROUPS, MA_PRESETS } from './indicators.js';
@@ -169,7 +169,7 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const paintTheme = () => {
   document.documentElement.dataset.theme = settings.theme;
-  document.querySelector('meta[name=theme-color]').content = settings.theme === 'dark' ? '#0a0b0d' : '#f4f2ee';
+  document.querySelector('meta[name=theme-color]').content = settings.theme === 'dark' ? '#0b0d11' : '#f4f1eb';
   if (isApp) SystemBars.setStyle({ style: settings.theme === 'dark' ? 'DARK' : 'LIGHT' });
 };
 paintTheme();
@@ -1581,13 +1581,25 @@ async function refreshAiStatus() {
   }
 }
 
-// ---------- Mini Grafikli Satır Bileşeni (Ana Ekran + Piyasalar) ----------
+// ---------- Fiyat değişim geri bildirimi & Mini Grafik Bileşeni ----------
+// Görsel amaçlıdır: yalnızca gerçek fiyat değiştiğinde yön rengiyle kısa
+// bir zemin vurgusu yapar; veri akışına veya değere dokunmaz.
+const flashTimer = new WeakMap();
+function flashQuote(node, next, prev) {
+  if (!node || !Number.isFinite(next) || !Number.isFinite(prev) || next === prev) return;
+  node.classList.remove('flash-up', 'flash-down');
+  void node.offsetWidth;
+  node.classList.add(next > prev ? 'flash-up' : 'flash-down');
+  clearTimeout(flashTimer.get(node));
+  flashTimer.set(node, setTimeout(() => node.classList.remove('flash-up', 'flash-down'), 640));
+}
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 let sparkGradientSeq = 0;
 function makeSparkSvg(bs) {
   if (!bs?.length) return null;
   const closes = bs.map((x) => x.close);
-  const W = 58, H = 22, PAD = 2;
+  const W = 68, H = 26, PAD = 3;
   const d = sparkPath(closes, W, H, PAD);
   if (!d) return null;
   const up = closes.at(-1) >= closes[0];
@@ -1597,7 +1609,7 @@ function makeSparkSvg(bs) {
   s.setAttribute('preserveAspectRatio', 'none');
   s.setAttribute('class', `spark-svg ${up ? 'up' : 'down'}`);
   s.setAttribute('aria-hidden', 'true');
-  // Çizginin altında yumuşak alan dolgusu (renk currentColor'dan gelir).
+  // Çizginin altında sınırlı alan dolgusu (renk currentColor'dan gelir).
   const gid = `spark-grad-${++sparkGradientSeq}`;
   const defs = document.createElementNS(SVG_NS, 'defs');
   const grad = document.createElementNS(SVG_NS, 'linearGradient');
@@ -1619,13 +1631,23 @@ function makeSparkSvg(bs) {
   area.setAttribute('stroke', 'none');
   const pl = document.createElementNS(SVG_NS, 'polyline');
   pl.setAttribute('points', d);
+  pl.setAttribute('class', 'spark-line');
+  pl.setAttribute('pathLength', '1');
   pl.setAttribute('fill', 'none');
   pl.setAttribute('stroke', 'currentColor');
-  pl.setAttribute('stroke-width', '1.6');
+  pl.setAttribute('stroke-width', '1.5');
   pl.setAttribute('stroke-linejoin', 'round');
   pl.setAttribute('stroke-linecap', 'round');
   pl.setAttribute('vector-effect', 'non-scaling-stroke');
-  s.append(defs, area, pl);
+  // Son kapanış noktası: grafiğin "şu an nerede olduğunu" tek bakışta verir.
+  const last = d.split(' ').at(-1)?.split(',');
+  const dot = document.createElementNS(SVG_NS, 'circle');
+  if (last?.length === 2) {
+    dot.setAttribute('cx', last[0]); dot.setAttribute('cy', last[1]);
+    dot.setAttribute('r', '1.8'); dot.setAttribute('fill', 'currentColor');
+    dot.setAttribute('stroke', 'none');
+  }
+  s.append(defs, area, pl, dot);
   return s;
 }
 
@@ -1662,6 +1684,10 @@ function makeWatchRow(a, { live = true } = {}) {
 
   const paintRow = (q) => {
     if (!q || q.price == null) return;
+    const prev = Number(priceEl.dataset.raw);
+    const next = Number(q.price);
+    if (Number.isFinite(prev) && prev !== next) flashQuote(priceEl, next, prev);
+    priceEl.dataset.raw = String(q.price);
     priceEl.textContent = fmtPrice(q.price, a);
     if (q.change != null) {
       chgEl.textContent = pct(q.change);
@@ -1705,12 +1731,19 @@ function paintPulseCard(id) {
   if (!row) return;
   const a = findAsset(id), q = tapeQuotes.get(id);
   if (q?.price != null) {
+    const prev = Number(row.price.dataset.raw);
+    const next = Number(q.price);
+    if (Number.isFinite(prev) && prev !== next) flashQuote(row.price, next, prev);
+    row.price.dataset.raw = String(q.price);
     row.price.textContent = fmtPrice(q.price, a);
     row.price.classList.remove('pending');
   }
   if (q?.change != null) {
+    const down = q.change < 0;
     row.chg.textContent = pct(q.change);
-    row.chg.className = `pc-chg ${q.change < 0 ? 'down' : 'up'}`;
+    row.chg.className = `pc-chg ${down ? 'down' : 'up'}`;
+    row.card.dataset.tone = down ? 'down' : 'up';
+    row.spark.className = `pc-spark ${down ? 'down' : 'up'}`;
   }
 }
 
@@ -1725,19 +1758,44 @@ function renderPulse() {
   box.replaceChildren(...TAPE.map((id) => {
     const a = findAsset(id);
     const q = tapeQuotes.get(id);
+    const down = q?.change != null && q.change < 0;
     const pEl = el('span', {
       className: `pc-price${q?.price == null ? ' pending' : ''}`,
       textContent: q?.price != null ? fmtPrice(q.price, a) : '…',
     });
-    const cEl = el('span', { className: `pc-chg ${q?.change != null ? (q.change < 0 ? 'down' : 'up') : ''}`, textContent: q?.change != null ? pct(q.change) : ' ' });
+    if (q?.price != null) pEl.dataset.raw = String(q.price);
+    const cEl = el('span', { className: `pc-chg ${q?.change != null ? (down ? 'down' : 'up') : ''}`, textContent: q?.change != null ? pct(q.change) : ' ' });
+    const spark = el('span', { className: `pc-spark ${q?.change != null ? (down ? 'down' : 'up') : ''}` });
     const card = el('button', {
       type: 'button',
       className: 'pulse-card',
+      dataset: { tone: q?.change != null ? (down ? 'down' : 'up') : '' },
       onclick: () => openAsset(id, { switchToChart: true }).catch((e) => showToast('Hata', e.message)),
-    }, el('span', { className: 'pc-name', textContent: TAPE_SHORT[a?.code] ?? a?.code ?? id }), pEl, cEl);
-    pulseEls.set(id, { card, price: pEl, chg: cEl });
+    },
+    el('span', { className: 'pc-top' },
+      el('span', { className: 'pc-name', textContent: TAPE_SHORT[a?.code] ?? a?.code ?? id }),
+      spark),
+    pEl, cEl);
+    pulseEls.set(id, { card, price: pEl, chg: cEl, spark });
+    // Ek ağ isteği yapılmaz: takip listesinin doldurduğu sparkCache yeniden kullanılır.
+    const cached = sparkCache.get(id);
+    if (cached && Date.now() - cached.at < 300_000) {
+      const s = makeSparkSvg(cached.bars);
+      if (s) spark.replaceChildren(s);
+    }
     return card;
   }));
+}
+
+// Takip satırlarının önbelleğe aldığı mini grafikleri nabız kartlarına da yansıtır.
+function paintPulseSparks() {
+  for (const [id, row] of pulseEls) {
+    if (row.spark.childElementCount) continue;
+    const cached = sparkCache.get(id);
+    if (!cached || Date.now() - cached.at >= 300_000) continue;
+    const s = makeSparkSvg(cached.bars);
+    if (s) row.spark.replaceChildren(s);
+  }
 }
 
 // "Son Grafik" kartı da yalnız varlık değişince yeniden kurulur.
@@ -1772,7 +1830,7 @@ function renderResumeCard() {
       el('button', {
         type: 'button',
         className: 'resume-btn ai',
-        textContent: '✦ Analiz',
+        textContent: 'Analiz',
         onclick: () => {
           activeAssetId = a.id;
           syncAiAssetPill();
@@ -1789,7 +1847,10 @@ function renderHome() {
   $('home-watch-count').textContent = String(watch.length);
   const wl = $('home-watch');
   if (!watch.length) {
-    wl.replaceChildren(el('p', { className: 'note', style: 'text-align:center;padding:18px 8px', textContent: 'Takip listen boş. Piyasalar sekmesinden yıldızla varlık ekleyebilirsin.' }));
+    wl.replaceChildren(el('div', { className: 'scan-empty' },
+      el('strong', { textContent: 'Takip listen boş' }),
+      el('p', { textContent: 'Piyasalar sekmesinden bir varlık seçip yıldızla listene ekleyebilirsin.' }),
+      el('button', { type: 'button', className: 'btn main', textContent: 'Varlıkları keşfet', onclick: () => goView('markets') })));
     return;
   }
   wl.replaceChildren(...watch.map((id) => findAsset(id)).filter(Boolean).map((a) => makeWatchRow(a, { live: true })));
@@ -1834,16 +1895,16 @@ function renderBreadth(rows) {
   const wrap = $('scan-breadth');
   if (!rows?.length) { wrap.hidden = true; return; }
   const b = scanBreadth(rows);
-  const pctOf = (n) => `${((n / Math.max(1, b.total)) * 100).toFixed(1)}%`;
+  const pctOf = (n) => `${((n / Math.max(1, b.total)) * 100).toFixed(0)}%`;
   const extra = [
     b.tavan ? `${b.tavan} tavan` : '',
     b.taban ? `${b.taban} taban` : '',
-  ].filter(Boolean).join(' · ');
+  ].filter(Boolean).join(' · ') || `${b.flat} yatay`;
   wrap.replaceChildren(
     el('div', { className: 'breadth-labels' },
-      el('span', { className: 'up', textContent: `↑ ${b.up} yükselen` }),
-      el('span', { className: 'hub-meta', textContent: extra || `${b.flat} yatay` }),
-      el('span', { className: 'down', textContent: `↓ ${b.down} düşen` })),
+      el('span', { className: 'up', textContent: `↑ ${b.up} · ${pctOf(b.up)}` }),
+      el('span', { className: 'hub-meta', textContent: extra }),
+      el('span', { className: 'down', textContent: `↓ ${b.down} · ${pctOf(b.down)}` })),
     el('div', { className: 'breadth-bar' },
       el('i', { className: 'b-up', style: `width:${pctOf(b.up)}` }),
       el('i', { className: 'b-flat', style: `width:${pctOf(b.flat)}` }),
@@ -1854,15 +1915,30 @@ function renderBreadth(rows) {
 function makeRadarRow(r) {
   const a = findAsset(r.id);
   const chgCls = r.gunluk == null ? '' : r.gunluk < 0 ? 'down' : 'up';
+  // Etiket yığını yerine yalnızca istisna durumları rozetlenir;
+  // RSI ve hacim aşağıda hizalı sayısal kolonlarda okunur.
   const tags = [];
   if (r.isTavan) tags.push(el('span', { className: 'rtag up', textContent: 'Tavan' }));
   if (r.isTaban) tags.push(el('span', { className: 'rtag down', textContent: 'Taban' }));
-  if (r.rsi14 != null) tags.push(el('span', { className: `rtag ${r.rsi14 < 35 ? 'up' : r.rsi14 > 70 ? 'down' : ''}`, textContent: `RSI ${r.rsi14}` }));
-  if (r.hacimKati != null) tags.push(el('span', { className: `rtag ${r.hacimKati >= 1.5 ? 'warn' : ''}`, textContent: `${num(r.hacimKati, 1)}× H` }));
   if (r.emaBull === true) tags.push(el('span', { className: 'rtag up', textContent: 'EMA+' }));
   if (r.sikisma) tags.push(el('span', { className: 'rtag ai', textContent: 'Sıkışma' }));
 
   const scoreTone = r.skor == null ? 'mid' : r.skor >= 65 ? 'up' : r.skor <= 40 ? 'down' : 'mid';
+  const score = el('div', { className: `radar-score ${scoreTone}` },
+    el('span', { className: 'radar-score-val', textContent: r.skor != null ? String(r.skor) : '–' }),
+    el('span', { className: 'radar-score-track' },
+      el('i', { style: `width:${Math.max(0, Math.min(100, r.skor ?? 0))}%;background:var(--${scoreTone === 'up' ? 'up' : scoreTone === 'down' ? 'down' : 'accent'})` })));
+
+  const rsiTone = r.rsi14 == null ? '' : r.rsi14 < 35 ? 'up' : r.rsi14 > 70 ? 'down' : '';
+  const rsiMetric = el('div', { className: 'rmetric', title: '14 günlük göreli güç endeksi' },
+    el('span', { textContent: 'RSI' }),
+    el('strong', { className: rsiTone, textContent: r.rsi14 != null ? String(r.rsi14) : '–' }),
+    el('i', {}, el('b', { style: `width:${r.rsi14 != null ? Math.max(0, Math.min(100, r.rsi14)) : 0}%;background:var(--${rsiTone || 'ai'})` })));
+  const volMetric = el('div', { className: 'rmetric', title: '20 günlük ortalama hacme oran' },
+    el('span', { textContent: 'HACİM' }),
+    el('strong', { className: r.hacimKati != null && r.hacimKati >= 1.5 ? 'warn' : '', textContent: r.hacimKati != null ? `${num(r.hacimKati, 1)}×` : '–' }),
+    el('i', {}, el('b', { style: `width:${r.hacimKati != null ? Math.max(0, Math.min(100, (r.hacimKati / 3) * 100)) : 0}%;background:var(--${r.hacimKati != null && r.hacimKati >= 1.5 ? 'accent' : 'ai'})` })));
+
   const starBtn = el('button', {
     type: 'button',
     className: 'wrow-star',
@@ -1880,16 +1956,17 @@ function makeRadarRow(r) {
     className: 'wrow-main',
     onclick: () => openAsset(r.id, { switchToChart: true }).catch((e) => showToast('Hata', e.message)),
   },
-  el('span', { className: `score-pill ${scoreTone}`, style: 'min-width:34px;text-align:center', textContent: r.skor != null ? String(r.skor) : '–' }),
+  score,
   el('span', { className: 'wrow-id' },
     el('strong', { textContent: r.code }),
     el('small', { textContent: r.name }),
-    el('span', { className: 'rrow-tags' }, ...tags)),
+    tags.length ? el('span', { className: 'rrow-tags' }, ...tags) : null),
+  el('span', { className: 'radar-metrics' }, rsiMetric, volMetric),
   el('span', { className: 'wrow-num' },
     el('strong', { textContent: a ? fmtPrice(r.fiyat, a) : num(r.fiyat) }),
     el('span', { className: `chg-pill ${chgCls}`, textContent: r.gunluk != null ? pct(r.gunluk) : '–' })));
 
-  return el('div', { className: 'wrow' }, mainBtn, starBtn);
+  return el('div', { className: 'wrow radar-row', dataset: { code: r.code } }, mainBtn, starBtn);
 }
 
 async function runRadarScan(universe = scanUniv, { force = true, notify = true } = {}) {
@@ -1945,21 +2022,31 @@ function renderMarketDashboard(rows) {
   const rising = rows.filter((row) => Number(row.gunluk) > 0).length;
   const oversold = rows.filter((row) => row.rsi14 != null && row.rsi14 <= PRESET_CONFIG.oversoldRsi).length;
   const volume = rows.filter((row) => Number(row.hacimKati) >= PRESET_CONFIG.volumeRatio).length;
-  const stat = (label, value, preset, tone = '') => el('button', {
-    type: 'button', className: `market-stat ${tone}`,
-    onclick: () => {
+  const stat = (label, value, preset, tone = '') => {
+    const button = el('button', {
+      type: 'button', className: `market-stat ${tone}`,
+      onclick: () => {
       scanPreset = preset;
       for (const button of document.querySelectorAll('#radar-presets button')) {
         button.setAttribute('aria-selected', String(button.textContent === (PRESETS.find(([id]) => id === preset)?.[1] ?? '')));
       }
+      for (const button of document.querySelectorAll('.market-stat')) {
+        button.setAttribute('aria-pressed', 'false');
+      }
+      for (const b of document.querySelectorAll('.market-stat')) b.setAttribute('aria-pressed', 'false');
+      button.setAttribute('aria-pressed', 'true');
       renderMarkets();
     },
-  }, el('strong', { textContent: String(value) }), el('span', { textContent: label }));
+    }, el('strong', { textContent: String(value) }), el('span', { textContent: label }));
+    button.setAttribute('aria-pressed', String(scanPreset === preset));
+    return button;
+  };
   wrap.replaceChildren(
-    stat('taranan hisse', rows.length, 'all'),
-    stat('yükselen', rising, 'gainers', 'up'),
-    stat(`RSI ≤ ${PRESET_CONFIG.oversoldRsi}`, oversold, 'oversold', 'ai'),
-    stat(`hacim ≥ ${PRESET_CONFIG.volumeRatio}×`, volume, 'volume'),
+    el('div', { className: 'market-metrics' },
+      stat('taranan hisse', rows.length, 'all'),
+      stat('yükselen', rising, 'gainers', 'up'),
+      stat(`RSI ≤ ${PRESET_CONFIG.oversoldRsi}`, oversold, 'oversold', 'ai'),
+      stat(`hacim ≥ ${String(PRESET_CONFIG.volumeRatio).replace('.', ',')}×`, volume, 'volume')),
     el('div', { className: 'market-dashboard-note', textContent: scanState?.source === 'cloud' ? 'Bulut taraması · worker sonuçları' : 'Yerel tarama · kapanmış günlük barlar' }),
   );
   wrap.hidden = false;
@@ -2340,6 +2427,10 @@ function paint(p, c, q, a = asset()) {
     if (c) { c.textContent = ''; c.className = ''; }
     return;
   }
+  const prevPrice = Number(p.dataset.raw);
+  const nextPrice = Number(q.price);
+  if (Number.isFinite(prevPrice) && prevPrice !== nextPrice) flashQuote(p, nextPrice, prevPrice);
+  p.dataset.raw = String(q.price);
   p.textContent = a ? fmtPrice(q.price, a) : num(q.price);
   if (q.change != null) { c.textContent = pct(q.change); c.className = q.change < 0 ? 'down' : 'up'; }
   else if (c) { c.textContent = ''; c.className = ''; }
@@ -2429,6 +2520,7 @@ async function refreshTape() {
   const meta = $('hub-updated');
   if (meta) meta.textContent = `Güncellendi ${stamp} · ~15 dk gecikmeli`;
   if (currentView === 'home') { renderPulse(); renderResumeCard(); }
+  paintPulseSparks();
 
   try {
     const curr = Object.fromEntries(TAPE.map((id) => [id, tapeQuotes.get(id) ?? {}]));
@@ -2649,13 +2741,14 @@ function renderScorecardCard(sc, title) {
   const rows = el('div', { className: 'sc-rows' }, ...sc.parts.map((p) => {
     const max = p.max || 20;
     const missing = p.pts == null;
-    const normPct = missing ? 0 : Math.max(4, Math.min(100, Math.round(((p.pts + max) / (2 * max)) * 100)));
+    const half = missing ? 0 : Math.max(2, Math.min(50, (Math.abs(p.pts) / max) * 50));
     const barColor = p.pts > 0 ? 'var(--up)' : p.pts < 0 ? 'var(--down)' : 'var(--accent)';
+    const left = p.pts < 0 ? 50 - half : 50;
     return el('div', { className: 'sc-row' },
       el('div', { className: 'sc-row-top' },
         el('span', { textContent: p.label }),
         el('span', { className: p.pts > 0 ? 'up' : p.pts < 0 ? 'down' : '', textContent: missing ? '–' : `${p.pts > 0 ? '+' : p.pts < 0 ? '−' : ''}${Math.abs(p.pts)}` })),
-      el('div', { className: 'sc-track' }, el('div', { className: 'sc-fill', style: `width:${normPct}%;background:${barColor}` })),
+      el('div', { className: 'sc-track' }, el('div', { className: `sc-fill from-zero${p.pts < 0 ? ' negative' : ''}`, style: `left:${left}%;width:${half}%;background:${barColor}` })),
       el('div', { className: 'sc-row-note', textContent: p.note }));
   }));
   wrap.append(
@@ -2677,7 +2770,7 @@ function renderMtfCard(rows, code) {
   const grid = el('div', { className: 'mtf-grid' }, ...rows.map((r) => {
     const cls = r.yon === 'yukarı' ? 'up' : r.yon === 'aşağı' ? 'down' : 'mid';
     const arrow = r.yon === 'yukarı' ? '↑ Yukarı' : r.yon === 'aşağı' ? '↓ Aşağı' : '→ Yatay';
-    return el('div', { className: 'mtf-cell' },
+    return el('div', { className: `mtf-cell ${cls}` },
       el('div', { className: 'mtf-tf', textContent: r.dilim }),
       el('div', { className: `mtf-dir ${cls}`, textContent: arrow }),
       el('div', { className: 'mtf-sub', textContent: `RSI ${r.rsi ?? '–'}${r.macd != null ? ` · MACD ${r.macd > 0 ? '+' : '−'}${num(Math.abs(r.macd))}` : ''}` }));
@@ -2723,7 +2816,13 @@ function renderLocalBriefCard(f) {
     kpi('ATR Risk', f.atrYuzde != null ? `%${num(f.atrYuzde, 1)}` : '–'));
   const levels = el('div', { className: 'lvl-chips' });
   for (const z of f.bolgeler.slice(0, 4)) {
-    levels.append(el('span', { className: `lvl-chip ${z.tur === 'destek' ? 'sup' : 'res'}`, textContent: `${z.tur === 'destek' ? 'D' : 'R'} ${spanPrice(z.alt, z.ust, a)}` }));
+    const mid = (z.alt + z.ust) / 2;
+    const dist = f.fiyat > 0 && Number.isFinite(mid) ? `${num(Math.abs((mid / f.fiyat - 1) * 100), 1)}%` : '';
+    levels.append(el('span', {
+      className: `lvl-chip ${z.tur === 'destek' ? 'sup' : 'res'}`,
+      title: dist ? `Fiyata uzaklık: ${dist}` : '',
+      textContent: `${z.tur === 'destek' ? 'D' : 'R'} ${spanPrice(z.alt, z.ust, a)}${dist ? ` · ${dist}` : ''}`,
+    }));
   }
   const lines = [];
   lines.push(`Yapı: ${{ yukarı: 'yükselen tepeler ve dipler', aşağı: 'alçalan tepeler ve dipler', yatay: 'yatay / kararsız' }[f.yapi.yon]}.`);
@@ -2748,7 +2847,7 @@ async function buildMarketSummary() {
     try {
       const a = findAsset(id), bs = await barsOf(id, 'D', 90);
       const q = tapeQuotes.get(id) ?? await quoteAsset(id).catch(() => ({}));
-      const p = performance(bs);
+      const p = perfStats(bs);
       rows.push({ id, varlik: a.name, kod: a.code, birim: a.currency, fiyat: q.price != null ? +q.price.toFixed(a.decimals) : bs.at(-1)?.close, gunluk: q.change ?? p.gunluk, hafta: p.hafta, ay: p.ay });
     } catch { /* atlanır */ }
   }));
@@ -2797,7 +2896,7 @@ async function buildBulk() {
       const id = ids[i++];
       try {
         const a = findAsset(id), bs = await barsOf(id, 'D', 250);
-        const sc = scorecard(bs), p = performance(bs);
+        const sc = scorecard(bs), p = perfStats(bs);
         const q = tapeQuotes.get(id) ?? await quoteAsset(id).catch(() => ({}));
         rows.push({ id, varlik: a.name, kod: a.code, birim: a.currency, fiyat: q.price ?? bs.at(-1)?.close, gunluk: q.change ?? p.gunluk, ay: p.ay, skor: sc?.score ?? null, etiket: sc?.label ?? null });
       } catch { /* atlanır */ }
@@ -2926,12 +3025,15 @@ function md(text) {
 function renderWelcomeInto(container) {
   const sc = loaded.bars.length >= 5 && loaded.key.startsWith(`${assetId()}|`) ? scorecard(loaded.bars) : null;
   const ctxPill = `${ticker()} · ${TF[tf()]}${sc ? ` · ${sc.score}` : ''}`;
+  let seq = 0;
   const card = (t, s, q, cls = '') => el('button', { type: 'button', className: `qcard ${cls}`, onclick: () => submit(q) },
+    el('span', { className: 'q-num', textContent: String(++seq).padStart(2, '0') }),
     el('strong', { textContent: t }), el('small', { textContent: s }));
   const links = [['Teknik skor', 'Teknik skorumu göster'], ['Destek & direnç', 'Destek ve direnç çiz'], ['Altın vs Gümüş', 'Altın ve gümüşü karşılaştır']];
   const w = el('div', { className: 'welcome minimal' },
-    el('div', { className: 'welcome-top' }, el('h3', { textContent: 'Ne analiz edelim?' }), el('span', { className: 'w-ctx', textContent: ctxPill })),
-    el('p', { textContent: 'Grafik analizi, canlı çizim ve güncel haber için Türkçe komut yaz.' }),
+    el('div', { className: 'eyebrow', textContent: 'Analiz Konsolu' }),
+    el('div', { className: 'welcome-top' }, el('h3', { textContent: 'Teknik değerlendirme' }), el('span', { className: 'w-ctx', textContent: ctxPill })),
+    el('p', { textContent: 'Seçili varlık için teknik skor, çoklu zaman dilimi ve grafik çizimi için bir komut seç veya yaz.' }),
     el('div', { className: 'quick-grid' },
       card('Grafik analizi', 'Görsel + MTF + canlı çizim', `${ticker()} grafik analizi`, 'ai'),
       card('Özel çizim', 'AI tespit eder ve çizer', 'Bu grafiğe özel çiz', 'ai'),
@@ -3112,7 +3214,7 @@ async function askAi(text, done, image = null, { hasCardAlready = false, wantSke
     for (const id of mentioned.slice(0, 4)) {
       try {
         const oa = findAsset(id), bs = await barsOf(id, 'D', 250);
-        context.karsilastirma.push({ kod: oa.code, ad: oa.name, birim: oa.currency, fiyat: bs.at(-1)?.close, performans: performance(bs), ozet: facts(bs) });
+        context.karsilastirma.push({ kod: oa.code, ad: oa.name, birim: oa.currency, fiyat: bs.at(-1)?.close, performans: perfStats(bs), ozet: facts(bs) });
       } catch { /* atlanır */ }
     }
   }
@@ -5189,6 +5291,7 @@ if (isApp) App.addListener('backButton', () => {
   if (currentView === 'chart' && !$('chat').hidden) return openChat(false);
   if (currentView === 'chart') return goView(lastHubView || 'home');
   if (currentView !== 'home') return goView('home');
+setTimeout(paintPulseSparks, 1_500);
   App.minimizeApp();
 });
 
@@ -5239,6 +5342,13 @@ if (!isApp) {
     showToast,
     showAlarmBanner,
     can: () => Boolean(vela),
+    // Görsel bileşenlerin DOM doğrulaması için salt okunur yardımcılar.
+    ui: {
+      renderHome, renderMarkets, renderMarketDashboard, renderPulse, paintPulseCard,
+      renderBreadth, makeRadarRow, makeWatchRow, makeSparkSvg,
+      renderWelcomeInto, renderScorecardCard, renderMtfCard, renderLocalBriefCard,
+      renderResumeCard, flashQuote,
+    },
     mcpBridge,
     captureChartJpeg: () => (hasChart() ? captureChartJpeg(chart(), { hostEl: $('chart'), theme: settings.theme }) : null),
   };

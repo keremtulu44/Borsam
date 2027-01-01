@@ -5,7 +5,16 @@ import { fmtPrice } from './assets.js';
 
 export const $ = (id) => document.getElementById(id);
 export const el = (tag, props = {}, ...kids) => {
-  const e = Object.assign(document.createElement(tag), props);
+  const e = document.createElement(tag);
+  // dataset yalnız okunabilir bir erişimcidir; Object.assign ile doğrudan
+  // atanamaz. Veri niteliklerini ayrıca işleyip DOM'a güvenle yazarız.
+  for (const [key, value] of Object.entries(props ?? {})) {
+    if (key === 'dataset' && value && typeof value === 'object') {
+      for (const [dk, dv] of Object.entries(value)) {
+        if (dv != null) e.dataset[dk] = String(dv);
+      }
+    } else e[key] = value;
+  }
   e.append(...kids);
   return e;
 };
