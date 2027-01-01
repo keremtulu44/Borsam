@@ -10,10 +10,10 @@
 | Kapı | Önce | Sonra |
 |---|---|---|
 | Kök `npm test` (Worker) | 133 pass | **172 pass / 0 fail** (+39 yeni test) |
-| `borsam npm test` (uygulama) | 328 koşu / 326 pass / 2 skip | **337 koşu / 335 pass / 2 skip (canvas) / 0 fail** |
+| `borsam npm test` (uygulama) | 328 koşu / 326 pass / 2 skip | **354 koşu / 352 pass / 2 skip (canvas) / 0 fail** |
 | `vite build` | ✓ | ✓ (355 modül) |
 
-Yeni test dosyaları: `test/agent-ledger.test.mjs` (12), `test/protocol-surface.test.mjs` (15), `test/alert-contract.test.mjs` (7), `test/doc-identity.test.mjs` (5), `borsam/test/alert-parity.test.mjs` (3), `borsam/test/storage-save.test.mjs` (6).
+Yeni test dosyaları: `test/agent-ledger.test.mjs` (12), `test/protocol-surface.test.mjs` (15), `test/alert-contract.test.mjs` (7), `test/doc-identity.test.mjs` (5), `borsam/test/alert-parity.test.mjs` (3), `borsam/test/storage-save.test.mjs` (6), `borsam/test/autosave.test.mjs` (10), `borsam/test/autosave-wiring.test.mjs` (7).
 
 ## 1. Worker / protokol bulguları (W1–W12)
 
@@ -39,6 +39,7 @@ Yeni test dosyaları: `test/agent-ledger.test.mjs` (12), `test/protocol-surface.
 | ID | Bulgu | Etki | Onarım | Kilit |
 |---|---|---|---|---|
 | **A1** | `ui-helpers.save()` **her hatayı `catch {}` ile yutuyor** | WebView kotası (~10 MB) dolunca veya dairesel veri serialize edilemeyince çizimler sessizce kaybolur; kullanıcı "kaydoldu" sanır → **kullanıcı verisi kaybı** | `save()` `{ok, reason}` döner (`quota \| serialize \| unavailable`); `classifyStorageError` (QuotaExceeded / NS_ERROR_DOM_QUOTA / code 22/1014); `setStorageFailureListener` → 60 sn cooldown'lu **"Kaydedilemedi"** uyarısı + Ayarlar eylemi; sayaç `manage_indicators` teşhisinde `storage` alanında; `localStorage` olmayan ortamda çökme yok | `storage-save` (6) |
+| **A3** | `keep()` bekçilerden birine takılınca (transaction derinliği / sembol geçiş penceresi / TF yüklenmeden önce) çizim olayı **hiçbir şey yapmadan düşüyordu ve yeniden denenmiyordu**; kapanışta veya sayfa gizlenirken yazan akış, periyodik yedek yazım yoktu | Kullanıcı çizimi ekranda görür, kayıtta yoktur → “çizdiğim grafikler kayboluyor, son bıraktığım kalıyor” | Yeni `borsam/src/autosave.js`: yazılamayan kayıt **kirli** kalır ve debounce 500 ms / maxWait 3 sn / interval 15 sn ile yeniden denenir; `visibilitychange(hidden)` + `pagehide` + `blur` → anında flush; transaction commit `settle()` ile çift yazma yok; `#save-state` rozeti (kaydedildi / kaydediliyor… / kaydedilemedi, aria-live + reduced-motion) | `autosave` (10) + `autosave-wiring` (7, happy-dom) |
 | **A2** | Dizi beklenen anahtarlar (`alerts/recent/pine/agentIndicators/agentPine/drawingTemplates`) bozuk kayıtta (nesne/sayı/kinik JSON) `TypeError` üretiyordu | Uygulama açılışında/ajan eyleminde çökme | `loadList()` biçim doğrulaması → boş dizi; 11 çağrı noktası taşındı | `storage-save` A2 |
 
 **Kodda `DENETİM 2027-01-01` imzaları** bırakıldı (W ve A numaralarıyla) — satır bazında rapora bağlanabilir.
@@ -62,10 +63,11 @@ Onarım: dört doküman + `borsam/README.md` güncellendi ve kalıcı bekçi ola
 1. **Vela 0.11.7 yükseltmesi** — planda "ayrı iş" kararı var; bu tur 0.11.x davranışını korudu (`fromJSON` history silently drops → fail-closed rollback yolu bunu varsayıyor). Yükseltmede `rollback_*` kodlarının yeniden doğrulanması gerekir.
 2. **Pine/AGPL ticari dağıtım kapısı** — hukuki karar bekliyor; release gate olarak duruyor. Kod tarafında `attribution`/NOTICE izleri korundu.
 3. **Push / backend alarm vaadi** — `push` yapılıp yapılmayacağı ve gerçek cihaz alarmı bu turda **sözleşmeye alınmadı** (kullanıcı kararı: push yok).
-4. **APK/CI doğrulaması bu sandbox'ta yapılamadı:** `@capacitor/cli@9.2.1` node ≥24 istiyor, sandbox node v22.22.3 → `cap sync`/gradle yolunu burada çalıştırmadım. `vite build` ✓ ama **cihaz runtime doğrulaması (browser/Android) bekliyor** — plandaki kapı gibi.
-5. **W11 davranış değişikliği müşterileri etkiler:** `/api/analyze`, `/api/candles` ve analiz araçları boş veride artık 200+`ok:true` yerine **400 + `data_unavailable`** döner. Eski davranışa bağımlı harici betik varsa `ok` alanına bakmalı (zarf yine okunabilir). Uygulama tarafı `rest.js` hata zarfını zaten tolere ediyor; 328 uygulama testi bunu doğruluyor.
-6. **Dedupe önbelleği TTL'i (5 dk) sabit** — çok uzun seanslarda `resultBytes` tavanı ile birlikte ayar olarak ortama taşınabilir (`MCP_CACHE_TTL_MS` önerisi).
-7. **`loadList` migrasyonu:** bozuk kaydı boş diziye düşürmek veri kaybını **gizleyebilir**; A1 ile birlikte kullanıcı uyarılıyor ama kalıcı çözüm "bozuk yedeği `borsam.corrupt.*` anahtarına kopyalayıp sonraki sürümde sormak" olabilir (bir sonraki tur işi).
+4. **Çizimler bulut yedeğinde değil:** `buildUserBlob()` yalnız `watch/alerts/recent/settings/pine` gönderiyor — **`draw.*` anahtarları cihazda**. Cihaz verisi silinirse/telefon değişirse çizimler gitmez; kota dolması riskini de besliyor. Kapsamlı teklif §8.
+5. **APK/CI doğrulaması bu sandbox'ta yapılamadı:** `@capacitor/cli@9.2.1` node ≥24 istiyor, sandbox node v22.22.3 → `cap sync`/gradle yolunu burada çalıştırmadım. `vite build` ✓ ama **cihaz runtime doğrulaması (browser/Android) bekliyor** — plandaki kapı gibi.
+6. **W11 davranış değişikliği müşterileri etkiler:** `/api/analyze`, `/api/candles` ve analiz araçları boş veride artık 200+`ok:true` yerine **400 + `data_unavailable`** döner. Eski davranışa bağımlı harici betik varsa `ok` alanına bakmalı (zarf yine okunabilir). Uygulama tarafı `rest.js` hata zarfını zaten tolere ediyor; 328 uygulama testi bunu doğruluyor.
+7. **Dedupe önbelleği TTL'i (5 dk) sabit** — çok uzun seanslarda `resultBytes` tavanı ile birlikte ayar olarak ortama taşınabilir (`MCP_CACHE_TTL_MS` önerisi).
+8. **`loadList` migrasyonu:** bozuk kaydı boş diziye düşürmek veri kaybını **gizleyebilir**; A1 ile birlikte kullanıcı uyarılıyor ama kalıcı çözüm "bozuk yedeği `borsam.corrupt.*` anahtarına kopyalayıp sonraki sürümde sormak" olabilir (bir sonraki tur işi).
 
 ## 6. Yayın notu
 
@@ -80,4 +82,33 @@ c7bb707 alert: alarm kuralları paylaşılı tek kaynağa, relay soket sahipliğ
 3f636a6 storage: depolama hataları kullanıcıya görünür, bozuk kayıtlar TypeError üretmez (A1, A2)
 4eb3f47 docs: sürüm kimliği ve araç yüzeyi senkronu, bayatlama bekçisi (W-doc)
 ```
-Toplam: 20 dosya, +1861 / −166.
+Toplam: 27 dosya, ~+2700 / −180.
+
+## 8. Çizim kaybı şikâyeti (kullanıcı bildirimi → A3)
+
+**Bildirim:** “Grafiklerin kaydedilmesinde sorun var; en son bıraktığım grafik ancak uygulamayı kapatınca kayıtlı. Anlık olmalı, zor olacaksa belirli aralıklarla olsun.”
+
+**Doğrulanan kök nedenler (kod kanıtı, `borsam/src/main.js`):**
+1. `keep()` üç bekçiden birine takılırsa **sessizce çıkıyordu** ve olay bir daha işlenmiyordu:
+   `drawingPersistenceDepth > 0` (transaction/önizleme), `assetId() !== currentChartAsset`
+   (sembol değişim penceresi), `loadedScope !== storeKey()` (TF değişti, çizim kümesi henüz
+   yüklenmedi). Bu pencerelerde çizilen nesneler ekranda kalır, diske hiç yazılmaz.
+2. Kapanış/gizlenme akışı yoktu: `pagehide` / `visibilitychange` / Capacitor `pause` için
+   hiçbir flush yok. Android uygulamayı recents'ten öldürdüğünde bekleyen iş kaybolur.
+3. Periyodik yedek yazım yoktu — tek güvence Vela olaylarıydı.
+4. Kota dolması hâlinde yazım zaten sessizce düşüyordu (A1).
+
+**Yapılan:** `borsam/src/autosave.js` (saf politika, enjekte saat/timer) + main.js bağlantısı:
+yazılamayan kayıt **kirli** sayılır ve 500 ms debounce / 3 sn maxWait / 15 sn interval ile
+yeniden denenir; sayfa gizlenirken ve kapanırken anında flush; transaction commit `settle()`
+ile çifte yazma engellenir; `#save-state` rozeti kullanıcıya **kaydedildi / kaydediliyor… /
+kaydedilemedi** durumunu gösterir (renk + metin, `aria-live`, reduced-motion).
+
+**Kalan dürüst sınır:** bu, “olay anında yazma + garantili yeniden deneme” modelidir;
+tarayıcı/WebView **aniden** öldürülürse en fazla debounce penceresi (≤500 ms, engel
+hâlinde ≤3 sn) kadar son değişiklik kaybedilebilir. Sıfır pencere için diske yazımın
+senkron olması gerekir ki bu, çizim başına maliyeti artırır; mevcut model bunu kabul
+edilebilir bir denge olarak seçer. İstenirse bir sonraki adım: **çizimlerin bulut
+yedeklerine alınması** (`draw.*` → `user-state` blob, kapsam bazlı, kota farkındalıklı)
+— bu, cihaz değişimi/veri silme kayıplarını da kapatır ve tek başına en yüksek değerli
+eklemdir. Onay verirsen ayrı iş olarak yaparım.

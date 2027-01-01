@@ -11,6 +11,17 @@ Kişisel kullanım için Android uygulaması (Capacitor).
 
 ## 01.01.2027 Denetim Turu (uygulama katmanı)
 
+- **A3 · Çizim kayıt sürekliliği (kullanıcı bildirimi):** “çizdiğim grafikler kayboluyor,
+  son bıraktığım ancak kapanınca kalıyor” şikâyetinin kökü: `keep()` bekçilere takılınca
+  (transaction derinliği, sembol/TF geçiş penceresi) yazım **hiç yapılmıyor ve hiç
+  yeniden denenmiyordu**; kapanış/gizlenme flush’ı ve periyodik yazım yoktu. Yeni
+  `src/autosave.js` ile: yazılamayan kayıt **kirli** kalır → 500 ms debounce, 3 sn
+  maxWait, 15 sn interval ile yeniden deneme; `visibilitychange(hidden)` + `pagehide` +
+  `blur` → anında yazma; transaction commit `settle()` (çift yazma yok). Grafik araç
+  çubuğunda **kayıt rozeti**: `kaydedildi · 14:32` / `kaydediliyor…` / `kaydedilemedi`
+  (`aria-live`, reduced-motion, renk dışı metin ipucu). Test kapısı: 10 + 7 yeni test.
+
+
 Kök `DENETIM-RAPORU-2027-01-01.md` ile birlikte okunur. Uygulamada bulunan ve kapatılanlar:
 
 - **A1 · Sessiz depolama kaybı (kritik-kullanıcı etkisi):** `ui-helpers.save()` her hatayı

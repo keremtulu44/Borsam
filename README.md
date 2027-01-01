@@ -18,9 +18,10 @@ Kod + protokol + doküman denetimi. Ayrıntı ve ölçümler: **`DENETIM-RAPORU-
 - **W8 alarm kuralları:** Yeni `shared/alert-contract.js` (protokol `2027-01-01.a1`) — uygulama (`borsam/src/alerts.js`) ve Worker (`relay-do.js → sweepAlarms`) aynı değerlendiriciyi kullanır. Eski Worker heuristiği (`above` olmayan = `below`) yedeğe karışan bir koşulu ters yönde tetikleyip kullanıcı alarmını silebiliyordu; kota çekmeleri 4'lü havuza alındı.
 - **W9 relay:** Attachment'ı okunamayan bir soket kapanınca sahipliği **bilinen** bekleyen komutlar iptal edilmiyor (sahte "bağlantı kapandı" → 504 yerine komut sahibi sokette bekliyor).
 - **W10:** Bozuk percent-kodlama (`/api/candles/%E0%A4%A`) `URIError` ile 500 üretmiyor.
+- **A3 çizim kaydı:** `keep()` bekçiye takılınca çizim olayı sessizce düşüyordu ve yeniden denenmiyordu; kapanışta/gizlenirken yazan akış yoktu. Yeni `borsam/src/autosave.js` kirli kaydı 500 ms/3 sn/15 sn ile yeniden dener, `pagehide`/`visibilitychange` anında yazar, araç çubuğunda **kayıt rozeti** gösterir.
 - **Doküman senkronu:** README/borsam README başlıkları `v7.9.0 / build 22`, `SURUM-DAGITIMI.md` kimlik tablosu, `AJAN-PROMPTU*.md` "40 araç" + sözleşme `2026-12-27.1`. Bu eşleşme `test/doc-identity.test.mjs` ile kilitli — sürüm yükseltirken doküman unutulursa test kırılır.
 - **Doğrulanıp dokunulmayanlar:** Sohbet metni `esc()` ile kaçırılıyor (innerHTML XSS yok), `eval`/`new Function` yok, uzak sunucuda WSS zorunlu, token yedeği iki katmanda da reddediliyor, imzalama kimliği kalıcı.
-- **Test kapısı:** kök `npm test` → **156 pass / 0 fail**, uygulama `npm test` → **328 koşu / 326 pass / 2 skip** (canvas). Yeni: `test/agent-ledger.test.mjs`, `test/protocol-surface.test.mjs`, `test/doc-identity.test.mjs`.
+- **Test kapısı:** kök `npm test` → **172 pass / 0 fail**, uygulama `npm test` → **354 koşu / 352 pass / 2 skip (canvas)**. Yeni: `test/agent-ledger`, `test/protocol-surface`, `test/alert-contract`, `test/doc-identity`, `borsam/test/autosave`, `borsam/test/autosave-wiring`, `borsam/test/alert-parity`, `borsam/test/storage-save`.
 
 ## 27.12.2026 v7.7.0 Sürümü
 
