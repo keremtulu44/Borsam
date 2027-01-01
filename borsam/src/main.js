@@ -1518,7 +1518,7 @@ function goView(next) {
     else btn.removeAttribute('aria-current');
   }
 
-  if (next === 'home') renderHome();
+  if (next === 'home') { renderHome(); setTimeout(paintPulseSparks, 1_500); }
   else if (next === 'markets') {
     renderMarkets();
     // Piyasalar sekmesinin açılışı: taze önbellek varsa ağ isteği oluşturmaz;
@@ -5291,7 +5291,6 @@ if (isApp) App.addListener('backButton', () => {
   if (currentView === 'chart' && !$('chat').hidden) return openChat(false);
   if (currentView === 'chart') return goView(lastHubView || 'home');
   if (currentView !== 'home') return goView('home');
-setTimeout(paintPulseSparks, 1_500);
   App.minimizeApp();
 });
 
