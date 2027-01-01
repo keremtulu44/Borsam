@@ -7,7 +7,7 @@ import {
   cfgFrom, restHealth, restStatus, restSearch, restTool,
   restUserStateGet, restUserStatePut, restAlarmEvents, restAlarmAck, lastBudget,
 } from './rest.js';
-import { ALL_ASSETS, EXTRA_ASSETS, findAsset, storageKeyOf, fmtPrice, assetsMentioned } from './assets.js';
+import { ALL_ASSETS, EXTRA_ASSETS, findAsset, normalizeAssetIds, storageKeyOf, fmtPrice, assetsMentioned } from './assets.js';
 import { AutoDraw, tools, isTool, toolTitle, normalizeSketch } from './draw.js';
 import { DrawCursor } from './cursor.js';
 import { captureChartJpeg, compressImageFile } from './vision.js';
@@ -17,9 +17,10 @@ import {
   filterScanRows, cloudRowsToLocal, isScannerQuery, detectUniverse, shortlistForAi, PICKER_SYSTEM,
 } from './scanner.js';
 import { bistStatus, computeFreshness } from './market-status.js';
-import { facts, anchors, cleanTail, closedBars, barSpanMs, performance, sparkPath, zoneSet, tradePlan } from './analysis.js';
+import { facts, anchors, cleanTail, closedBars, barSpanMs, performance as perfStats, sparkPath, zoneSet, tradePlan } from './analysis.js';
 import { APP_VERSION, APP_BUILD, SCHEMA_VERSION, RELEASE_NOTES } from './version.js';
 import { scorecard } from './scorecard.js';
+import { hamScorecard, hamScorecardTextFromResult } from './ham-score.js';
 import { INDICATOR_GROUPS, MA_PRESETS } from './indicators.js';
 import { parse, plain, INDICATORS } from './commands.js';
 import { makeAlert, normalizeAlert, checkAlerts, bigMoves } from './alerts.js';
@@ -38,7 +39,10 @@ import { duplicateSpec } from './drawing-edit.js';
 import { VelaDrawingAdapter } from './drawing-runtime.js';
 import { canonicalAssetId, canonicalScopeKey, storageScopeKey as toStorageScopeKey } from './asset-scope.js';
 import { classifyOperation, stableStringify } from '../../shared/approval-contract.js';
-import { $, el, load, save as saveStorage, sleep, num, pct, spanPrice, TF, TAPE, TAPE_SHORT, shortCode, svg, ICONS, avIcon } from './ui-helpers.js';
+import { createAutoSave } from './autosave.js';
+import { captureStorage, restoreStorageSnapshot, storageFailureError, writeStorageBatch } from './storage-transaction.js';
+import { $, el, load, loadList, save as saveStorage, setStorageFailureListener, STORAGE_REASONS,
+  sleep, num, pct, spanPrice, TF, TAPE, TAPE_SHORT, shortCode, svg, ICONS, avIcon } from './ui-helpers.js';
 
 // ---------- Tembel grafik motoru (Vela) ----------
 // Grafik motoru + Pine yorumlayıcısı uygulamanın en ağır parçası (~3.5 MB).
@@ -66,6 +70,7 @@ async function loadVela() {
         TOUCH_GROUP_LABELS: touch.TOUCH_GROUP_LABELS,
         touchDrawingCatalog: touch.touchDrawingCatalog,
         touchToolHint: touch.touchToolHint,
+        TOOL_ANCHORS: touch.TOOL_ANCHORS,
       };
       return vela;
     })().catch((error) => { velaLoading = null; throw error; });
@@ -95,15 +100,31 @@ const settings = {
   apiMode: loadedSettings?.apiMode === 'ask' ? 'ask' : 'chat',
 };
 settings.mcp = { url: '', token: '', permission: 'chart_alert', autoStart: false, ...(loadedSettings?.mcp ?? {}) };
-const migrateWatch = (w) => (Array.isArray(w) ? w : [])
-  .map((x) => (String(x).includes(':') ? String(x).toUpperCase() : `BIST:${String(x).toUpperCase()}`))
-  .filter((x) => findAsset(x));
-let watch = migrateWatch(load('watch', null) ?? ['BIST:XU100', 'FX:USDTRY', 'EMTIA:GRAMALTIN', 'BIST:THYAO', 'BIST:ASELS', 'BIST:GARAN']);
-const storedAlerts = load('alerts', []);
+const DEFAULT_WATCH = ['BIST:XU100', 'FX:USDTRY', 'EMTIA:GRAMALTIN', 'BIST:THYAO', 'BIST:ASELS', 'BIST:GARAN'];
+// Eski kayıtları canonical PIYASA:KOD kimliğine çevirir; yinelenenleri ve
+// bilinmeyen varlıkları temizler. Böylece FX/emtia yıldızları ve veri istekleri
+// aynı varlığı gösterir.
+const migrateWatch = (w) => normalizeAssetIds(w);
+const storedWatch = load('watch', null);
+let watch = migrateWatch(Array.isArray(storedWatch) ? storedWatch : DEFAULT_WATCH);
+const storedAlerts = loadList('alerts');
 let alerts = Array.isArray(storedAlerts) ? storedAlerts : [];
-const storedRecent = load('recent', []);
-let recent = (Array.isArray(storedRecent) ? storedRecent : []).filter((id) => findAsset(id));
-const recordRecent = (id) => { if (!findAsset(id)) return; recent = [id, ...recent.filter((x) => x !== id)].slice(0, 6); save('recent', recent); };
+const storedRecent = loadList('recent');
+let recent = normalizeAssetIds(storedRecent).slice(0, 6);
+const recordRecent = (id) => {
+  const asset = findAsset(id);
+  if (!asset) return null;
+  const previous = recent;
+  const next = [asset.id, ...recent.filter((x) => x !== asset.id)].slice(0, 6);
+  recent = next;
+  const result = save('recent', next);
+  if (result?.ok === false) {
+    recent = previous;
+    showToast('Son varlıklar kaydedilemedi', 'Depolama hatası nedeniyle değişiklik geri alındı.');
+    return null;
+  }
+  return asset.id;
+};
 
 let activeAssetId = findAsset(load('lastAsset', 'BIST:THYAO'))?.id ?? 'BIST:THYAO';
 let activeTf = 'D';
@@ -151,6 +172,133 @@ const prevTape = new Map();
 const lastBigNotified = {};
 const sparkCache = new Map();
 const tapeQuotes = new Map();
+
+// --- Spark anlık görüntüsü (kalıcı stale-while-revalidate) ---
+// Önceki oturumun son 30 günlük mumu; açılışta satırlar ağ beklemeden boyanır,
+// taze veri gelince sessizce değişir. Sayılar her zaman canlı kotasyondandır.
+const sparkSnap = new Map(); // id -> { at, bars:[{time,open,high,low,close}] }
+const SPARK_SNAP_MAX = 150;
+const SPARK_SNAP_TTL = 7 * 24 * 3600 * 1000;
+try {
+  const raw = JSON.parse(localStorage.getItem('borsam.sparkSnap.v1') || 'null');
+  if (Array.isArray(raw?.entries)) {
+    for (const [id, at, bars] of raw.entries) {
+      if (typeof id === 'string' && Array.isArray(bars) && bars.length && Date.now() - at < SPARK_SNAP_TTL) {
+        sparkSnap.set(id, { at, bars });
+      }
+    }
+  }
+} catch { /* depolama yok veya bozuk kayıt */ }
+let snapPersistTimer = null;
+function persistSparkSnap() {
+  if (snapPersistTimer) return;
+  snapPersistTimer = setTimeout(() => {
+    snapPersistTimer = null;
+    try {
+      const entries = [...sparkSnap.entries()].map(([id, v]) => [id, v.at, v.bars]);
+      localStorage.setItem('borsam.sparkSnap.v1', JSON.stringify({ v: 1, entries }));
+    } catch { /* kota dolu: anlık görüntü yazımı atlanır */ }
+  }, 800);
+}
+function rememberSpark(id, bars) {
+  if (!id || !bars?.length) return;
+  sparkCache.set(id, { at: Date.now(), bars });
+  while (sparkCache.size > 240) sparkCache.delete(sparkCache.keys().next().value);
+  sparkSnap.set(id, {
+    at: Date.now(),
+    bars: bars.slice(-30).map((b) => ({ time: b.time ?? b.t ?? 0, open: b.open, high: b.high, low: b.low, close: b.close })),
+  });
+  while (sparkSnap.size > SPARK_SNAP_MAX) sparkSnap.delete(sparkSnap.keys().next().value);
+  persistSparkSnap();
+}
+const snapshotBars = (id) => sparkSnap.get(id)?.bars ?? null;
+function pruneMap(map, max, keep) {
+  while (map.size > max && map.size > keep) map.delete(map.keys().next().value);
+}
+
+// --- Satır işleri görünürlükle ertelenir ---
+// Büyük takip listesinde açılışta tüm satırların kota+mum isteği çıkarması yerine
+// yalnızca görüntü alanına yakın satırlar ağa çıkar; kalanlar kaydırdıkça dolar.
+const rowJobs = new Map(); // el -> run
+let rowJobFired = false;
+const rowJobObserver = typeof IntersectionObserver !== 'undefined'
+  ? new IntersectionObserver((entries) => {
+      for (const en of entries) {
+        if (!en.isIntersecting) continue;
+        rowJobFired = true;
+        const job = rowJobs.get(en.target);
+        if (job) { rowJobs.delete(en.target); try { job(); } catch { /* yoksay */ } }
+      }
+    }, { rootMargin: '700px 0px' })
+  : null;
+let rowJobFlushTimer = null;
+let rowScrollArmed = false;
+let rowScrollRaf = 0;
+function pageTopOf(el) {
+  let y = 0;
+  let n = el;
+  while (n) { y += n.offsetTop || 0; n = n.offsetParent; }
+  return y;
+}
+// content-visibility ile atlanan öğelerin rect'i 0 döner; yakınlık offset zinciriyle ölçülür.
+function rowNearViewport(el, margin = 500) {
+  if (!el?.isConnected) return false;
+  const scroller = el.closest?.('.view-scroll') || el.closest?.('#sheet-body');
+  if (!scroller) {
+    const r = el.getBoundingClientRect();
+    return r.bottom > -margin && r.top < (globalThis.innerHeight || 0) + margin;
+  }
+  const top = pageTopOf(el);
+  const sTop = pageTopOf(scroller) + scroller.scrollTop;
+  const h = el.offsetHeight || 58;
+  return top + h > sTop - margin && top < sTop + scroller.clientHeight + margin;
+}
+function sweepRowJobs() {
+  rowScrollRaf = 0;
+  let ran = 0;
+  // Kayıt sırası DOM sırasıdır: ilk uzak öğeden sonrakiler de uzaktadır; önden tara, kare başına en fazla 3 iş çalıştır.
+  for (const [target, job] of rowJobs) {
+    if (!target.isConnected) { rowJobs.delete(target); rowJobObserver?.unobserve(target); continue; }
+    if (ran >= 2) break;
+    if (!rowNearViewport(target)) break;
+    rowJobs.delete(target);
+    rowJobObserver?.unobserve(target);
+    try { job(); } catch { /* yoksay */ }
+    ran++;
+  }
+  if (rowJobs.size && ran >= 2 && !rowScrollRaf) {
+    rowScrollRaf = globalThis.requestAnimationFrame?.(sweepRowJobs) ?? 0;
+  } else if (!rowJobs.size && rowScrollArmed) {
+    globalThis.removeEventListener?.('scroll', onRowScroll, true);
+    rowScrollArmed = false;
+  }
+}
+function onRowScroll() {
+  if (!rowScrollRaf && globalThis.requestAnimationFrame) rowScrollRaf = globalThis.requestAnimationFrame(sweepRowJobs);
+}
+function armRowScrollCheck() {
+  if (rowScrollArmed || !rowJobs.size) return;
+  rowScrollArmed = true;
+  // Kaydırma iç kapsayıcıda (.view-scroll) olur; capture fazı olayını pencereden de yakalar.
+  globalThis.addEventListener?.('scroll', onRowScroll, { passive: true, capture: true });
+}
+function deferRowJob(el, run) {
+  if (!el || typeof run !== 'function') return;
+  if (!rowJobObserver) { run(); return; }
+  rowJobs.set(el, run);
+  rowJobObserver.observe(el);
+  armRowScrollCheck();
+  if (!rowJobFlushTimer) {
+    rowJobFlushTimer = setTimeout(() => {
+      rowJobFlushTimer = null;
+      // Güvenlik ağı: yalnızca görüntüye yakın işleri çalıştır; uzaklar IO/kaydırma süpürmesinde kalır.
+      for (const [target, job] of [...rowJobs]) {
+        if (!target.isConnected) { rowJobs.delete(target); rowJobObserver.unobserve(target); continue; }
+        if (rowNearViewport(target, 900)) { rowJobs.delete(target); rowJobObserver.unobserve(target); try { job(); } catch { /* yoksay */ } }
+      }
+    }, 3000);
+  }
+}
 let previewProxyAvailable = null;
 
 // Görünüm durumu: 'home' | 'markets' | 'ai' | 'chart'
@@ -169,16 +317,30 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const paintTheme = () => {
   document.documentElement.dataset.theme = settings.theme;
-  document.querySelector('meta[name=theme-color]').content = settings.theme === 'dark' ? '#0a0b0d' : '#f4f2ee';
+  document.querySelector('meta[name=theme-color]').content = settings.theme === 'dark' ? '#0e0d0b' : '#f2eee6';
   if (isApp) SystemBars.setStyle({ style: settings.theme === 'dark' ? 'DARK' : 'LIGHT' });
 };
 paintTheme();
 
 function applyTheme(theme) {
   if (!['dark', 'light'].includes(theme)) throw new Error('Desteklenen tema: dark veya light.');
+  // Better Motion: tema değişiminde tüm renk geçişleri aynı anda ateşlenirse
+  // arayüz bulanık bir ara renge bulaşır. Geçişi bir kareliğine kapat.
+  const root = document.documentElement;
+  const previous = settings.theme;
+  root.classList.add('theme-switching');
   settings.theme = theme;
-  save('settings', settings);
+  const result = save('settings', settings);
+  if (result?.ok === false) {
+    settings.theme = previous;
+    paintTheme();
+    root.classList.remove('theme-switching');
+    showToast('Tema kaydedilemedi', 'Depolama hatası nedeniyle değişiklik geri alındı.');
+    return null;
+  }
   paintTheme();
+  void root.offsetWidth;
+  requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove('theme-switching')));
   if (ws) ws.setTheme(theme);
   return theme;
 }
@@ -199,7 +361,7 @@ let drawingMetadata = {};
 // Named styles Vela DrawingToolDefaults şeklini kullanır; geometri/props/meta
 // şablona sızmaz. Native yazım doğrulanmadan localStorage yedek yazılmaz.
 const drawingTemplateStore = new DrawingTemplateStore({
-  loadLocal: () => load('drawingTemplates', []),
+  loadLocal: () => loadList('drawingTemplates'),
   saveLocal: (value) => saveStorage('drawingTemplates', value),
   nativeAvailable: () => {
     const drawings = chart()?.drawings;
@@ -252,20 +414,49 @@ const save = (key, value) => {
   if (drawingPersistenceDepth > 0 && transactionId) {
     if (!writeJournals.has(transactionId)) writeJournals.set(transactionId, new Map());
     writeJournals.get(transactionId).set(key, value);
-    return;
+    return { ok: true, journaled: true };
   }
-  if (drawingPersistenceDepth > 0) return;
-  saveStorage(key, value);
+  if (drawingPersistenceDepth > 0) return { ok: false, reason: 'transaction_open' };
+  // saveStorage'nin hata sonucu artık çağrıya görünmeli; takip listesi gibi
+  // kullanıcıya "ekledim" diyen akışlar sessizce geri alınmasın.
+  return saveStorage(key, value);
 };
-const flushWriteJournal = (transactionId) => {
-  const journal = writeJournals.get(transactionId);
-  if (!journal) return;
-  for (const [key, value] of journal) {
-    if (!/^(draw|auto|drawmeta)\./.test(key)) saveStorage(key, value);
+const saveWithRollback = (key, value, rollback, message = 'Değişiklik kaydedilemedi') => {
+  try {
+    const result = save(key, value);
+    if (result?.ok === false) {
+      rollback?.();
+      showToast(message, result.reason === 'quota' ? 'Depolama kotası dolu; değişiklik geri alındı.' : 'Depolama yazımı başarısız; değişiklik geri alındı.');
+      return false;
+    }
+    return true;
+  } catch (error) {
+    rollback?.();
+    showToast(message, error?.message || String(error));
+    return false;
   }
-  writeJournals.delete(transactionId);
 };
 const discardWriteJournal = (transactionId) => { writeJournals.delete(transactionId); };
+const appPersistenceEntries = (transactionId) => {
+  const journal = writeJournals.get(transactionId);
+  const entries = new Map();
+  // Journal'daki settings/lastAsset gibi diğer uygulama anahtarları da commit'e
+  // dahil edilir. Drawing anahtarları ayrı adapter tarafından yönetilir.
+  for (const [key, value] of journal ?? []) {
+    if (!/^(draw|auto|drawmeta)\./.test(key)) entries.set(key, value);
+  }
+  // Bu dört alanın canonical in-memory state'i commit'in kaynak gerçeğidir;
+  // journal'daki değerlerle aynı olması verifyAppMutationState ile kilitlenir.
+  entries.set('alerts', appClone(alerts));
+  entries.set('watch', [...watch]);
+  entries.set('recent', [...recent]);
+  entries.set('pine', [...scripts.values()]);
+  // Pasif ajan kütüphaneleri active Map'lerden değil, handler'ın journal'da
+  // tuttuğu exact listeden yazılır; aksi halde açılış süpürmesi geri gelebilir.
+  if (journal?.has('agentIndicators')) entries.set('agentIndicators', journal.get('agentIndicators'));
+  if (journal?.has('agentPine')) entries.set('agentPine', journal.get('agentPine'));
+  return [...entries.entries()];
+};
 let chartBooting = null;
 let currentChartAsset = activeAssetId;
 const scripts = new Map();
@@ -289,24 +480,30 @@ const inputsMatchSpec = (specInputs, currentInputs) => {
   return Object.entries(sp).every(([k, v]) => JSON.stringify(cu[k]) === JSON.stringify(v));
 };
 const storeAgentPine = (code, title, kind) => {
-  const list = (load('agentPine', []) ?? []).filter((x) => x.code !== code);
+  const list = loadList('agentPine').filter((x) => x.code !== code);
   list.push({ code, title: title ?? null, kind: kind ?? 'indicator', addedAt: Date.now() });
-  save('agentPine', list.slice(-AGENT_STORE_CAP));
+  const result = save('agentPine', list.slice(-AGENT_STORE_CAP));
+  if (result?.ok === false) { showToast('Ajan Pine kaydı saklanamadı', 'Depolama yazımı başarısız.'); return false; }
+  return true;
 };
 const storeAgentIndicator = (type, inputs) => {
-  const list = (load('agentIndicators', []) ?? []).filter((x) => !(x.type === type && JSON.stringify(x.inputs ?? {}) === JSON.stringify(inputs ?? {})));
+  const list = loadList('agentIndicators').filter((x) => !(x.type === type && JSON.stringify(x.inputs ?? {}) === JSON.stringify(inputs ?? {})));
   list.push({ type, inputs: inputs ?? {}, addedAt: Date.now() });
-  save('agentIndicators', list.slice(-AGENT_STORE_CAP));
+  const result = save('agentIndicators', list.slice(-AGENT_STORE_CAP));
+  if (result?.ok === false) { showToast('Ajan indikatör kaydı saklanamadı', 'Depolama yazımı başarısız.'); return false; }
+  return true;
 };
 const dropAgentIndicatorSpec = (type, currentInputs) => {
-  save('agentIndicators', (load('agentIndicators', []) ?? []).filter((x) => !(x.type === type && inputsMatchSpec(x.inputs, currentInputs))));
+  const result = save('agentIndicators', loadList('agentIndicators').filter((x) => !(x.type === type && inputsMatchSpec(x.inputs, currentInputs))));
+  if (result?.ok === false) { showToast('Ajan indikatör kaydı güncellenemedi', 'Depolama yazımı başarısız.'); return false; }
+  return true;
 };
 const sourceOfHandle = (h) => (agentIndicators.has(h.id) || agentPineRuns.has(h.id) ? 'agent' : 'user');
 
 /** Açılış süpürmesi: workspace kalıcılığı ajan native indikatörlerini geri yüklerse pasife çeker (listede rozetli dururlar). */
 function sweepAgentPassive() {
   try {
-    const specs = load('agentIndicators', []) ?? [];
+    const specs = loadList('agentIndicators');
     if (!hasChart() || !specs.length) return;
     for (const sp of specs) {
       const hits = chart().indicators().filter((h) => h.nativeType === sp.type && inputsMatchSpec(sp.inputs, safeInputValues(h)));
@@ -512,15 +709,104 @@ function restoreScope(scope, { migrateFrom = null } = {}) {
   finally { drawingPersistenceDepth = previousDepth; }
 }
 
-const keep = () => {
+/** A3 · mbar kayıt rozeti: ● kaydedildi / ○ bekliyor / ! kaydedilemedi. */
+let saveStateTimer = null;
+function paintSaveState(state = {}) {
+  const node = $('save-state');
+  if (!node) return;
+  const dirty = Boolean(state.dirty);
+  const failed = Number(state.consecutiveFailures) > 0;
+  const st = failed ? 'failed' : dirty ? 'pending' : 'saved';
+  node.dataset.state = st;
+  const at = state.lastSavedAt ? new Date(state.lastSavedAt) : null;
+  const hhmm = at ? `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}` : '';
+  node.textContent = failed ? 'kaydedilemedi' : dirty ? 'kaydediliyor…' : (hhmm ? `kaydetti ${hhmm}` : 'kaydedildi');
+  node.title = failed
+    ? 'Çizimler yerel depolamaya yazılamıyor (depolama dolu olabilir). Eski çizimleri silin veya bulut yedeğini kullanın.'
+    : dirty
+      ? 'Yazım bekliyor — kapsam/transaction nedeniyle ertelendi, otomatik yeniden denenecek.'
+      : `Çizimler bu cihazda saklandı${hhmm ? ` · son kayıt ${hhmm}` : ''}`;
+  if (st === 'saved') {
+    clearTimeout(saveStateTimer);
+    saveStateTimer = setTimeout(() => { const n = $('save-state'); if (n && n.dataset.state === 'saved') n.textContent = 'kaydedildi'; }, 8_000);
+    saveStateTimer?.unref?.();
+  }
+}
+
+/**
+ * Aktif kapsamın çizimlerini yerel depolamaya yazar.
+ * DENETİM 2027-01-01 (A3): eskiden `keep()` bekçiye takılınca hiçbir şey yapmadan
+ * çıkıyordu — o pencerede gelen çizim olayı BİR DAHA DENENMİYORDU (kullanıcı çizimi
+ * ekranda görür, kaydı yoktur). Artık bekçi sebebiyle yazılamayan kayıt "kirli"
+ * sayılır ve autosave zamanlayıcısı koşul sağlanınca yeniden dener.
+ * Dönen: { written, skip?, ok?, reason? }
+ */
+const collectDrawingState = () => {
   // Transaction/preview sırasında Vela event'leri kalıcı state yazamaz. Commit/rollback
   // yalnızca DrawingTransactionManager.persist callback'ini çağırır.
-  if (drawingPersistenceDepth > 0 || !hasChart() || !auto || assetId() !== currentChartAsset) return;
-  if (loadedScope !== storeKey()) return;
-  const storageScope = storageScopeKey();
-  save(`draw.${storageScope}`, chart().drawings.toJSON());
-  save(`auto.${storageScope}`, auto.owned);
-  save(`drawmeta.${storageScope}`, drawingMetadata ?? {});
+  if (!hasChart() || !auto) return { ok: false, skip: 'chart' };
+  if (drawingPersistenceDepth > 0) return { ok: false, skip: 'depth' };
+  if (assetId() !== currentChartAsset) return { ok: false, skip: 'asset' };
+  if (loadedScope !== storeKey()) return { ok: false, skip: 'scope' };
+  return {
+    ok: true,
+    payload: {
+      scope: storageScopeKey(),
+      drawings: chart().drawings.toJSON(),
+      owned: auto.owned,
+      metadata: drawingMetadata ?? {},
+    },
+  };
+};
+
+const writeDrawingState = ({ scope, drawings, owned, metadata } = {}) => {
+  // Üç kayıt tek denemede yazılır. Birinci kayıt başarılı, ikinci kota nedeniyle
+  // başarısız olursa autosave "kaydettim" demeyip önceki ham kayıtları geri
+  // yüklemeyi dener; geri alma da başarısızsa sonuç açıkça incomplete taşır.
+  const result = writeStorageBatch([
+    [`draw.${scope}`, drawings],
+    [`auto.${scope}`, owned],
+    [`drawmeta.${scope}`, metadata ?? {}],
+  ]);
+  return result.ok
+    ? { ok: true, written: true, scope }
+    : {
+      ok: false, written: false, reason: result.reason,
+      key: result.key ?? null, rollbackIncomplete: Boolean(result.rollbackIncomplete),
+      error: result.error ?? null,
+    };
+};
+
+/** Hemen yaz: bekçi takılırsa { written:false, skip } döner (kirli kalır). */
+const persistDrawings = () => {
+  const taken = collectDrawingState();
+  if (!taken.ok) return { written: false, skip: taken.skip };
+  const r = writeDrawingState(taken.payload);
+  return { ...r, written: Boolean(r.ok) };
+};
+
+// A3: kayıt sürekliliği. Kirli kalan yazım periyodik olarak + sayfa gizlenirken /
+// kapanırken (Android WebView öldürülmeden önce) yeniden denenir.
+const drawingAutosave = createAutoSave({
+  now: () => Date.now(),
+  collect: collectDrawingState,
+  write: writeDrawingState,
+  intervalMs: 15_000,
+  debounceMs: 500,
+  maxWaitMs: 3_000,
+  onStatus: (state) => paintSaveState(state),
+  onError: ({ reason }) => {
+    // A1 depolama dinleyicisi zaten toast basıyor; burada yalnız log + rozet.
+    if (reason === 'quota') console.warn('çizimler kaydedilemedi: depolama kotası dolu');
+  },
+  logger: (where, error) => console.warn('autosave', where, error),
+});
+
+const keep = () => {
+  const r = persistDrawings();
+  if (r.written) drawingAutosave.settle({ origin: 'event' });
+  else drawingAutosave.mark();
+  return r;
 };
 
 // ---------- Ortak drawing runtime (snapshot → apply → verify → commit/rollback) ----------
@@ -581,6 +867,7 @@ function assertAppOperationAllowed(operation = {}, { source = 'manual', proposal
 // Drawing-dışı kalıcı işlemler için de aynı transaction manager'ın snapshot /
 // restore / persist kapısını kullanan app-state adapter'ı.
 const appClone = (value) => value == null ? value : JSON.parse(JSON.stringify(value));
+const APP_PERSISTENT_KEYS = ['alerts', 'watch', 'recent', 'pine', 'agentIndicators', 'agentPine'];
 const appMapEntries = (map) => [...(map?.entries?.() ?? [])]
   .sort(([left], [right]) => String(left).localeCompare(String(right)));
 const appIndicatorRows = () => hasChart() ? safeListIndicators(chart()).map((handle) => {
@@ -605,6 +892,10 @@ const appJournalValue = (transactionId, key, fallback) => {
 
 function captureAppMutationState(scopeKey) {
   const indicatorRows = appIndicatorRows();
+  // Parse edilmiş değerler doğrulama için yeterli değil; rollback, eski JSON
+  // metnini ve "kayıt yok" durumunu da korumalı. Böylece legacy biçim veya
+  // bozuk kayıt, transaction sırasında sessizce normalize edilmez.
+  const storageSnapshot = captureStorage(APP_PERSISTENT_KEYS);
   return {
     scopeKey,
     kind: 'app',
@@ -626,11 +917,12 @@ function captureAppMutationState(scopeKey) {
         agentIndicators: appClone(load('agentIndicators', [])),
         agentPine: appClone(load('agentPine', [])),
       },
+      storageSnapshot,
     },
   };
 }
 
-function restoreAppScalarState(state, { idMap = new Map(), preservePineRuns = false } = {}) {
+function restoreAppScalarState(state, { idMap = new Map(), preservePineRuns = false, restorePersistence = false } = {}) {
   const mappedId = (id) => idMap.get(String(id)) ?? String(id);
   alerts = appClone(state.alerts ?? []);
   watch = [...(state.watch ?? [])];
@@ -650,13 +942,32 @@ function restoreAppScalarState(state, { idMap = new Map(), preservePineRuns = fa
       run: liveIndicatorIds.has(nextId) ? (liveEntry?.run ?? value.run ?? null) : null,
     } : value);
   }
-  const persistent = state.persistent ?? {};
-  saveStorage('alerts', appClone(persistent.alerts ?? alerts));
-  saveStorage('watch', appClone(persistent.watch ?? watch));
-  saveStorage('recent', appClone(persistent.recent ?? recent));
-  saveStorage('pine', appClone(persistent.pine ?? [...scripts.values()]));
-  saveStorage('agentIndicators', appClone(persistent.agentIndicators ?? [...agentIndicators.values()]));
-  saveStorage('agentPine', appClone(persistent.agentPine ?? []));
+  // Kalıcı depo ancak commit persistence denemesi yapıldıysa geri alınır.
+  // Normal bir apply hatasında hiç yazılmadığı için snapshot'a dokunmak gereksiz
+  // bir depolama hatası üretmez.
+  if (restorePersistence) {
+    let result;
+    if (state.storageSnapshot && !state.storageSnapshot.ok) {
+      throw Object.assign(new Error('Rollback için önceki ham depolama snapshot’ı alınamadı.'), {
+        code: 'storage_snapshot_unavailable', reason: state.storageSnapshot.reason,
+      });
+    }
+    if (state.storageSnapshot?.ok) {
+      result = restoreStorageSnapshot(state.storageSnapshot);
+    } else {
+      // Eski snapshot biçimleri için güvenli fallback: tüm değerler tek batch'te
+      // yazılır ve başarısızlık sonucu rollback_incomplete olarak yükseltilir.
+      const persistent = state.persistent ?? {};
+      result = writeStorageBatch(APP_PERSISTENT_KEYS.map((key) => [key,
+        key === 'alerts' ? appClone(persistent.alerts ?? alerts)
+          : key === 'watch' ? appClone(persistent.watch ?? watch)
+            : key === 'recent' ? appClone(persistent.recent ?? recent)
+              : key === 'pine' ? appClone(persistent.pine ?? [...scripts.values()])
+                : key === 'agentIndicators' ? appClone(persistent.agentIndicators ?? [...agentIndicators.values()])
+                  : appClone(persistent.agentPine ?? [])]));
+    }
+    if (!result.ok) throw storageFailureError(result, 'Uygulama rollback’inde kalıcı state geri alınamadı.');
+  }
   syncAlarmBadge();
 }
 
@@ -674,7 +985,7 @@ async function restoreAppMutationState(scopeKey, snapshot, context = {}) {
     if ((state.indicators?.length ?? 0) > 0 || (state.agentPineRuns?.size ?? 0) > 0) {
       throw Object.assign(new Error('Uygulama rollback’i için grafik hazır değil.'), { code: 'chart_not_ready' });
     }
-    restoreAppScalarState(state);
+    restoreAppScalarState(state, { restorePersistence: Boolean(context.persistenceAttempted) });
     return;
   }
   const restoreErrors = [];
@@ -741,7 +1052,9 @@ async function restoreAppMutationState(scopeKey, snapshot, context = {}) {
     }
   }
 
-  restoreAppScalarState(state, { idMap, preservePineRuns: true });
+  restoreAppScalarState(state, {
+    idMap, preservePineRuns: true, restorePersistence: Boolean(context.persistenceAttempted),
+  });
   const expectedRestoredRows = (state.indicators ?? []).map((row) => ({ ...row, id: idMap.get(String(row.id)) ?? String(row.id) }));
   const expectedRestoredById = new Map(expectedRestoredRows.map((row) => [String(row.id), row]));
   const restoredRows = appIndicatorRows();
@@ -773,23 +1086,22 @@ async function restoreAppMutationState(scopeKey, snapshot, context = {}) {
 
 function persistAppMutationState(scopeKey, payload) {
   if ((loadedScope ?? storeKey()) !== scopeKey) throw Object.assign(new Error('Uygulama persistence kapsamı değişti.'), { code: 'scope_mismatch' });
+  const context = payload.context ?? {};
   if (payload.rolledBack) {
-    discardWriteJournal(payload.context.transactionId);
+    discardWriteJournal(context.transactionId);
     const returnScope = appReturnScopeAfterPersist;
     appReturnScopeAfterPersist = null;
     if (returnScope && storeKey() === scopeKey) return activateDrawingScope(returnScope);
     return undefined;
   }
   // Handler'ların transaction sırasında çağırdığı save()'ler journal'dadır;
-  // yalnızca doğrulama sonrası bu journal kalıcı hale gelir.
-  flushWriteJournal(payload.context.transactionId);
-  saveStorage('alerts', alerts);
-  saveStorage('watch', watch);
-  saveStorage('recent', recent);
-  saveStorage('pine', [...scripts.values()]);
-  // agentIndicators/agentPine passive kütüphaneleri yalnız handler'ın
-  // journal'a yazdığı exact listeyle güncellenir; active map'leri pasif
-  // kayıtları silmek için kullanılmaz.
+  // yalnızca doğrulama sonrası bu journal tek batch olarak kalıcı hale gelir.
+  // Başarısızlık sonucu yutulmaz; manager rollback yoluna girer.
+  const entries = appPersistenceEntries(context.transactionId);
+  if (entries.length) context.persistenceAttempted = true;
+  const result = writeStorageBatch(entries);
+  if (!result.ok) throw storageFailureError(result, 'Uygulama state’i yerel depolamaya yazılamadı.');
+  discardWriteJournal(context.transactionId);
   const returnScope = appReturnScopeAfterPersist;
   appReturnScopeAfterPersist = null;
   if (returnScope && storeKey() === scopeKey) return activateDrawingScope(returnScope);
@@ -859,9 +1171,19 @@ function ensureDrawingRuntime() {
       // Transaction event gate'i kapalıyken tek yetkili yazma budur.
       // Mantıksal scope canonical; fiziksel kayıt anahtarı eski biçimini korur.
       const storageScope = storageScopeKey(scopeKey);
-      saveStorage(`draw.${storageScope}`, document);
-      saveStorage(`auto.${storageScope}`, owned);
-      saveStorage(`drawmeta.${storageScope}`, metadata);
+      const result = writeStorageBatch([
+        [`draw.${storageScope}`, document],
+        [`auto.${storageScope}`, owned],
+        [`drawmeta.${storageScope}`, metadata],
+      ]);
+      // A3: transaction yazdıysa kirli sayma; yazamadıysa autosave devralır.
+      // Hata sonuçunu yutmak yerine transaction'a yükseltiyoruz; böylece commit
+      // başarısız yazım sonrası yanlışlıkla applied raporlanmaz.
+      if (!result.ok) {
+        drawingAutosave.mark();
+        throw storageFailureError(result, 'Çizim kayıtları yerel depolamaya yazılamadı.');
+      }
+      drawingAutosave.settle({ origin: 'transaction' });
     },
   });
   drawingPreview = new DrawingPreview({
@@ -1330,6 +1652,7 @@ async function ensureChart(targetId = activeAssetId) {
       symbol: activeAssetId,
       timeframe: { D: '1D', M: '1M' }[tf()] ?? tf(),
       bars: 500,
+      maxDevicePixelRatio: 2.5,
       live: true,
       theme: settings.theme,
       locale: 'tr',
@@ -1454,7 +1777,7 @@ async function ensureChart(targetId = activeAssetId) {
     markTape();
     syncMbar();
     // Eski kayıtlı Pine kodlarını arka planda geri yükle
-    const oldPine = load('pine', []);
+    const oldPine = loadList('pine');
     if (oldPine.length) {
       (async () => { for (const c of oldPine) await addPine(c); })();
     }
@@ -1518,7 +1841,7 @@ function goView(next) {
     else btn.removeAttribute('aria-current');
   }
 
-  if (next === 'home') renderHome();
+  if (next === 'home') { renderHome(); setTimeout(paintPulseSparks, 1_500); }
   else if (next === 'markets') {
     renderMarkets();
     // Piyasalar sekmesinin açılışı: taze önbellek varsa ağ isteği oluşturmaz;
@@ -1556,12 +1879,13 @@ function paintBistStatus() {
   txt.textContent = st.label;
 }
 paintBistStatus();
+drawingAutosave.start();
+drawingAutosave.attachLifecycle({ document, window });
 setInterval(() => { if (!document.hidden) paintBistStatus(); }, 60_000);
 
 $('btn-theme').onclick = () => {
   const next = settings.theme === 'dark' ? 'light' : 'dark';
-  applyTheme(next);
-  showToast(next === 'dark' ? 'Koyu tema' : 'Açık tema');
+  if (applyTheme(next)) showToast(next === 'dark' ? 'Koyu tema' : 'Açık tema');
 };
 
 // ---------- AI Durum Rozeti ----------
@@ -1581,13 +1905,25 @@ async function refreshAiStatus() {
   }
 }
 
-// ---------- Mini Grafikli Satır Bileşeni (Ana Ekran + Piyasalar) ----------
+// ---------- Fiyat değişim geri bildirimi & Mini Grafik Bileşeni ----------
+// Görsel amaçlıdır: yalnızca gerçek fiyat değiştiğinde yön rengiyle kısa
+// bir zemin vurgusu yapar; veri akışına veya değere dokunmaz.
+const flashTimer = new WeakMap();
+function flashQuote(node, next, prev) {
+  if (!node || !Number.isFinite(next) || !Number.isFinite(prev) || next === prev) return;
+  node.classList.remove('flash-up', 'flash-down');
+  void node.offsetWidth;
+  node.classList.add(next > prev ? 'flash-up' : 'flash-down');
+  clearTimeout(flashTimer.get(node));
+  flashTimer.set(node, setTimeout(() => node.classList.remove('flash-up', 'flash-down'), 640));
+}
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 let sparkGradientSeq = 0;
 function makeSparkSvg(bs) {
   if (!bs?.length) return null;
   const closes = bs.map((x) => x.close);
-  const W = 58, H = 22, PAD = 2;
+  const W = 68, H = 26, PAD = 3;
   const d = sparkPath(closes, W, H, PAD);
   if (!d) return null;
   const up = closes.at(-1) >= closes[0];
@@ -1597,7 +1933,7 @@ function makeSparkSvg(bs) {
   s.setAttribute('preserveAspectRatio', 'none');
   s.setAttribute('class', `spark-svg ${up ? 'up' : 'down'}`);
   s.setAttribute('aria-hidden', 'true');
-  // Çizginin altında yumuşak alan dolgusu (renk currentColor'dan gelir).
+  // Çizginin altında sınırlı alan dolgusu (renk currentColor'dan gelir).
   const gid = `spark-grad-${++sparkGradientSeq}`;
   const defs = document.createElementNS(SVG_NS, 'defs');
   const grad = document.createElementNS(SVG_NS, 'linearGradient');
@@ -1617,21 +1953,94 @@ function makeSparkSvg(bs) {
   area.setAttribute('points', `${d} ${W - PAD},${H} ${PAD},${H}`);
   area.setAttribute('fill', `url(#${gid})`);
   area.setAttribute('stroke', 'none');
+  // İlk kapanış referans çizgisi: eğimin başlangıç fiyatına göre mi
+  // yukarı/aşağı olduğunu renkten bağımsız okutun.
+  const first = d.split(' ')[0]?.split(',');
+  const ref = document.createElementNS(SVG_NS, 'line');
+  if (first?.length === 2) {
+    ref.setAttribute('x1', String(PAD)); ref.setAttribute('x2', String(W - PAD));
+    ref.setAttribute('y1', first[1]); ref.setAttribute('y2', first[1]);
+    ref.setAttribute('class', 'spark-ref');
+    ref.setAttribute('stroke', 'currentColor'); ref.setAttribute('stroke-opacity', '0.32');
+    ref.setAttribute('stroke-width', '1'); ref.setAttribute('stroke-dasharray', '2 3');
+    ref.setAttribute('vector-effect', 'non-scaling-stroke');
+  }
   const pl = document.createElementNS(SVG_NS, 'polyline');
   pl.setAttribute('points', d);
+  pl.setAttribute('class', 'spark-line');
+  pl.setAttribute('pathLength', '1');
   pl.setAttribute('fill', 'none');
   pl.setAttribute('stroke', 'currentColor');
   pl.setAttribute('stroke-width', '1.6');
   pl.setAttribute('stroke-linejoin', 'round');
   pl.setAttribute('stroke-linecap', 'round');
   pl.setAttribute('vector-effect', 'non-scaling-stroke');
-  s.append(defs, area, pl);
+  // Son kapanış noktası: grafiğin "şu an nerede olduğunu" tek bakışta verir.
+  const last = d.split(' ').at(-1)?.split(',');
+  const dot = document.createElementNS(SVG_NS, 'circle');
+  const halo = document.createElementNS(SVG_NS, 'circle');
+  if (last?.length === 2) {
+    halo.setAttribute('cx', last[0]); halo.setAttribute('cy', last[1]);
+    halo.setAttribute('class', 'spark-halo');
+    halo.setAttribute('r', '2.8'); halo.setAttribute('fill', 'none');
+    halo.setAttribute('stroke', 'currentColor'); halo.setAttribute('stroke-opacity', '0.3');
+    halo.setAttribute('stroke-width', '1'); halo.setAttribute('vector-effect', 'non-scaling-stroke');
+    dot.setAttribute('cx', last[0]); dot.setAttribute('cy', last[1]);
+    dot.setAttribute('r', '1.6'); dot.setAttribute('fill', 'currentColor');
+    dot.setAttribute('stroke', 'none');
+  }
+  s.append(defs, area, ...(first?.length === 2 ? [ref] : []), pl, halo, dot);
   return s;
 }
 
+// Mum-şerit: takip satırlarında düz çizgi yerine gövde+fitil+hacim üçlüsü.
+// Son N barın OHLC'si konumla, yön gövde rengiyle ve hacim boyuyla okunur.
+function makeCandleSparkSvg(bs) {
+  if (!bs?.length) return null;
+  const bars = bs.slice(-26);
+  const W = 68, H = 26, VOL_H = 6;
+  const lows = bars.map((b) => b.low), highs = bars.map((b) => b.high);
+  let min = Math.min(...lows), max = Math.max(...highs);
+  if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) { min = Math.min(...bars.map((b) => b.close)); max = Math.max(...bars.map((b) => b.close)); }
+  if (max <= min) return null;
+  const PRICE_H = H - 4;
+  const y = (v) => 2 + (1 - (v - min) / (max - min)) * PRICE_H;
+  const vmax = Math.max(1, ...bars.map((b) => Number(b.volume) || 0));
+  const slot = W / bars.length;
+  const bodyW = Math.max(1.4, slot * 0.58);
+  const svgEl = document.createElementNS(SVG_NS, 'svg');
+  svgEl.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svgEl.setAttribute('preserveAspectRatio', 'none');
+  svgEl.setAttribute('class', 'spark-svg candle-spark');
+  svgEl.setAttribute('aria-hidden', 'true');
+  bars.forEach((b, i) => {
+    const cx = slot * i + slot / 2;
+    const up = b.close >= b.open;
+    const cls = up ? 'c-up' : 'c-down';
+    const wick = document.createElementNS(SVG_NS, 'line');
+    wick.setAttribute('x1', String(cx)); wick.setAttribute('x2', String(cx));
+    wick.setAttribute('y1', String(y(b.high))); wick.setAttribute('y2', String(y(b.low)));
+    wick.setAttribute('class', cls);
+    wick.setAttribute('stroke-width', '1');
+    wick.setAttribute('vector-effect', 'non-scaling-stroke');
+    svgEl.append(wick);
+    const body = document.createElementNS(SVG_NS, 'rect');
+    const yTop = y(Math.max(b.open, b.close)), yBot = y(Math.min(b.open, b.close));
+    body.setAttribute('x', String(cx - bodyW / 2));
+    body.setAttribute('y', String(yTop));
+    body.setAttribute('width', String(bodyW));
+    body.setAttribute('height', String(Math.max(1, yBot - yTop)));
+    body.setAttribute('class', cls);
+    body.setAttribute('vector-effect', 'non-scaling-stroke');
+    svgEl.append(body);
+
+  });
+  return svgEl;
+}
+
 function makeWatchRow(a, { live = true } = {}) {
-  const priceEl = el('strong', { textContent: '…' });
-  const chgEl = el('span', { className: 'chg-pill', textContent: '–' });
+  const priceEl = el('strong', { className: 'pending', textContent: '…' });
+  const chgEl = el('span', { className: 'chg-pill pending', textContent: '–' });
   const spark = el('span', { className: 'wrow-spark' });
   const starBtn = el('button', {
     type: 'button',
@@ -1662,6 +2071,11 @@ function makeWatchRow(a, { live = true } = {}) {
 
   const paintRow = (q) => {
     if (!q || q.price == null) return;
+    const prev = Number(priceEl.dataset.raw);
+    const next = Number(q.price);
+    if (Number.isFinite(prev) && prev !== next) flashQuote(priceEl, next, prev);
+    priceEl.dataset.raw = String(q.price);
+    priceEl.classList.remove('pending');
     priceEl.textContent = fmtPrice(q.price, a);
     if (q.change != null) {
       chgEl.textContent = pct(q.change);
@@ -1670,28 +2084,61 @@ function makeWatchRow(a, { live = true } = {}) {
   };
   if (tapeQuotes.has(a.id)) paintRow(tapeQuotes.get(a.id));
   if (live) {
-    quoteAsset(a.id).then((q) => { tapeQuotes.set(a.id, q); paintRow(q); }).catch(() => { if (priceEl.textContent === '…') priceEl.textContent = '–'; });
+    if (!tapeQuotes.has(a.id)) {
+      deferRowJob(row, () => {
+        if (!row.isConnected) return;
+        quoteAsset(a.id).then((q) => { tapeQuotes.set(a.id, q); paintRow(q); }).catch(() => { if (priceEl.textContent === '…') { priceEl.textContent = '–'; priceEl.classList.remove('pending'); } });
+      });
+    }
     const cached = sparkCache.get(a.id);
     if (cached && Date.now() - cached.at < 300_000) {
-      const s = makeSparkSvg(cached.bars);
+      const s = makeCandleSparkSvg(cached.bars);
       if (s) spark.replaceChildren(s);
     } else {
-      barsOf(a.id, 'D', 30).then((bs) => {
-        sparkCache.set(a.id, { at: Date.now(), bars: bs });
-        const s = makeSparkSvg(bs);
-        if (s) spark.replaceChildren(s);
-      }).catch(() => {});
+      deferRowJob(spark, () => {
+        if (!spark.isConnected) return;
+        const snap = snapshotBars(a.id);
+        if (snap) { const s0 = makeCandleSparkSvg(snap); if (s0) spark.replaceChildren(s0); }
+        barsOf(a.id, 'D', 30).then((bs) => {
+          rememberSpark(a.id, bs);
+          if (!spark.isConnected) return;
+          const s = makeCandleSparkSvg(bs);
+          if (s) spark.replaceChildren(s);
+        }).catch(() => {});
+      });
     }
   }
   return row;
 }
 
-function toggleWatch(id) {
-  const added = !watch.includes(id);
-  watch = added ? [...watch, id] : watch.filter((x) => x !== id);
-  save('watch', watch);
+function toggleWatch(id, { force = null } = {}) {
+  const a = findAsset(id);
+  if (!a) {
+    showToast('Varlık bulunamadı', String(id ?? ''));
+    return null;
+  }
+  const canonical = a.id;
+  const currently = watch.includes(canonical);
+  const added = typeof force === 'boolean' ? force : !currently;
+  if (added === currently) {
+    showToast(added ? 'Zaten takip listesinde' : 'Zaten listede değil', a.name);
+    return added;
+  }
+  const previous = watch;
+  watch = added ? [...watch, canonical] : watch.filter((x) => x !== canonical);
+  const result = save('watch', watch);
+  if (result?.ok === false) {
+    // Depolama hatasında kullanıcıya başarı toast'ı göstermek yerine in-memory
+    // değişikliği geri al; böylece liste ve kalıcı kayıt birbirinden ayrılmaz.
+    watch = previous;
+    showToast('Takip listesi kaydedilemedi', result.reason === 'quota' ? 'Depolama kotası dolu.' : 'Depolama yazımı başarısız; değişiklik geri alındı.');
+    return null;
+  }
+  // Takip listesi değiştiğinde AI'a giden eski toplu özet kullanılmasın.
+  bulkCtx = null;
   if (hasChart()) header();
-  showToast(added ? 'Takip listesine eklendi' : 'Listeden çıkarıldı', findAsset(id)?.name ?? id);
+  showToast(added ? 'Takip listesine eklendi' : 'Listeden çıkarıldı', a.name);
+  return added;
 }
 
 // ---------- Görünüm 1: Ana Ekran ----------
@@ -1705,12 +2152,19 @@ function paintPulseCard(id) {
   if (!row) return;
   const a = findAsset(id), q = tapeQuotes.get(id);
   if (q?.price != null) {
+    const prev = Number(row.price.dataset.raw);
+    const next = Number(q.price);
+    if (Number.isFinite(prev) && prev !== next) flashQuote(row.price, next, prev);
+    row.price.dataset.raw = String(q.price);
     row.price.textContent = fmtPrice(q.price, a);
     row.price.classList.remove('pending');
   }
   if (q?.change != null) {
+    const down = q.change < 0;
     row.chg.textContent = pct(q.change);
-    row.chg.className = `pc-chg ${q.change < 0 ? 'down' : 'up'}`;
+    row.chg.className = `pc-chg ${down ? 'down' : 'up'}`;
+    row.card.dataset.tone = down ? 'down' : 'up';
+    row.spark.className = `pc-spark ${down ? 'down' : 'up'}`;
   }
 }
 
@@ -1725,43 +2179,81 @@ function renderPulse() {
   box.replaceChildren(...TAPE.map((id) => {
     const a = findAsset(id);
     const q = tapeQuotes.get(id);
+    const down = q?.change != null && q.change < 0;
     const pEl = el('span', {
       className: `pc-price${q?.price == null ? ' pending' : ''}`,
       textContent: q?.price != null ? fmtPrice(q.price, a) : '…',
     });
-    const cEl = el('span', { className: `pc-chg ${q?.change != null ? (q.change < 0 ? 'down' : 'up') : ''}`, textContent: q?.change != null ? pct(q.change) : ' ' });
+    if (q?.price != null) pEl.dataset.raw = String(q.price);
+    const cEl = el('span', { className: `pc-chg ${q?.change != null ? (down ? 'down' : 'up') : ''}`, textContent: q?.change != null ? pct(q.change) : ' ' });
+    const spark = el('span', { className: `pc-spark ${q?.change != null ? (down ? 'down' : 'up') : ''}` });
     const card = el('button', {
       type: 'button',
       className: 'pulse-card',
+      dataset: { tone: q?.change != null ? (down ? 'down' : 'up') : '' },
       onclick: () => openAsset(id, { switchToChart: true }).catch((e) => showToast('Hata', e.message)),
-    }, el('span', { className: 'pc-name', textContent: TAPE_SHORT[a?.code] ?? a?.code ?? id }), pEl, cEl);
-    pulseEls.set(id, { card, price: pEl, chg: cEl });
+    },
+    el('span', { className: 'pc-top' },
+      el('span', { className: 'pc-name', textContent: TAPE_SHORT[a?.code] ?? a?.code ?? id }),
+      cEl),
+    pEl, spark);
+    pulseEls.set(id, { card, price: pEl, chg: cEl, spark });
+    // Ek ağ isteği yapılmaz: takip listesinin doldurduğu sparkCache yeniden kullanılır.
+    const cached = sparkCache.get(id);
+    if (cached && Date.now() - cached.at < 300_000) {
+      const s = makeSparkSvg(cached.bars);
+      if (s) spark.replaceChildren(s);
+    }
     return card;
   }));
 }
 
-// "Son Grafik" kartı da yalnız varlık değişince yeniden kurulur.
-let resumeState = { key: '', strong: null };
+// Takip satırlarının önbelleğe aldığı mini grafikleri nabız kartlarına da yansıtır.
+function paintPulseSparks() {
+  for (const [id, row] of pulseEls) {
+    if (row.spark.childElementCount) continue;
+    const cached = sparkCache.get(id);
+    const bars = cached && Date.now() - cached.at < 300_000 ? cached.bars : snapshotBars(id);
+    if (!bars?.length) continue;
+    const s = makeSparkSvg(bars);
+    if (s) row.spark.replaceChildren(s);
+  }
+}
+
+// "Açık Grafik" plakası da yalnız varlık değişince yeniden kurulur;
+// fiyat/değişim metinleri yerinde güncellenir (DOM yeniden kurulmaz).
+let resumeState = { key: '', strong: null, price: null, chg: null };
 function renderResumeCard() {
   const slot = $('home-resume-slot');
   const lastId = recent[0] ?? activeAssetId;
   const a = findAsset(lastId);
-  if (!a) { slot.replaceChildren(); resumeState = { key: '', strong: null }; return; }
+  if (!a) { slot.replaceChildren(); resumeState = { key: '', strong: null, price: null, chg: null }; return; }
   const q = tapeQuotes.get(a.id);
-  const label = `${shortCode(a)}${q?.price != null ? ` · ${fmtPrice(q.price, a)}` : ''}`;
+  const paintQuote = (priceEl, chgEl) => {
+    if (priceEl) priceEl.textContent = q?.price != null ? fmtPrice(q.price, a) : '—';
+    if (chgEl) {
+      const down = q?.change != null && q.change < 0;
+      chgEl.textContent = q?.change != null ? pct(q.change) : '';
+      chgEl.className = `resume-chg ${q?.change != null ? (down ? 'down' : 'up') : ''}`;
+    }
+  };
   if (resumeState.key === a.id && resumeState.strong?.isConnected) {
-    resumeState.strong.textContent = label;
+    paintQuote(resumeState.price, resumeState.chg);
     return;
   }
-  const strongEl = el('strong', { textContent: label });
+  const strongEl = el('strong', { textContent: shortCode(a) });
+  const priceEl = el('span', { className: 'resume-price' });
+  const chgEl = el('span', { className: 'resume-chg' });
+  paintQuote(priceEl, chgEl);
   slot.replaceChildren(el('div', { className: 'resume-card' },
     el('button', {
       type: 'button',
       className: 'resume-main',
       onclick: () => openAsset(a.id, { switchToChart: true }).catch((e) => showToast('Hata', e.message)),
     },
-    el('span', { className: 'resume-kicker', textContent: 'Son Grafik' }),
-    strongEl),
+    el('span', { className: 'resume-kicker', textContent: 'Açık Grafik' }),
+    strongEl,
+    el('span', { className: 'resume-quote' }, priceEl, chgEl)),
     el('div', { className: 'resume-acts' },
       el('button', {
         type: 'button',
@@ -1772,7 +2264,7 @@ function renderResumeCard() {
       el('button', {
         type: 'button',
         className: 'resume-btn ai',
-        textContent: '✦ Analiz',
+        textContent: 'Analiz',
         onclick: () => {
           activeAssetId = a.id;
           syncAiAssetPill();
@@ -1780,19 +2272,84 @@ function renderResumeCard() {
           submit(`${a.code} grafik analizi ve çizim`);
         },
       }))));
-  resumeState = { key: a.id, strong: strongEl };
+  resumeState = { key: a.id, strong: strongEl, price: priceEl, chg: chgEl };
 }
 
+// ---------- Günün Cetveli (ana ekran hero) ----------
+// BIST 100 tek baskın odak: dev fiyat + büyütülmüş eğri + gün aralığı cetveli.
+// Cetvel son günlük barın düşük/açılış/yüksek değerlerini kullanır; iğne
+// güncel fiyatı aralıktaki konumuna yerleştirir (renkten bağımsız okuma).
+const HERO_ID = TAPE[0];
+let heroSparkKey = '';
+async function paintHero() {
+  const box = $('home-hero');
+  if (!box) return;
+  const a = findAsset(HERO_ID);
+  if (!a) return;
+  const q = tapeQuotes.get(HERO_ID);
+  const priceEl = $('hero-price'), chgEl = $('hero-chg');
+  priceEl.classList.toggle('pending', q?.price == null);
+  $('hero-name').textContent = a.name;
+  const dateEl = $('hero-date');
+  if (dateEl && !dateEl.textContent) {
+    const dTxt = new Date().toLocaleDateString('tr-TR', { weekday: 'long', day: 'numeric', month: 'long' });
+    dateEl.textContent = dTxt.charAt(0).toUpperCase() + dTxt.slice(1);
+  }
+  if (q?.price != null) {
+    const prev = Number(priceEl.dataset.raw), next = Number(q.price);
+    if (Number.isFinite(prev) && prev !== next) flashQuote(priceEl, next, prev);
+    priceEl.dataset.raw = String(q.price);
+    priceEl.textContent = fmtPrice(q.price, a);
+    priceEl.classList.remove('pending');
+  }
+  if (q?.change != null) {
+    chgEl.textContent = pct(q.change);
+    chgEl.className = `hero-chg ${q.change < 0 ? 'down' : 'up'}`;
+  }
+  box.hidden = false;
+  const paintBars = (bars) => {
+    if (!bars?.length) return false;
+    const last = bars.at(-1);
+    const key = `${bars.length}:${last.close}:${last.high}:${last.low}`;
+    if (key !== heroSparkKey) {
+      heroSparkKey = key;
+      const svgEl = makeSparkSvg(bars);
+      if (svgEl) $('hero-spark').replaceChildren(svgEl);
+    }
+    $('hero-lo').textContent = `Düşük ${fmtPrice(last.low, a)}`;
+    $('hero-hi').textContent = `Yüksek ${fmtPrice(last.high, a)}`;
+    return true;
+  };
+  let cached = sparkCache.get(HERO_ID);
+  let painted = false;
+  if (!cached || Date.now() - cached.at >= 300_000) {
+    painted = paintBars(snapshotBars(HERO_ID));
+    try {
+      const bs = await barsOf(HERO_ID, 'D', 60);
+      rememberSpark(HERO_ID, bs);
+      cached = sparkCache.get(HERO_ID);
+    } catch { /* sessiz */ }
+  }
+  painted = paintBars(cached?.bars) || painted;
+  box.classList.toggle('no-data', !painted);
+}
+$('hero-open').onclick = () => openAsset(HERO_ID, { switchToChart: true }).catch((e) => showToast('Hata', e.message));
+
 function renderHome() {
+  paintHero().catch(() => {});
   renderPulse();
   renderResumeCard();
   $('home-watch-count').textContent = String(watch.length);
   const wl = $('home-watch');
   if (!watch.length) {
-    wl.replaceChildren(el('p', { className: 'note', style: 'text-align:center;padding:18px 8px', textContent: 'Takip listen boş. Piyasalar sekmesinden yıldızla varlık ekleyebilirsin.' }));
+    wl.replaceChildren(el('div', { className: 'scan-empty' },
+      el('strong', { textContent: 'Takip listen boş' }),
+      el('p', { textContent: 'Piyasalar sekmesinden bir varlık seçip yıldızla listene ekleyebilirsin.' }),
+      el('button', { type: 'button', className: 'btn main', textContent: 'Varlıkları keşfet', onclick: () => goView('markets') })));
     return;
   }
   wl.replaceChildren(...watch.map((id) => findAsset(id)).filter(Boolean).map((a) => makeWatchRow(a, { live: true })));
+  sweepRowJobs();
 }
 
 $('home-search-btn').onclick = () => {
@@ -1834,35 +2391,53 @@ function renderBreadth(rows) {
   const wrap = $('scan-breadth');
   if (!rows?.length) { wrap.hidden = true; return; }
   const b = scanBreadth(rows);
-  const pctOf = (n) => `${((n / Math.max(1, b.total)) * 100).toFixed(1)}%`;
+  const pctOf = (n) => `${((n / Math.max(1, b.total)) * 100).toFixed(0)}%`;
   const extra = [
     b.tavan ? `${b.tavan} tavan` : '',
     b.taban ? `${b.taban} taban` : '',
-  ].filter(Boolean).join(' · ');
+  ].filter(Boolean).join(' · ') || `${b.flat} yatay`;
+  const totalN = Math.max(1, b.total);
+  const upP = (b.up / totalN) * 100, flatP = (b.flat / totalN) * 100, downP = (b.down / totalN) * 100;
   wrap.replaceChildren(
     el('div', { className: 'breadth-labels' },
-      el('span', { className: 'up', textContent: `↑ ${b.up} yükselen` }),
-      el('span', { className: 'hub-meta', textContent: extra || `${b.flat} yatay` }),
-      el('span', { className: 'down', textContent: `↓ ${b.down} düşen` })),
-    el('div', { className: 'breadth-bar' },
-      el('i', { className: 'b-up', style: `width:${pctOf(b.up)}` }),
-      el('i', { className: 'b-flat', style: `width:${pctOf(b.flat)}` }),
-      el('i', { className: 'b-down', style: `width:${pctOf(b.down)}` })));
+      el('span', { className: 'up', textContent: `↑ ${b.up} · ${pctOf(b.up)}` }),
+      el('span', { className: 'hub-meta', textContent: extra }),
+      el('span', { className: 'down', textContent: `↓ ${b.down} · ${pctOf(b.down)}` })),
+    el('div', { className: 'breadth-segments', 'aria-hidden': 'true' },
+      el('i', { className: 'b-up', style: `width:${upP.toFixed(1)}%` }),
+      el('i', { className: 'b-flat', style: `width:${flatP.toFixed(1)}%` }),
+      el('i', { className: 'b-down', style: `width:${downP.toFixed(1)}%` })) );
   wrap.hidden = false;
 }
 
-function makeRadarRow(r) {
+function makeRadarRow(r, rank = null) {
   const a = findAsset(r.id);
   const chgCls = r.gunluk == null ? '' : r.gunluk < 0 ? 'down' : 'up';
+  // Etiket yığını yerine yalnızca istisna durumları rozetlenir;
+  // RSI ve hacim aşağıda hizalı sayısal kolonlarda okunur.
   const tags = [];
   if (r.isTavan) tags.push(el('span', { className: 'rtag up', textContent: 'Tavan' }));
   if (r.isTaban) tags.push(el('span', { className: 'rtag down', textContent: 'Taban' }));
-  if (r.rsi14 != null) tags.push(el('span', { className: `rtag ${r.rsi14 < 35 ? 'up' : r.rsi14 > 70 ? 'down' : ''}`, textContent: `RSI ${r.rsi14}` }));
-  if (r.hacimKati != null) tags.push(el('span', { className: `rtag ${r.hacimKati >= 1.5 ? 'warn' : ''}`, textContent: `${num(r.hacimKati, 1)}× H` }));
   if (r.emaBull === true) tags.push(el('span', { className: 'rtag up', textContent: 'EMA+' }));
   if (r.sikisma) tags.push(el('span', { className: 'rtag ai', textContent: 'Sıkışma' }));
 
   const scoreTone = r.skor == null ? 'mid' : r.skor >= 65 ? 'up' : r.skor <= 40 ? 'down' : 'mid';
+  const score = el('div', { className: `radar-score ${scoreTone}` },
+    rank != null ? el('span', { className: 'radar-rank', textContent: String(rank).padStart(2, '0') }) : null,
+    el('span', { className: 'radar-score-val', textContent: r.skor != null ? String(r.skor) : '–' }),
+    el('span', { className: 'radar-score-track' },
+      el('i', { style: `width:${Math.max(0, Math.min(100, r.skor ?? 0))}%;background:var(--${scoreTone === 'up' ? 'up' : scoreTone === 'down' ? 'down' : 'accent'})` })));
+
+  const rsiTone = r.rsi14 == null ? '' : r.rsi14 < 35 ? 'up' : r.rsi14 > 70 ? 'down' : '';
+  const rsiMetric = el('div', { className: 'rmetric', title: '14 günlük göreli güç endeksi' },
+    el('span', { textContent: 'RSI' }),
+    el('strong', { className: rsiTone, textContent: r.rsi14 != null ? String(r.rsi14) : '–' }),
+    el('i', {}, el('b', { style: `width:${r.rsi14 != null ? Math.max(0, Math.min(100, r.rsi14)) : 0}%;background:var(--${rsiTone || 'ai'})` })));
+  const volMetric = el('div', { className: 'rmetric', title: '20 günlük ortalama hacme oran' },
+    el('span', { textContent: 'HACİM' }),
+    el('strong', { className: r.hacimKati != null && r.hacimKati >= 1.5 ? 'warn' : '', textContent: r.hacimKati != null ? `${num(r.hacimKati, 1)}×` : '–' }),
+    el('i', {}, el('b', { style: `width:${r.hacimKati != null ? Math.max(0, Math.min(100, (r.hacimKati / 3) * 100)) : 0}%;background:var(--${r.hacimKati != null && r.hacimKati >= 1.5 ? 'accent' : 'ai'})` })));
+
   const starBtn = el('button', {
     type: 'button',
     className: 'wrow-star',
@@ -1880,16 +2455,17 @@ function makeRadarRow(r) {
     className: 'wrow-main',
     onclick: () => openAsset(r.id, { switchToChart: true }).catch((e) => showToast('Hata', e.message)),
   },
-  el('span', { className: `score-pill ${scoreTone}`, style: 'min-width:34px;text-align:center', textContent: r.skor != null ? String(r.skor) : '–' }),
+  score,
   el('span', { className: 'wrow-id' },
     el('strong', { textContent: r.code }),
     el('small', { textContent: r.name }),
-    el('span', { className: 'rrow-tags' }, ...tags)),
+    tags.length ? el('span', { className: 'rrow-tags' }, ...tags) : null),
+  el('span', { className: 'radar-metrics' }, rsiMetric, volMetric),
   el('span', { className: 'wrow-num' },
     el('strong', { textContent: a ? fmtPrice(r.fiyat, a) : num(r.fiyat) }),
     el('span', { className: `chg-pill ${chgCls}`, textContent: r.gunluk != null ? pct(r.gunluk) : '–' })));
 
-  return el('div', { className: 'wrow' }, mainBtn, starBtn);
+  return el('div', { className: 'wrow radar-row', dataset: { code: r.code } }, mainBtn, starBtn);
 }
 
 async function runRadarScan(universe = scanUniv, { force = true, notify = true } = {}) {
@@ -1945,21 +2521,31 @@ function renderMarketDashboard(rows) {
   const rising = rows.filter((row) => Number(row.gunluk) > 0).length;
   const oversold = rows.filter((row) => row.rsi14 != null && row.rsi14 <= PRESET_CONFIG.oversoldRsi).length;
   const volume = rows.filter((row) => Number(row.hacimKati) >= PRESET_CONFIG.volumeRatio).length;
-  const stat = (label, value, preset, tone = '') => el('button', {
-    type: 'button', className: `market-stat ${tone}`,
-    onclick: () => {
+  const stat = (label, value, preset, tone = '') => {
+    const button = el('button', {
+      type: 'button', className: `market-stat ${tone}`,
+      onclick: () => {
       scanPreset = preset;
       for (const button of document.querySelectorAll('#radar-presets button')) {
         button.setAttribute('aria-selected', String(button.textContent === (PRESETS.find(([id]) => id === preset)?.[1] ?? '')));
       }
+      for (const button of document.querySelectorAll('.market-stat')) {
+        button.setAttribute('aria-pressed', 'false');
+      }
+      for (const b of document.querySelectorAll('.market-stat')) b.setAttribute('aria-pressed', 'false');
+      button.setAttribute('aria-pressed', 'true');
       renderMarkets();
     },
-  }, el('strong', { textContent: String(value) }), el('span', { textContent: label }));
+    }, el('strong', { textContent: String(value) }), el('span', { textContent: label }));
+    button.setAttribute('aria-pressed', String(scanPreset === preset));
+    return button;
+  };
   wrap.replaceChildren(
-    stat('taranan hisse', rows.length, 'all'),
-    stat('yükselen', rising, 'gainers', 'up'),
-    stat(`RSI ≤ ${PRESET_CONFIG.oversoldRsi}`, oversold, 'oversold', 'ai'),
-    stat(`hacim ≥ ${PRESET_CONFIG.volumeRatio}×`, volume, 'volume'),
+    el('div', { className: 'market-metrics' },
+      stat('taranan hisse', rows.length, 'all'),
+      stat('yükselen', rising, 'gainers', 'up'),
+      stat(`RSI ≤ ${PRESET_CONFIG.oversoldRsi}`, oversold, 'oversold', 'ai'),
+      stat(`hacim ≥ ${String(PRESET_CONFIG.volumeRatio).replace('.', ',')}×`, volume, 'volume')),
     el('div', { className: 'market-dashboard-note', textContent: scanState?.source === 'cloud' ? 'Bulut taraması · worker sonuçları' : 'Yerel tarama · kapanmış günlük barlar' }),
   );
   wrap.hidden = false;
@@ -2052,7 +2638,7 @@ function renderMarkets() {
     box.replaceChildren(...(errorNotice ? [errorNotice] : []), el('p', { className: 'note', style: 'text-align:center;padding:24px 8px', textContent: 'Bu filtreye uyan hisse bulunamadı. Filtreleri gevşetebilir veya sıfırlayabilirsin.' }));
     return;
   }
-  box.replaceChildren(...(errorNotice ? [errorNotice] : []), ...filtered.map(makeRadarRow));
+  box.replaceChildren(...(errorNotice ? [errorNotice] : []), ...filtered.map((r, i) => makeRadarRow(r, i + 1)));
 }
 
 $('markets-search').oninput = renderMarkets;
@@ -2309,7 +2895,7 @@ async function header() {
   $('btn-star').setAttribute('aria-pressed', String(watch.includes(id)));
   $('btn-star').setAttribute('aria-label', watch.includes(id) ? 'Takip listesinden çıkar' : 'Takip listesine ekle');
   if (day.key === id && Date.now() - day.at < 25_000) return;
-  if (day.key !== id) { $('t-price').textContent = ''; $('t-chg').textContent = ''; $('t-score').hidden = true; }
+  if (day.key !== id) { $('t-price').textContent = ''; $('t-chg').textContent = ''; $('t-score').hidden = true; const so = $('t-ohlc'); if (so) so.hidden = true; }
   day = { key: id, at: Date.now() };
   try {
     const q = await quoteAsset(id);
@@ -2318,12 +2904,26 @@ async function header() {
   } catch { /* sessiz */ }
   refreshHeaderScore();
 }
+// Son mum özeti şeridi: Vela legend'ının üstüne binmeden chrome'da yaşar.
+function paintOhlcStrip(id) {
+  const strip = $('t-ohlc');
+  if (!strip) return;
+  const bs = bars();
+  if (!bs?.length) { strip.hidden = true; return; }
+  const b = bs.at(-1);
+  const a = findAsset(id);
+  const vol = b.volume ? (b.volume >= 1e6 ? `${num(b.volume / 1e6, 1)}M` : b.volume >= 1e3 ? `${num(b.volume / 1e3, 1)}B` : String(Math.round(b.volume))) : '–';
+  const cell = (k, full, v) => `<span title="${full}">${k} <b>${v}</b></span>`;
+  strip.innerHTML = cell('A', 'Açılış', fmtPrice(b.open, a)) + cell('Y', 'Yüksek', fmtPrice(b.high, a)) + cell('D', 'Düşük', fmtPrice(b.low, a)) + cell('K', 'Kapanış', fmtPrice(b.close, a)) + cell('Hac', 'Hacim', vol);
+  strip.hidden = false;
+}
 async function refreshHeaderScore() {
   if (!hasChart()) return;
   const id = assetId();
   try {
     await ready();
     if (assetId() !== id) return;
+    paintOhlcStrip(id);
     const sc = scorecard(bars());
     const pill = $('t-score');
     if (!sc) { pill.hidden = true; return; }
@@ -2340,6 +2940,10 @@ function paint(p, c, q, a = asset()) {
     if (c) { c.textContent = ''; c.className = ''; }
     return;
   }
+  const prevPrice = Number(p.dataset.raw);
+  const nextPrice = Number(q.price);
+  if (Number.isFinite(prevPrice) && prevPrice !== nextPrice) flashQuote(p, nextPrice, prevPrice);
+  p.dataset.raw = String(q.price);
   p.textContent = a ? fmtPrice(q.price, a) : num(q.price);
   if (q.change != null) { c.textContent = pct(q.change); c.className = q.change < 0 ? 'down' : 'up'; }
   else if (c) { c.textContent = ''; c.className = ''; }
@@ -2429,6 +3033,9 @@ async function refreshTape() {
   const meta = $('hub-updated');
   if (meta) meta.textContent = `Güncellendi ${stamp} · ~15 dk gecikmeli`;
   if (currentView === 'home') { renderPulse(); renderResumeCard(); }
+  paintPulseSparks();
+  if (currentView === 'home') paintHero().catch(() => {});
+  pruneMap(tapeQuotes, 512, 256);
 
   try {
     const curr = Object.fromEntries(TAPE.map((id) => [id, tapeQuotes.get(id) ?? {}]));
@@ -2439,6 +3046,7 @@ async function refreshTape() {
       showToast('Hızlı hareket', `${a?.name ?? mv.assetId}: ${pct(mv.from)} → ${pct(mv.to)}`);
     }
     for (const [id, q] of Object.entries(curr)) if (q?.change != null) prevTape.set(id, q);
+    pruneMap(prevTape, 512, 256);
   } catch { /* sessiz */ }
 }
 
@@ -2484,6 +3092,29 @@ function advanceToast() {
   paintToast();
   if (toastCurrent) toastTimer = setTimeout(advanceToast, TOAST_MS);
 }
+
+// DENETİM 2027-01-01 (A1): depolama hatası artık kullanıcıya görünür.
+// Kota dolduğunda (Capacitor WebView ~10 MB) hiçbir kayıt sessizce düşmesin: tek
+// seferde bir uyarı + Ajan Konsolu/teşhis için durum sayacı.
+let storageIssue = { count: 0, lastReason: null, lastKey: null, lastAt: 0 };
+let storageIssueNotifiedAt = 0;
+const STORAGE_NOTIFY_COOLDOWN_MS = 60_000;
+const storageMessage = (reason) => (reason === STORAGE_REASONS.quota
+  ? 'Depolama dolu — yeni çizimler kaydedilemiyor. Eski çizimleri silin veya Ayarlar → Bulut Yedeği ile aktarın.'
+  : reason === STORAGE_REASONS.serialize
+    ? 'Kayıt biçimi bozuk — bazı veriler yazılamadı (uygulama yeniden başlatıldığında geri yüklenebilir).'
+    : 'Yerel depolama kullanılamıyor — değişiklikler yalnız bu oturumda geçerli.');
+setStorageFailureListener(({ reason, detail }) => {
+  const now = Date.now();
+  storageIssue = { count: storageIssue.count + 1, lastReason: reason, lastKey: detail?.key ?? null, lastAt: now };
+  if (now - storageIssueNotifiedAt < STORAGE_NOTIFY_COOLDOWN_MS) return;
+  storageIssueNotifiedAt = now;
+  try {
+    showToast('Kaydedilemedi', storageMessage(reason), {
+      label: 'Ayarlar', onClick: () => { try { showSettings(); } catch (error) { console.warn('settings', error); } },
+    });
+  } catch (error) { console.warn('storage toast', error); }
+});
 
 function showToast(title, sub = '', action = null) {
   const latest = toastCurrent ?? toastQueue.at(-1);
@@ -2627,14 +3258,26 @@ function frame(list, text) {
 let points = { key: '', list: [] };
 
 // ---------- Zengin Kart Üreticileri ----------
+function renderHamSummaryCard(summary) {
+  return el('div', { className: 'set-card sc-ham' },
+    el('div', { className: 'sc-title' }, el('span', { textContent: 'Ham Dashboard · metin özeti' })),
+    el('p', { className: 'note', style: 'white-space:pre-line', textContent: summary }));
+}
+
 function renderScorecardCard(sc, title) {
   const wrap = el('div', { className: 'msg card-msg' });
-  const R = 26, C = 2 * Math.PI * R, offset = C * (1 - sc.score / 100);
-  const strokeColor = sc.tone === 'up' ? 'var(--up)' : sc.tone === 'down' ? 'var(--down)' : 'var(--accent)';
-  const ring = el('div', { className: 'sc-ring' });
-  ring.innerHTML = `<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="${R}" stroke="var(--surface-3)" fill="none"/><circle class="ring-in" cx="32" cy="32" r="${R}" stroke="${strokeColor}" fill="none" stroke-linecap="round" stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}" style="--ring-circ:${C.toFixed(1)};--ring-offset:${offset.toFixed(1)}"/></svg><span class="sc-val ${sc.tone}">${sc.score}</span>`;
-  // Skor sayacı: halka çizilirken sayı 0'dan hedefe çıkar (hareket azaltmada atlanır).
-  const valEl = ring.querySelector('.sc-val');
+  // Ham, oranları belirsiz olduğu için sayısal skora karışmaz; yalnız ayrı bir
+  // metin özeti olarak gösterilir. Hesaplama son 250 mumla sınırlıdır.
+  let hamSummary = 'Ham Dashboard için yeterli veri yok.';
+  try {
+    const ham = hamScorecard(bars().slice(-250));
+    hamSummary = hamScorecardTextFromResult(ham);
+  } catch { hamSummary = 'Ham Dashboard özeti bu anda hesaplanamadı.'; }
+  const scorePlate = el('div', { className: 'sc-score' },
+    el('span', { className: `sc-val ${sc.tone}`, textContent: String(sc.score) }),
+    el('small', { textContent: '/100' }));
+  // Skor sayacı: cetvel dolarken sayı 0'dan hedefe çıkar (hareket azaltmada atlanır).
+  const valEl = scorePlate.querySelector('.sc-val');
   if (valEl && !calm && sc.score > 0) {
     const target = sc.score, t0 = performance.now(), dur = 700;
     valEl.textContent = '0';
@@ -2646,22 +3289,33 @@ function renderScorecardCard(sc, title) {
     };
     requestAnimationFrame(tick);
   }
-  const rows = el('div', { className: 'sc-rows' }, ...sc.parts.map((p) => {
-    const max = p.max || 20;
+  // Tek divergan katkı şeridi: negatifler solda, pozitifler sağda; değerler satır metninde.
+  // `pts` geriye dönük uyumluluk için pozitif kaldığından görselde imzalı rawPts kullanılır.
+  const viewParts = sc.parts.map((p) => ({ ...p, pts: p.rawPts ?? p.pts }));
+  const posSum = viewParts.reduce((sum, p) => sum + (p.pts > 0 ? p.pts : 0), 0);
+  const negSum = viewParts.reduce((sum, p) => sum + (p.pts < 0 ? -p.pts : 0), 0);
+  const totPts = Math.max(1, posSum + negSum);
+  const segEl = (p) => el('i', {
+    className: p.pts > 0 ? 'up' : p.pts < 0 ? 'down' : 'mid',
+    style: `width:${Math.max(1.2, (Math.abs(p.pts ?? 0) / totPts) * 100).toFixed(1)}%`,
+  });
+  const stack = el('div', { className: 'sc-stack', 'aria-hidden': 'true' },
+    ...viewParts.filter((p) => (p.pts ?? 0) < 0).map(segEl),
+    ...viewParts.filter((p) => (p.pts ?? 0) >= 0).map(segEl));
+  const rows = el('div', { className: 'sc-rows' }, ...viewParts.map((p) => {
     const missing = p.pts == null;
-    const normPct = missing ? 0 : Math.max(4, Math.min(100, Math.round(((p.pts + max) / (2 * max)) * 100)));
-    const barColor = p.pts > 0 ? 'var(--up)' : p.pts < 0 ? 'var(--down)' : 'var(--accent)';
     return el('div', { className: 'sc-row' },
       el('div', { className: 'sc-row-top' },
         el('span', { textContent: p.label }),
         el('span', { className: p.pts > 0 ? 'up' : p.pts < 0 ? 'down' : '', textContent: missing ? '–' : `${p.pts > 0 ? '+' : p.pts < 0 ? '−' : ''}${Math.abs(p.pts)}` })),
-      el('div', { className: 'sc-track' }, el('div', { className: 'sc-fill', style: `width:${normPct}%;background:${barColor}` })),
       el('div', { className: 'sc-row-note', textContent: p.note }));
   }));
   wrap.append(
     el('div', { className: 'card-kicker', textContent: `Teknik Skor · ${title}` }),
-    el('div', { className: 'sc-head' }, ring, el('div', { className: 'sc-info' }, el('strong', { textContent: sc.label }), el('small', { textContent: 'Geçmiş mumlardan 0–100 arası bileşik görünüm.' }))),
+    el('div', { className: 'sc-head' }, scorePlate, el('div', { className: 'sc-info' }, el('strong', { textContent: sc.label }), el('small', { textContent: `Geçmiş mumlardan 0–100 arası bileşik görünüm${sc.penalty ? ` · toplam ceza −${sc.penalty}` : ''}.` }))),
+    stack,
     rows,
+    renderHamSummaryCard(hamSummary),
   );
   return wrap;
 }
@@ -2677,7 +3331,7 @@ function renderMtfCard(rows, code) {
   const grid = el('div', { className: 'mtf-grid' }, ...rows.map((r) => {
     const cls = r.yon === 'yukarı' ? 'up' : r.yon === 'aşağı' ? 'down' : 'mid';
     const arrow = r.yon === 'yukarı' ? '↑ Yukarı' : r.yon === 'aşağı' ? '↓ Aşağı' : '→ Yatay';
-    return el('div', { className: 'mtf-cell' },
+    return el('div', { className: `mtf-cell ${cls}` },
       el('div', { className: 'mtf-tf', textContent: r.dilim }),
       el('div', { className: `mtf-dir ${cls}`, textContent: arrow }),
       el('div', { className: 'mtf-sub', textContent: `RSI ${r.rsi ?? '–'}${r.macd != null ? ` · MACD ${r.macd > 0 ? '+' : '−'}${num(Math.abs(r.macd))}` : ''}` }));
@@ -2723,7 +3377,13 @@ function renderLocalBriefCard(f) {
     kpi('ATR Risk', f.atrYuzde != null ? `%${num(f.atrYuzde, 1)}` : '–'));
   const levels = el('div', { className: 'lvl-chips' });
   for (const z of f.bolgeler.slice(0, 4)) {
-    levels.append(el('span', { className: `lvl-chip ${z.tur === 'destek' ? 'sup' : 'res'}`, textContent: `${z.tur === 'destek' ? 'D' : 'R'} ${spanPrice(z.alt, z.ust, a)}` }));
+    const mid = (z.alt + z.ust) / 2;
+    const dist = f.fiyat > 0 && Number.isFinite(mid) ? `${num(Math.abs((mid / f.fiyat - 1) * 100), 1)}%` : '';
+    levels.append(el('span', {
+      className: `lvl-chip ${z.tur === 'destek' ? 'sup' : 'res'}`,
+      title: dist ? `Fiyata uzaklık: ${dist}` : '',
+      textContent: `${z.tur === 'destek' ? 'D' : 'R'} ${spanPrice(z.alt, z.ust, a)}${dist ? ` · ${dist}` : ''}`,
+    }));
   }
   const lines = [];
   lines.push(`Yapı: ${{ yukarı: 'yükselen tepeler ve dipler', aşağı: 'alçalan tepeler ve dipler', yatay: 'yatay / kararsız' }[f.yapi.yon]}.`);
@@ -2748,7 +3408,7 @@ async function buildMarketSummary() {
     try {
       const a = findAsset(id), bs = await barsOf(id, 'D', 90);
       const q = tapeQuotes.get(id) ?? await quoteAsset(id).catch(() => ({}));
-      const p = performance(bs);
+      const p = perfStats(bs);
       rows.push({ id, varlik: a.name, kod: a.code, birim: a.currency, fiyat: q.price != null ? +q.price.toFixed(a.decimals) : bs.at(-1)?.close, gunluk: q.change ?? p.gunluk, hafta: p.hafta, ay: p.ay });
     } catch { /* atlanır */ }
   }));
@@ -2789,27 +3449,40 @@ async function buildMtf() {
 }
 
 async function buildBulk() {
-  const ids = watch.slice(0, 12);
-  const rows = [];
+  // 12 ile kesmek, listenin geri kalanını sessizce yok sayıyordu. Üç paralel
+  // worker ile listenin tamamını işliyoruz; tek varlık hatası diğerlerini durdurmaz.
+  const ids = [...new Set(watch)];
+  const rows = [], failed = [];
   let i = 0;
   const worker = async () => {
     while (i < ids.length) {
       const id = ids[i++];
       try {
-        const a = findAsset(id), bs = await barsOf(id, 'D', 250);
-        const sc = scorecard(bs), p = performance(bs);
+        const a = findAsset(id);
+        if (!a) throw new Error('Varlık kataloğunda yok');
+        const bs = await barsOf(id, 'D', 250);
+        if (!Array.isArray(bs) || !bs.length) throw new Error('Mum verisi yok');
+        const sc = scorecard(bs), p = perfStats(bs);
         const q = tapeQuotes.get(id) ?? await quoteAsset(id).catch(() => ({}));
-        rows.push({ id, varlik: a.name, kod: a.code, birim: a.currency, fiyat: q.price ?? bs.at(-1)?.close, gunluk: q.change ?? p.gunluk, ay: p.ay, skor: sc?.score ?? null, etiket: sc?.label ?? null });
-      } catch { /* atlanır */ }
+        rows.push({
+          id, varlik: a.name, kod: a.code, birim: a.currency,
+          fiyat: q?.price ?? bs.at(-1)?.close, gunluk: q?.change ?? p.gunluk,
+          ay: p.ay, skor: sc?.score ?? null, etiket: sc?.label ?? null,
+        });
+      } catch { failed.push(id); }
     }
   };
   await Promise.all([worker(), worker(), worker()]);
   rows.sort((x, y) => (y.skor ?? -1) - (x.skor ?? -1));
-  bulkCtx = { at: Date.now(), data: rows };
-  if (!rows.length) { say('Toplu özet için takip listenden veri alınamadı.', 'err'); return null; }
-  activeLogEl().append(renderAssetTableCard(rows, `Takip Listesi Özeti (${rows.length} varlık)`, { showScore: true }));
+  bulkCtx = { at: Date.now(), data: rows, failed: [...failed] };
+  if (!rows.length) {
+    say(`Toplu özet için takip listenden veri alınamadı${failed.length ? ` (${failed.length} varlık)` : ''}.`, 'err');
+    return null;
+  }
+  const title = `Takip Listesi Özeti (${rows.length}/${ids.length} varlık${failed.length ? ` · ${failed.length} hata` : ''})`;
+  activeLogEl().append(renderAssetTableCard(rows, title, { showScore: true }));
   scrollChatEnd();
-  return 'Takip listesi özet tablosu eklendi.';
+  return `Takip listesi özet tablosu eklendi (${rows.length} varlık${failed.length ? `, ${failed.length} veri alınamadı` : ''}).`;
 }
 
 async function perform(a, { silent = false, signal = null } = {}) {
@@ -2925,13 +3598,25 @@ function md(text) {
 
 function renderWelcomeInto(container) {
   const sc = loaded.bars.length >= 5 && loaded.key.startsWith(`${assetId()}|`) ? scorecard(loaded.bars) : null;
-  const ctxPill = `${ticker()} · ${TF[tf()]}${sc ? ` · ${sc.score}` : ''}`;
   const card = (t, s, q, cls = '') => el('button', { type: 'button', className: `qcard ${cls}`, onclick: () => submit(q) },
     el('strong', { textContent: t }), el('small', { textContent: s }));
   const links = [['Teknik skor', 'Teknik skorumu göster'], ['Destek & direnç', 'Destek ve direnç çiz'], ['Altın vs Gümüş', 'Altın ve gümüşü karşılaştır']];
+  // Poster: büyük varlık kodu + dev skor rakamı; komut listesi bunun altında akar.
+  const poster = el('div', { className: 'ai-poster' },
+    el('div', { className: 'ai-poster-main' },
+      el('span', { className: 'ai-poster-title', textContent: 'Teknik değerlendirme' }),
+      el('strong', { className: 'ai-poster-code', textContent: ticker() }),
+      el('span', { className: 'ai-poster-tf', textContent: `${TF[tf()]} · ${asset()?.name ?? ''}` })),
+    sc
+      ? el('div', { className: 'ai-poster-score' },
+          el('span', { className: `ai-poster-num ${sc.tone}`, textContent: String(sc.score) }),
+          el('small', { textContent: `Skor · ${sc.label}` }))
+      : el('div', { className: 'ai-poster-score empty' },
+          el('span', { className: 'ai-poster-num', textContent: '—' }),
+          el('small', { textContent: 'Skor için veri bekleniyor' })));
   const w = el('div', { className: 'welcome minimal' },
-    el('div', { className: 'welcome-top' }, el('h3', { textContent: 'Ne analiz edelim?' }), el('span', { className: 'w-ctx', textContent: ctxPill })),
-    el('p', { textContent: 'Grafik analizi, canlı çizim ve güncel haber için Türkçe komut yaz.' }),
+    poster,
+    el('p', { textContent: 'Seçili varlık için teknik skor, çoklu zaman dilimi ve grafik çizimi için bir komut seç veya yaz.' }),
     el('div', { className: 'quick-grid' },
       card('Grafik analizi', 'Görsel + MTF + canlı çizim', `${ticker()} grafik analizi`, 'ai'),
       card('Özel çizim', 'AI tespit eder ve çizer', 'Bu grafiğe özel çiz', 'ai'),
@@ -2939,6 +3624,24 @@ function renderWelcomeInto(container) {
       card('Güncel haber', 'KAP, bilanço & katalizör', `${ticker()} son haberler ve etkileri`)),
     el('div', { className: 'quick-links' }, ...links.map(([lbl, q]) => el('button', { type: 'button', className: 'qlink', textContent: lbl, onclick: () => submit(q) }))));
   container.replaceChildren(w);
+  // Poster skoru: grafik barları henüz yüklüyse sessizce doldur (DOM yeniden kurulmaz).
+  if (!sc) {
+    const aid = assetId();
+    barsOf(aid, 'D', 200).then((bs) => {
+      if (assetId() !== aid || !w.isConnected || !bs?.length || bs.length < 5) return;
+      const s2 = scorecard(bs);
+      if (!s2) return;
+      const scoreEl = w.querySelector('.ai-poster-score');
+      const numEl = w.querySelector('.ai-poster-num');
+      const smallEl = w.querySelector('.ai-poster-score small');
+      if (scoreEl && numEl && smallEl) {
+        scoreEl.classList.remove('empty');
+        numEl.textContent = String(s2.score);
+        numEl.className = `ai-poster-num ${s2.tone}`;
+        smallEl.textContent = `Skor · ${s2.label}`;
+      }
+    }).catch(() => {});
+  }
 }
 
 let welcomed = false;
@@ -3103,6 +3806,15 @@ async function askAi(text, done, image = null, { hasCardAlready = false, wantSke
     azOnceYapilan: done,
   };
   try { const sc = scorecard(bars()); if (sc) context.teknikSkor = { score: sc.score, label: sc.label, detay: sc.parts }; } catch { /* opsiyonel */ }
+  try {
+    const ham = hamScorecard(bars().slice(-250));
+    context.hamOzeti = hamScorecardTextFromResult(ham);
+    if (ham) context.hamDashboard = {
+      model: ham.model, signedScore: ham.signedScore, familyDecisionScore: ham.familyDecisionScore,
+      decisionQuality: ham.decisionQuality, state: ham.stateName, ready: ham.ready,
+      families: ham.families, volume: ham.volume, warnings: ham.warnings,
+    };
+  } catch { /* opsiyonel Ham çıktısı */ }
   if (marketCtx && Date.now() - marketCtx.at < 180_000) context.piyasaOzeti = marketCtx.data;
   if (bulkCtx && Date.now() - bulkCtx.at < 180_000) context.topluOzet = bulkCtx.data;
 
@@ -3112,7 +3824,7 @@ async function askAi(text, done, image = null, { hasCardAlready = false, wantSke
     for (const id of mentioned.slice(0, 4)) {
       try {
         const oa = findAsset(id), bs = await barsOf(id, 'D', 250);
-        context.karsilastirma.push({ kod: oa.code, ad: oa.name, birim: oa.currency, fiyat: bs.at(-1)?.close, performans: performance(bs), ozet: facts(bs) });
+        context.karsilastirma.push({ kod: oa.code, ad: oa.name, birim: oa.currency, fiyat: bs.at(-1)?.close, performans: perfStats(bs), ozet: facts(bs) });
       } catch { /* atlanır */ }
     }
   }
@@ -3424,7 +4136,7 @@ async function showDraw() {
   smart.onclick = () => { sheet.close(); submit('Bu grafiğe özel çiz'); };
   body.push(smart);
 
-  const selectMode = el('button', { type: 'button', className: 'row lead touch-mode-row' },
+  const selectMode = el('button', { type: 'button', className: 'row lead touch-mode-row plain' },
     avIcon(ICONS.line),
     el('span', { className: 'grow' }, el('strong', { textContent: 'Seç · sürükle · büyüt' }), el('small', { textContent: 'Manuel ve AI çizimleri aynı dokunmatik katmanda düzenlenir' })),
     svg(ICONS.chevron));
@@ -3449,8 +4161,15 @@ async function showDraw() {
     const items = catalog.filter((tool) => (group.value === 'all' || tool.group === group.value)
       && (!query || `${tool.label} ${tool.type} ${tool.groupLabel}`.toLocaleLowerCase('tr').includes(query)));
     grid.replaceChildren(...items.map((tool) => {
+      const iconEl = svg(tool.icon ?? ICONS.line);
+      for (const [ax, ay] of vela.TOOL_ANCHORS?.[tool.type] ?? []) {
+        const dot = document.createElementNS(SVG_NS, 'circle');
+        dot.setAttribute('cx', String(ax)); dot.setAttribute('cy', String(ay));
+        dot.setAttribute('r', '1.7'); dot.setAttribute('class', 'tool-anchor');
+        iconEl.append(dot);
+      }
       const button = el('button', { type: 'button', className: 'touch-tool' },
-        el('span', { className: 'touch-tool-icon', ariaHidden: 'true' }, svg(tool.icon ?? ICONS.line)),
+        el('span', { className: 'touch-tool-icon', ariaHidden: 'true' }, iconEl),
         el('span', { className: 'touch-tool-copy' }, el('strong', { textContent: tool.label }), el('small', { textContent: vela.touchToolHint(tool) })));
       button.dataset.tool = tool.type;
       button.title = `${tool.label} · ${tool.groupLabel}`;
@@ -3551,8 +4270,8 @@ async function showIndicators() {
   }
   // v7.6: ajanın ekledikleri — "Ajan" rozetli, açılışta pasif; tıklayınca aktifleşir.
   try {
-    const agentNative = load('agentIndicators', []) ?? [];
-    const agentPine = load('agentPine', []) ?? [];
+    const agentNative = loadList('agentIndicators');
+    const agentPine = loadList('agentPine');
     if (agentNative.length || agentPine.length) {
       body.push(el('div', { className: 'sect', textContent: 'Ajanın Ekledikleri' }));
       const badge = () => el('span', { className: 's-badge', textContent: 'Ajan' });
@@ -3598,10 +4317,16 @@ async function showIndicators() {
       cleanBtn.onclick = async () => {
         try {
           if (hasChart()) chart().indicators().filter((h) => sourceOfHandle(h) === 'agent').forEach((h) => h.remove());
+          const previousIndicators = new Map(agentIndicators);
+          const previousPineRuns = new Map(agentPineRuns);
           agentIndicators.clear();
           agentPineRuns.clear();
-          save('agentIndicators', []);
-          save('agentPine', []);
+          const result = writeStorageBatch([['agentIndicators', []], ['agentPine', []]]);
+          if (!result.ok) {
+            agentIndicators.clear(); for (const [id, value] of previousIndicators) agentIndicators.set(id, value);
+            agentPineRuns.clear(); for (const [id, value] of previousPineRuns) agentPineRuns.set(id, value);
+            throw storageFailureError(result, 'Ajan öğeleri kalıcı olarak temizlenemedi.');
+          }
           sheet.close();
           showToast('Ajan öğeleri temizlendi');
         } catch (e) { showToast('Hata', e.message); }
@@ -3650,7 +4375,13 @@ function showAlarms(presetId = assetId()) {
   saveBtn.onclick = () => {
     const al = makeAlert({ assetId: a.id, condition: mode, price: price.value });
     if (!al) { state.textContent = 'Geçerli bir seviye yaz.'; return; }
-    alerts = [...alerts, al]; save('alerts', alerts); syncAlarmBadge();
+    const previous = alerts;
+    alerts = [...alerts, al];
+    if (!saveWithRollback('alerts', alerts, () => { alerts = previous; }, 'Alarm kaydedilemedi')) {
+      state.textContent = 'Alarm kaydedilemedi; değişiklik geri alındı.';
+      return;
+    }
+    syncAlarmBadge();
     showToast('Alarm kuruldu', `${a.name} ${mode === 'above' ? '≥' : '≤'} ${fmtPrice(al.price, a)}`);
     showAlarms(a.id);
   };
@@ -3664,7 +4395,12 @@ function showAlarms(presetId = assetId()) {
 
   const rowOf = (x) => {
     const xa = findAsset(x.assetId);
-    const del = el('button', { className: 'btn sm danger', textContent: 'Sil', onclick: () => { alerts = alerts.filter((y) => y.id !== x.id); save('alerts', alerts); syncAlarmBadge(); showAlarms(a.id); } });
+    const del = el('button', { className: 'btn sm danger', textContent: 'Sil', onclick: () => {
+      const previous = alerts;
+      alerts = alerts.filter((y) => y.id !== x.id);
+      if (!saveWithRollback('alerts', alerts, () => { alerts = previous; }, 'Alarm silinemedi')) return;
+      syncAlarmBadge(); showAlarms(a.id);
+    } });
     return el('div', { className: 'item' },
       el('button', { className: 'row', onclick: () => { sheet.close(); openAsset(x.assetId, { switchToChart: true }).catch(() => {}); } },
         el('span', { className: 'grow' }, `${TAPE_SHORT[xa?.code] ?? xa?.code ?? x.assetId} ${x.condition === 'above' ? '≥' : '≤'} ${xa ? fmtPrice(x.price, xa) : num(x.price)}`, el('small', { textContent: `${xa?.name ?? ''} · tek seferlik` }))),
@@ -3772,7 +4508,10 @@ async function checkAlarmLoop() {
   await Promise.all(ids.map(async (id) => { try { const q = await quoteAsset(id); prices[id] = q.price; tapeQuotes.set(id, q); } catch { /* atlanır */ } }));
   const { fired, remaining } = checkAlerts(alerts, prices);
   if (!fired.length) return;
-  alerts = remaining; save('alerts', alerts); syncAlarmBadge();
+  const previous = alerts;
+  alerts = remaining;
+  if (!saveWithRollback('alerts', alerts, () => { alerts = previous; }, 'Tetiklenen alarm kaydı güncellenemedi')) return;
+  syncAlarmBadge();
   const bannerLines = [];
   for (const f of fired) {
     const a = findAsset(f.assetId);
@@ -4483,7 +5222,8 @@ const mcpBridge = new McpBridgeClient({
           ok: true, action: act, symbol: assetId(), timeframe: tf(),
           catalog: catalog.map((c) => ({ type: c.type, title: c.title, supported: Boolean(c.supported), present: Boolean(c.present), multiInstance: Boolean(c.multiInstance) })),
           indicators: safeListIndicators(ch).map(describe),
-          agentStored: { native: (load('agentIndicators', []) ?? []).length, pine: (load('agentPine', []) ?? []).length },
+          agentStored: { native: loadList('agentIndicators').length, pine: loadList('agentPine').length },
+          storage: { ...storageIssue, message: storageIssue.lastReason ? storageMessage(storageIssue.lastReason) : null },
           guidance: 'Native indikatörlerin sayı değeri okunamaz; değer için get_indicator_series kullanın.',
         };
       }
@@ -4621,14 +5361,19 @@ const mcpBridge = new McpBridgeClient({
     toggle_watchlist({ symbol }) {
       const a = findAsset(symbol);
       if (!a) throw new Error(`Varlık bulunamadı: ${symbol}`);
-      toggleWatch(a.id);
-      return { ok: true, symbol: a.id, inWatchlist: watch.includes(a.id) };
+      const result = toggleWatch(a.id);
+      if (result === null) throw new Error('Takip listesi kaydedilemedi; değişiklik geri alındı.');
+      return { ok: true, symbol: a.id, inWatchlist: watch.includes(a.id), persisted: true };
     },
     manage_alerts({ action, symbol, condition, price, alertId }) {
       if (action === 'list') return { alerts };
       if (action === 'delete') {
+        const previous = alerts;
         alerts = alerts.filter((x) => x.id !== alertId);
-        save('alerts', alerts); syncAlarmBadge();
+        if (!saveWithRollback('alerts', alerts, () => { alerts = previous; }, 'Alarm silinemedi')) {
+          return { ok: false, code: 'storage_write_failed', error: 'Alarm silinemedi; değişiklik geri alındı.' };
+        }
+        syncAlarmBadge();
         return { ok: true, count: alerts.length };
       }
       if (action === 'add') {
@@ -4636,7 +5381,10 @@ const mcpBridge = new McpBridgeClient({
         if (!a) throw new Error(`Varlık bulunamadı: ${symbol}`);
         const al = makeAlert({ assetId: a.id, condition, price });
         if (!al) throw new Error('Geçersiz alarm parametresi (condition: above/below, price > 0).');
-        alerts = [...alerts, al]; save('alerts', alerts); syncAlarmBadge();
+        const previous = alerts;
+        alerts = [...alerts, al];
+        if (!saveWithRollback('alerts', alerts, () => { alerts = previous; }, 'Alarm kaydedilemedi')) return { ok: false, code: 'storage_write_failed', error: 'Alarm kaydedilemedi; değişiklik geri alındı.' };
+        syncAlarmBadge();
         return { ok: true, alert: al };
       }
       throw new Error(`Geçersiz alarm işlemi: ${action}`);
@@ -4661,7 +5409,7 @@ function buildUserBlob() {
   return {
     v: 1,
     savedAt: new Date().toISOString(),
-    watch: [...watch],
+    watch: normalizeAssetIds(watch),
     alerts: alerts.map(backupAlert).filter(Boolean)
       .map((x) => ({ id: x.id, assetId: x.assetId, condition: x.condition, price: x.price, createdAt: x.createdAt })),
     recent: [...recent],
@@ -4672,26 +5420,51 @@ function buildUserBlob() {
 function applyUserBlob(blob) {
   const validationError = userBlobError(blob);
   if (validationError) throw new Error(validationError);
-  if (Array.isArray(blob.watch)) { watch = migrateWatch(blob.watch); save('watch', watch); }
-  if (Array.isArray(blob.alerts)) {
-    // Yedek Worker'dan gelse de yerel uygulamaya yazılmadan önce alanları yeniden doğrulanır.
-    alerts = blob.alerts.map(backupAlert).filter(Boolean);
-    save('alerts', alerts);
-    syncAlarmBadge();
+
+  // Önce bütün yedek alanlarını yerel kopyada hazırla. Hiçbir in-memory değişken
+  // veya localStorage anahtarı, sonraki alan bozuk çıkarsa kısmen değişmesin.
+  const nextWatch = Array.isArray(blob.watch) ? migrateWatch(blob.watch) : null;
+  const nextAlerts = Array.isArray(blob.alerts) ? blob.alerts.map(backupAlert).filter(Boolean) : null;
+  const nextRecent = Array.isArray(blob.recent) ? normalizeAssetIds(blob.recent).slice(0, 6) : null;
+  const nextSettings = { ...settings };
+  let settingsChanged = false;
+  if (blob.settings && typeof blob.settings === 'object' && !Array.isArray(blob.settings)) {
+    if (['dark', 'light'].includes(blob.settings.theme)) { nextSettings.theme = blob.settings.theme; settingsChanged = true; }
+    if (ai.DEPTHS.some(([value]) => value === blob.settings.depth)) { nextSettings.depth = blob.settings.depth; settingsChanged = true; }
+    if (['chat', 'ask'].includes(blob.settings.apiMode)) { nextSettings.apiMode = blob.settings.apiMode; settingsChanged = true; }
   }
-  if (Array.isArray(blob.recent)) { recent = blob.recent.filter((id) => findAsset(id)).slice(0, 6); save('recent', recent); }
-  if (blob.settings && typeof blob.settings === 'object') {
-    if (['dark', 'light'].includes(blob.settings.theme)) settings.theme = blob.settings.theme;
-    if (ai.DEPTHS.some(([value]) => value === blob.settings.depth)) settings.depth = blob.settings.depth;
-    if (['chat', 'ask'].includes(blob.settings.apiMode)) settings.apiMode = blob.settings.apiMode;
-    save('settings', settings);
-    paintTheme();
-    if (ws) ws.setTheme(settings.theme);
+  const nextPine = Array.isArray(blob.pine)
+    ? blob.pine.filter((code) => typeof code === 'string' && code.trim()).map((code) => code.trim())
+    : null;
+  const entries = [];
+  if (nextWatch) entries.push(['watch', nextWatch]);
+  if (nextAlerts) entries.push(['alerts', nextAlerts]);
+  if (nextRecent) entries.push(['recent', nextRecent]);
+  if (settingsChanged) entries.push(['settings', nextSettings]);
+  if (nextPine) entries.push(['pine', nextPine]);
+  if (!entries.length) return { ok: true, applied: false };
+
+  const snapshot = captureStorage(entries.map(([key]) => key));
+  if (!snapshot.ok) throw storageFailureError(snapshot, 'Geri yüklenecek önceki yerel state okunamadı.');
+  const result = writeStorageBatch(entries);
+  if (!result.ok) {
+    // writeStorageBatch dokunulan anahtarları eski ham değerleriyle geri
+    // yüklemeyi dener. In-memory state henüz değiştirilmediği için ek bir
+    // scalar rollback gerekmez; incomplete sonucu açıkça yükseltilir.
+    throw storageFailureError(result, 'Yedek geri yüklenemedi; yerel state kısmen değiştirilmiş olabilir.');
   }
-  if (Array.isArray(blob.pine)) {
-    // Pine deposu kod metinlerinden oluşur; bozuk/nesne kayıtları açılışta addPine'e gitmesin.
-    save('pine', blob.pine.filter((code) => typeof code === 'string' && code.trim()).map((code) => code.trim()));
+
+  // Kalıcı yazım başarılıysa artık in-memory state ve UI birlikte güncellenir.
+  if (nextWatch) { watch = nextWatch; bulkCtx = null; }
+  if (nextAlerts) alerts = nextAlerts;
+  if (nextRecent) recent = nextRecent;
+  if (settingsChanged) Object.assign(settings, nextSettings);
+  syncAlarmBadge();
+  if (settingsChanged) {
+    try { paintTheme(); if (ws) ws.setTheme(settings.theme); }
+    catch (error) { showToast('Yedek yüklendi; tema güncellenemedi', error?.message || String(error)); }
   }
+  return { ok: true, applied: true, keys: entries.map(([key]) => key) };
 }
 
 // ---------- Ayarlar (Varsayılan: Chat Completions, /v1/ask yedek!) ----------
@@ -4919,16 +5692,23 @@ function renderAnalysisCard({ asset: a, tf: curTf, full, health, conf, series, c
 
   if (sc) {
     const partRows = parts.length
-      ? parts.map((p) => el('div', { className: 'ana-row' },
-        el('span', { className: 'grow', textContent: p.label ?? p.name ?? '?' }),
-        el('span', { textContent: `${p.pts ?? p.value ?? '—'}/${p.max ?? '—'}` }),
-        p.note ? el('small', { className: 'note', textContent: p.note }) : ''))
+      ? parts.map((p) => {
+        const value = p.rawPts ?? p.pts ?? p.value;
+        const shown = value == null ? '—' : `${value > 0 ? '+' : value < 0 ? '−' : ''}${Math.abs(value)}`;
+        return el('div', { className: 'ana-row' },
+          el('span', { className: 'grow', textContent: p.label ?? p.name ?? '?' }),
+          el('span', { textContent: `${shown}/${p.max ?? '—'}${p.penalty ? ` · ceza −${p.penalty}` : ''}` }),
+          p.note ? el('small', { className: 'note', textContent: p.note }) : '');
+      })
       : [el('p', { className: 'note', textContent: 'Skor bileşeni detayı dönmedi.' })];
     blocks.push(el('div', { className: 'set-card' },
       el('div', { className: 'sc-title' }, el('span', { textContent: 'Teknik Skor' }),
         el('span', { className: 's-badge', textContent: `${sc.score ?? '—'}/100 · ${sc.label ?? ''}` })),
       ...partRows));
   }
+
+  // Worker'dan gelen Ham çıktısı, yerel skorun bar penceresiyle karıştırılmaz.
+  if (full?.hamDashboard?.text) blocks.push(renderHamSummaryCard(full.hamDashboard.text));
 
   const zones = Array.isArray(full?.zones) ? full.zones : [];
   const sup = zones.filter((z) => z.side === 'support').slice(0, 3);
@@ -5200,6 +5980,27 @@ goView('home');
 if (settings.autoScan !== false) {
   ensureMarketsScan().catch((error) => showToast('Tarama başlatılamadı', error?.message || String(error)));
 }
+// Yakalanmamış hatalar sessizce kaybolmaz: konsola yazılır, kullanıcıya ölçülü toast.
+function installGlobalErrorReporter() {
+  let lastToastAt = 0;
+  let shownInWindow = 0;
+  let windowStart = 0;
+  const report = (what, err) => {
+    console.error(`[borsam] ${what}:`, err);
+    const now = Date.now();
+    if (now - windowStart > 60_000) { windowStart = now; shownInWindow = 0; }
+    if (shownInWindow >= 3 || now - lastToastAt < 10_000) return;
+    lastToastAt = now;
+    shownInWindow++;
+    try { showToast('Beklenmeyen bir hata oluştu', 'İşlem tamamlanamadı; tekrar deneyin.'); } catch { /* yoksay */ }
+  };
+  globalThis.addEventListener?.('error', (e) => {
+    if (e?.target && e.target !== globalThis) return;
+    report('yakalanmamış hata', e?.error || e?.message);
+  });
+  globalThis.addEventListener?.('unhandledrejection', (e) => report('yakalanmamış promise reddi', e?.reason));
+}
+installGlobalErrorReporter();
 refreshTape();
 refreshAiStatus();
 if (settings.mcp?.autoStart && settings.mcp?.url && settings.mcp?.token) {
@@ -5209,6 +6010,10 @@ if (settings.mcp?.autoStart && settings.mcp?.url && settings.mcp?.token) {
 // REST yapılandırılmadıysa sıfır istek (açılışta sıfır istek ilkesi korunur).
 applyDataChain();
 if (cfgFrom(settings)) setTimeout(() => { refreshRemoteInfo(); }, 1200);
+// Vela parçaları ilk grafik açılışından önce idle'da ısıtılır (veri tasarrufu açıksa atlanır).
+if ('requestIdleCallback' in globalThis && !globalThis.navigator?.connection?.saveData) {
+  requestIdleCallback(() => { loadVela().catch(() => {}); }, { timeout: 6000 });
+}
 setInterval(() => { if (!document.hidden) refreshTape(); }, 60_000);
 setInterval(() => { if (!document.hidden && currentView === 'chart' && hasChart()) header(); }, 30_000);
 
@@ -5226,6 +6031,11 @@ if (!isApp) {
     submit,
     bars,
     auto: () => auto,
+    // A3: kayıt sürekliliği durumu (rozet + yeniden deneme).
+    saveState: () => drawingAutosave.status(),
+    flushSave: (origin = 'manual') => drawingAutosave.flush(origin),
+    markUnsaved: () => drawingAutosave.mark(),
+    settleSave: (origin = 'external') => drawingAutosave.settle({ origin }),
     tapeQuotes,
     settings,
     showDraw,
@@ -5239,6 +6049,13 @@ if (!isApp) {
     showToast,
     showAlarmBanner,
     can: () => Boolean(vela),
+    // Görsel bileşenlerin DOM doğrulaması için salt okunur yardımcılar.
+    ui: {
+      renderHome, renderMarkets, renderMarketDashboard, renderPulse, paintPulseCard,
+      renderBreadth, makeRadarRow, makeWatchRow, makeSparkSvg,
+      renderWelcomeInto, renderScorecardCard, renderAnalysisCard, renderHamSummaryCard, renderMtfCard, renderLocalBriefCard,
+      renderResumeCard, flashQuote,
+    },
     mcpBridge,
     captureChartJpeg: () => (hasChart() ? captureChartJpeg(chart(), { hostEl: $('chart'), theme: settings.theme }) : null),
   };

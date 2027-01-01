@@ -8,14 +8,16 @@
 // Durum (oturum defteri) Worker isolate belleğinde tutulur: en-iyi-çaba (best effort)
 // ve sessionKey ile izole edilir. Kalıcı denetim gerektiğinde relay DO'ya taşınabilir.
 
-import { APPROVAL_PROTOCOL_VERSION } from '../../shared/approval-contract.js';
+import { APPROVAL_PROTOCOL_VERSION, normalizeTimeframe } from '../../shared/approval-contract.js';
 
 // Telefon async approval sözleşmesiyle Worker sözleşmesi tek kaynaktan beslenir.
 export const CONTRACT_VERSION = APPROVAL_PROTOCOL_VERSION;
 
 /** Bütçe/eşik ayarları (test ve kurulum için dışarıdan geçersiz kılınabilir). */
 export const AGENT_LIMITS = {
-  // 1 dakikalık kayan pencere, maliyet birimi cinsinden.
+  // 1 dakikalık KAYAN pencere, maliyet birimi cinsinden.
+  // (Denetim 2027-01-01: eskiden sabit pencereydi; pencere sınırında iki katı
+  //  harcama yapılabiliyordu. Artık önceki pencerenin süresi geçmeyen payı taşınır.)
   readCostPerMinute: 180,
   phoneCostPerMinute: 90, // v7.6: 45 -> 90 (güçlü ajan iş akışı: Pine turları/capture/replay adımları)
   scanCostPerMinute: 24,
@@ -33,6 +35,13 @@ export const AGENT_LIMITS = {
   maxSessions: 300,
   maxEvents: 60,
   maxCachedResults: 240,
+  // Bütçe penceresi genişliği (kayan pencere: önceki pencerenin payı ile).
+  windowMs: 60_000,
+  // Sonuç önbelleği sınırları — 2027-01-01 denetimi: eskiden yalnız adet tavanı
+  // vardı; 2500 barlık mum zarfları 240 adet × 300 oturum boyunca isolate
+  // belleğinde kalabiliyordu. TTL + bayt eşiği ile budanır.
+  cacheTtlMs: 5 * 60_000,
+  maxCachedBytesPerResult: 220_000,
 };
 
 /** Araç başına sözleşme: insan başlığı, maliyet, maliyet sınıfı ve notlar. */
@@ -200,6 +209,27 @@ const ANALYSIS_TOOLS = new Set([
 ]);
 /** Anlık görüntü/seri araçları: sayı var, yorum yok. Zaman dilimi kavramı her zaman uygulanmaz. */
 const QUOTE_TOOLS = new Set(['get_quote', 'get_candles']);
+/**
+ * DENETİM 2027-01-01 (W3): 40 araçtan 19'u iddia sınıfı olmadan generic 'meta'
+ * kutusuna düşüyordu — `scan_bist` (skor/RSI/fiyat döndürür ama 'meta' iddia
+ * edemez), `clear/delete/undo_drawing`, `run_pine`, `get_pine_output` gibi.
+ * Aşağıdaki üç sınıf bu araçları bilinçli birer iddia türüne bağlar; claimPolicyFor
+ * artık her aracı bir sınıfa yerleştirir ve `test/agent-ledger.test.mjs` bunu kilitler.
+ */
+/** Çok satırlı veri kümesi: tek sembol değil, evren + tarama damgası ile anılır. */
+const DATASET_TOOLS = new Set(['scan_bist']);
+/** Cihazı değiştiren/ziyaret eden komutlar: "ne yapıldı" kaydı, analiz iddiası değil. */
+const MUTATION_TOOLS = new Set([
+  'open_asset', 'set_viewport', 'clear_drawings', 'delete_drawings', 'undo_drawing',
+  'toggle_watchlist', 'manage_alerts', 'manage_indicators', 'manage_replay', 'run_pine',
+]);
+/** Cihazda türetilmiş sayı serisi (Pine çıktıları): sayı var, seviye hükmü yok. */
+const SERIES_TOOLS = new Set(['get_pine_output']);
+/** Bilinçli olarak generic 'meta' sınıfta kalan araçlar (yalnız protokol/katalog bilgisi). */
+const META_TOOLS = new Set([
+  'search_assets', 'get_market_status', 'get_data_health', 'get_session_digest',
+  'get_agent_contract', 'get_proposal_status', 'get_watchlist',
+]);
 
 /** Her yanıtın hangi iddiayı taşıyabileceği: tüm araçlarda aynı biçim (hafif denetim). */
 export function claimPolicyFor(tool) {
@@ -243,7 +273,76 @@ export function claimPolicyFor(tool) {
       protocol: 'S1',
     };
   }
-  return { ...base, kind: 'meta', authority: 'meta', canSay: ['sözleşme/oturum bilgisi'], cannotSay: ['fiyat', 'seviye', 'skor'] };
+  if (DATASET_TOOLS.has(tool)) {
+    return {
+      kind: 'dataset',
+      authority: 'computed',
+      canSay: ['tarama satırları (skor, RSI, hacim oranı, EMA, değişim)', 'genişlik sayımları', 'eşit skor grupları (tieGroup)', 'uygulanan filtre ve preset'],
+      cannotSay: ['fiyatın geleceği', 'kazanç teminatı', 'kesinlik', 'alım-satım yönlendirmesi', 'liste seçim hükmü', 'satır sayısından tek hisse hükmü'],
+      // Evrenin tek sembolü yoktur; atıf universe + timeframe + tarama damgasıdır.
+      mustCite: ['universe', 'timeframe', 'scannedAt'],
+      rowCitation: 'asOf',
+      freshnessRequired: true,
+      protocol: 'S1',
+      note: 'Her satır kendi asOf değerini taşır; taramanın geneli scannedAt ile anılır. Genişlik sayımı tek hisse hükmü değildir (S4).',
+    };
+  }
+  if (MUTATION_TOOLS.has(tool)) {
+    return {
+      kind: 'mutation_record',
+      authority: 'device_state',
+      canSay: ['komutun cihazda uygulandığı', 'kaç nesne/öğe etkilendiği', 'aktif varlık, görünüm ve izin durumu'],
+      cannotSay: ['seviyenin doğruluğu', 'analizin onaylanması', 'ekranın tamamının doğru olduğu', 'fiyatın geleceği', 'kazanç teminatı', 'alım-satım yönlendirmesi'],
+      verifiedMeans: 'yalnızca "komut cihazda uygulandı"',
+      scopeIsolated: true,
+      scopeNote: "Bu kayıt yalnız çağrıdaki varlık/görünüm ve zaman dilimi için geçerlidir; başka TF'ye taşınmaz (S6).",
+      protocol: 'S2',
+    };
+  }
+  if (SERIES_TOOLS.has(tool)) {
+    return {
+      kind: 'series',
+      authority: 'computed',
+      canSay: ['Pine çıktısının seri değerleri', 'çalıştırılan script/kimlik', 'üretim bar sayısı'],
+      cannotSay: ['fiyatın geleceği', 'kazanç teminatı', 'alım-satım yönlendirmesi', 'seviyenin doğruluğu', 'çizimden türetilmiş sayı'],
+      mustCite: ['symbol', 'timeframe'],
+      freshnessRequired: true,
+      protocol: 'S1',
+      note: 'Cihazda türetilmiş seridir: bulut analiz motorunun seviye/skor hükmü yerine geçmez (S1/S4).',
+    };
+  }
+  // Bilinçli 'meta' kümesi: yalnız sözleşme/katalog/oturum bilgisi taşır.
+  if (META_TOOLS.has(tool)) {
+    return { ...base, kind: 'meta', authority: 'meta', canSay: ['sözleşme/oturum bilgisi', 'varlık kataloğu eşleşmesi', 'seans ve sürüm durumu'], cannotSay: ['fiyat', 'seviye', 'skor', 'alım-satım yönlendirmesi'] };
+  }
+  // Tanımsız/yeni araç: iddia sınıfı uydurulmaz, en dar okuma (fail-closed).
+  return {
+    ...base,
+    kind: 'unclassified',
+    authority: 'none',
+    unclassified: true,
+    canSay: [],
+    cannotSay: ['fiyat', 'seviye', 'skor', 'analiz hükmü', 'çizim doğrulaması', 'alım-satım yönlendirmesi'],
+    protocol: 'S5',
+    note: 'Bu araç için tanımlı iddia sınıfı yok; yanıt tek başına kanıt olarak sunulmaz (S5).',
+  };
+}
+
+/** Sınıfı bilinçli olarak 'meta' olan araçlar (test: yeni araç sessizce buraya düşmesin). */
+export const CLAIM_CLASSES = {
+  presentation: [...PRESENTATION_TOOLS],
+  deviceState: [...DEVICE_STATE_TOOLS],
+  quote: [...QUOTE_TOOLS],
+  analysis: [...ANALYSIS_TOOLS],
+  dataset: [...DATASET_TOOLS],
+  mutation: [...MUTATION_TOOLS],
+  series: [...SERIES_TOOLS],
+  meta: [...META_TOOLS],
+};
+
+/** Bir aracın iddia sınıfını döndürür; 'unclassified' = sözleşmede tanımı yok. */
+export function claimClassOf(tool) {
+  return claimPolicyFor(tool).kind;
 }
 
 // ------------------------------------------------------------------ hata sözleşmesi
@@ -325,15 +424,19 @@ const stableValue = (v) => {
 /** Girdi parmak izi: aynı araç + aynı argüman = aynı iş. */
 /** Defter anahtarı: 'BIST:THYAO' ≡ 'THYAO' (borsa öneki anahtara girmez). */
 export const symbolKey = (s) => String(s ?? '').trim().toUpperCase().replace(/^[A-Z]+:/, '');
-/** Defter anahtarı: '15m' / '15dk' ≡ '15'; '1D' ≡ 'D'; 'D'/'W'/'M' tek başına kalır. */
+/**
+ * Defter anahtarı: '15m'/'15dk' ≡ '15', '1h'/'1sa' ≡ '60', '4h' ≡ '240', '1D'/'G' ≡ 'D'.
+ * TEK KAYNAK: shared/approval-contract.js → normalizeTimeframe. Uygulama tarafındaki
+ * çizim kapsam anahtarı (canonicalScopeKey) de aynı sözlüğü kullanır; iki katman aynı
+ * zaman dilimini aynı adla anmazsa S6 izolasyonu çalışmaz.
+ * Denetim 2027-01-01 (W2): eski kopya saat kısaltmalarını dakika sanıyordu
+ * ('1h' → '1'), bu da 1 dakikalık dilimle aynı defter anahtarına yazıyordu —
+ * analysisSeen / drawsByTf / frameSeen kayıtları çarpışıyordu.
+ */
 export const timeframeKey = (tf) => {
   const t = String(tf ?? '').trim().toUpperCase();
   if (!t) return '';
-  if (/^1?D$/.test(t)) return 'D';
-  if (/^1?W$/.test(t)) return 'W';
-  if (/^1?M$/.test(t)) return 'M';
-  const m = t.match(/^(\d+)\s*(M|MIN|DK|H|SA)$/);
-  return m ? m[1] : t;
+  return normalizeTimeframe(t);
 };
 export function fingerprintOf(tool, args = {}) {
   const json = JSON.stringify(stableValue({ tool, args }));
@@ -355,7 +458,10 @@ function blankSession(key, now) {
     failures: new Map(),
     counts: {},
     spent: { read: 0, phone: 0, scan: 0, total: 0 },
+    // Kayan pencere: kapanan pencerenin hâlâ süresi dolmamış payı burada durur.
+    prevSpent: null,
     windowStart: now,
+    cacheStats: { skippedOversized: 0, pruned: 0 },
     guardrails: { deduplicated: 0, loops: 0, budgetHits: 0 },
     symbols: {},
     drawings: { calls: 0, verified: 0, rendered: 0 },
@@ -392,13 +498,37 @@ export function resetAgentSessions() {
   SESSIONS.clear();
 }
 
-const rollWindow = (s, now) => {
-  if (now - s.windowStart >= 60_000) {
-    s.windowStart = now;
-    s.spent.read = 0;
-    s.spent.phone = 0;
-    s.spent.scan = 0;
-  }
+const WINDOW_MS = 60_000;
+const windowWidth = (limits) => Number(limits?.windowMs) || WINDOW_MS;
+/**
+ * Bütçe penceresini ilerletir — KAYAN pencere (denetim W1).
+ *
+ * Eski davranış sabit pencereydi: sayaç 60 sn dolunca sıfırlanıyordu, bu yüzden
+ * sınırın hemen öncesinde ve hemen sonrasında tam limit harcanabiliyor, 61 saniyede
+ * belgelenen dakikalık bütçenin 2 katı iş yapılabiliyordu. Artık kapanan dakikanın,
+ * içinde bulunulan 60 saniyelik geriye-dönük aralığa sarkan kısmı oransal olarak
+ * devrolunur: herhangi bir 60 sn'lik aralıkta en fazla `limit` birim harcanır.
+ */
+const rollWindow = (s, now, limits = AGENT_LIMITS) => {
+  const win = windowWidth(limits);
+  if (now - s.windowStart < win) return;
+  const closed = { ...s.spent };
+  const windows = Math.floor((now - s.windowStart) / win);
+  // Birden fazla dakika atlandıysa devreden payın süresi zaten dolmuştur.
+  s.prevSpent = windows === 1 ? closed : null;
+  s.windowStart += windows * win;
+  s.spent = { read: 0, phone: 0, scan: 0, total: closed.total };
+};
+
+/**
+ * Geriye-dönük 60 sn'lik aralıktaki etkin harcama.
+ * now = windowStart + x ise önceki dakikanın (win - x) / win kadarı hâlâ geçerlidir.
+ */
+const effectiveSpend = (s, bucket, now, limits = AGENT_LIMITS) => {
+  const win = windowWidth(limits);
+  const carry = Number(s.prevSpent?.[bucket]) || 0;
+  const overlap = 1 - Math.max(0, Math.min(1, (now - s.windowStart) / win));
+  return (Number(s.spent[bucket]) || 0) + carry * overlap;
 };
 
 /**
@@ -410,7 +540,7 @@ export function planToolCall({
   reusable = true, cooldownMs = null, now = Date.now(), limits = AGENT_LIMITS,
 } = {}) {
   const s = sessionOf(sessionKey, now, limits);
-  rollWindow(s, now);
+  rollWindow(s, now, limits);
   const fp = fingerprintOf(tool, args);
   const prev = s.lastByPrint.get(fp);
   const fail = s.failures.get(fp);
@@ -442,57 +572,80 @@ export function planToolCall({
     };
   }
 
-  // 3) Bütçe (kayan 1 dk pencere, maliyet birimi).
+  // 3) Bütçe (geriye-dönük 1 dk'lık KAYAN pencere, maliyet birimi).
   const bucket = costBucket(tool, mutating);
   const limit = bucket === 'phone' ? limits.phoneCostPerMinute
     : bucket === 'scan' ? limits.scanCostPerMinute : limits.readCostPerMinute;
-  if (s.spent[bucket] + cost > limit) {
+  const used = effectiveSpend(s, bucket, now, limits);
+  if (used + cost > limit) {
     s.guardrails.budgetHits += 1;
     return {
       action: 'budget',
       fingerprint: fp,
       bucket,
       cost,
-      used: s.spent[bucket],
+      // `used` yuvarlanmaz döner: çağıran zarfı kendi gösterimini hesaplar.
+      used,
+      usedRounded: Math.ceil(used),
+      carried: Math.max(0, Math.round((used - (Number(s.spent[bucket]) || 0)) * 100) / 100),
       limit,
-      retryAfterMs: Math.max(250, 60_000 - (now - s.windowStart)),
+      windowMs: windowWidth(limits),
+      retryAfterMs: Math.max(250, windowWidth(limits) - (now - s.windowStart)),
       code: 'budget_exceeded',
     };
   }
   s.spent[bucket] += cost;
   s.spent.total += cost;
-  return { action: 'proceed', fingerprint: fp, bucket, cost, budget: budgetSnapshot(sessionKey, now) };
+  return { action: 'proceed', fingerprint: fp, bucket, cost, budget: budgetSnapshot(sessionKey, now, limits) };
 }
 
-/** Bütçe görünümü (yanıtlarda meta.budget). */
+/**
+ * Bütçe görünümü (yanıtlarda meta.budget). `model:'sliding'` ve `carriedUsed`
+ * alanları, kapalı dakikadan devreden payın görülebilmesi içindir (W1).
+ */
 export function budgetSnapshot(sessionKey = 'local', now = Date.now(), limits = AGENT_LIMITS) {
+  const win = windowWidth(limits);
+  const limitsView = {
+    read: limits.readCostPerMinute, phone: limits.phoneCostPerMinute, scan: limits.scanCostPerMinute,
+  };
   const s = SESSIONS.get(sessionKey);
   if (!s) {
     return {
-      windowMs: 60_000,
-      limits: {
-        read: limits.readCostPerMinute, phone: limits.phoneCostPerMinute, scan: limits.scanCostPerMinute,
-      },
+      model: 'sliding',
+      windowMs: win,
+      limits: limitsView,
       used: { read: 0, phone: 0, scan: 0 },
-      remaining: {
-        read: limits.readCostPerMinute, phone: limits.phoneCostPerMinute, scan: limits.scanCostPerMinute,
-      },
-      resetInMs: 60_000,
+      carriedUsed: { read: 0, phone: 0, scan: 0 },
+      remaining: { ...limitsView },
+      resetInMs: win,
     };
   }
-  rollWindow(s, now);
+  rollWindow(s, now, limits);
+  const eff = {
+    read: effectiveSpend(s, 'read', now, limits),
+    phone: effectiveSpend(s, 'phone', now, limits),
+    scan: effectiveSpend(s, 'scan', now, limits),
+  };
+  const carried = {
+    read: Math.max(0, Math.round((eff.read - (Number(s.spent.read) || 0)) * 100) / 100),
+    phone: Math.max(0, Math.round((eff.phone - (Number(s.spent.phone) || 0)) * 100) / 100),
+    scan: Math.max(0, Math.round((eff.scan - (Number(s.spent.scan) || 0)) * 100) / 100),
+  };
   return {
-    windowMs: 60_000,
-    limits: {
-      read: limits.readCostPerMinute, phone: limits.phoneCostPerMinute, scan: limits.scanCostPerMinute,
+    model: 'sliding',
+    windowMs: win,
+    limits: limitsView,
+    // Yuvarlanmış gösterim: kesirli devreden pay ajana "0.4 birim" gibi görünmesin.
+    used: {
+      read: Math.ceil(eff.read), phone: Math.ceil(eff.phone), scan: Math.ceil(eff.scan),
     },
-    used: { read: s.spent.read, phone: s.spent.phone, scan: s.spent.scan },
+    carriedUsed: carried,
     remaining: {
-      read: Math.max(0, limits.readCostPerMinute - s.spent.read),
-      phone: Math.max(0, limits.phoneCostPerMinute - s.spent.phone),
-      scan: Math.max(0, limits.scanCostPerMinute - s.spent.scan),
+      read: Math.max(0, limits.readCostPerMinute - Math.ceil(eff.read)),
+      phone: Math.max(0, limits.phoneCostPerMinute - Math.ceil(eff.phone)),
+      scan: Math.max(0, limits.scanCostPerMinute - Math.ceil(eff.scan)),
     },
-    resetInMs: Math.max(0, 60_000 - (now - s.windowStart)),
+    resetInMs: Math.max(0, win - (now - s.windowStart)),
   };
 }
 
@@ -542,8 +695,9 @@ export function recordToolCall({
   };
   s.events.unshift(entry);
   if (s.events.length > AGENT_LIMITS.maxEvents) s.events.length = AGENT_LIMITS.maxEvents;
-  if (s.lastByPrint.size > AGENT_LIMITS.maxCachedResults) {
-    s.lastByPrint.delete(s.lastByPrint.keys().next().value);
+  if (s.lastByPrint.size > AGENT_LIMITS.maxCachedResults || s.cacheStats) {
+    // Adet tavanı + TTL birlikte burada uygulanır (bkz. pruneResultCache, W7).
+    pruneResultCache(s, endedAt);
   }
   // Sonuç önbelleği yalnız başarılı çağrılarda tutulur (bkz. planToolCall.reuse).
   return entry;
@@ -594,11 +748,76 @@ export function tfScopeOf({ sessionKey = 'local', symbol = null, timeframe = nul
 }
 
 /** Başarılı sonucu "tekrar çalıştırma" önbelleğine koy. */
-export function rememberResult({ sessionKey = 'local', tool, args = {}, result, at = Date.now() }) {
-  if (!result) return;
-  const s = sessionOf(sessionKey, at);
-  s.lastByPrint.set(fingerprintOf(tool, args), { at, ok: true, result });
+/** Zarfın yaklaşık bayt boyutu (metin + görsel yükleri). */
+export function resultBytes(result) {
+  let n = 0;
+  for (const item of result?.content ?? []) {
+    if (typeof item?.text === 'string') n += item.text.length;
+    if (typeof item?.data === 'string') n += item.data.length;
+  }
+  return n;
 }
+
+/**
+ * Önbellek budaması (denetim W7).
+ * Eski davranış: yalnız adet tavanı (240) ve hiç TTL yoktu — 2500 barlık mum zarfları
+ * oturum boyunca isolate belleğinde kalıyordu (240 kayıt × 300 oturum).
+ * TTL, dedupe pencerelerinin en büyüğünden (drawCooldownMs) geniş değildir:
+ * süresi dolan kayıt zaten yeniden kullanılamaz, sadece yer kaplardı.
+ */
+export function pruneResultCache(s, now = Date.now(), limits = AGENT_LIMITS) {
+  const ttl = Number(limits?.cacheTtlMs) || 5 * 60_000;
+  let dropped = 0;
+  for (const [key, entry] of s.lastByPrint) {
+    if (now - (entry?.at ?? 0) > ttl) {
+      s.lastByPrint.delete(key);
+      dropped += 1;
+    }
+  }
+  while (s.lastByPrint.size > (Number(limits?.maxCachedResults) || 240)) {
+    s.lastByPrint.delete(s.lastByPrint.keys().next().value);
+    dropped += 1;
+  }
+  if (dropped && s.cacheStats) s.cacheStats.pruned += dropped;
+  return dropped;
+}
+
+/** @returns {boolean} sonuç önbelleğe alındı mı (devasa zarflar alınmaz). */
+export function rememberResult({
+  sessionKey = 'local', tool, args = {}, result, at = Date.now(), limits = AGENT_LIMITS,
+}) {
+  if (!result) return false;
+  const s = sessionOf(sessionKey, at);
+  const maxBytes = Number(limits?.maxCachedBytesPerResult) || 220_000;
+  const bytes = resultBytes(result);
+  if (bytes > maxBytes) {
+    // Yeniden çalıştırmak, 300 oturum × 240 devasa zarf tutmaktan daha ucuzdur.
+    // Bu kayıt dedupe edilmez; digest'te sayaç olarak görünür.
+    if (s.cacheStats) s.cacheStats.skippedOversized += 1;
+    pruneResultCache(s, at, limits);
+    return false;
+  }
+  s.lastByPrint.set(fingerprintOf(tool, args), { at, ok: true, result, bytes });
+  pruneResultCache(s, at, limits);
+  return true;
+}
+
+/** Önbellek durumu (digest + hata ayıklama). */
+export function cacheStatsOf(sessionKey = 'local', now = Date.now(), limits = AGENT_LIMITS) {
+  const s = SESSIONS.get(sessionKey);
+  if (!s) return { entries: 0, bytes: 0, ttlMs: limits.cacheTtlMs, maxBytesPerResult: limits.maxCachedBytesPerResult, skippedOversized: 0, pruned: 0 };
+  let bytes = 0;
+  for (const entry of s.lastByPrint.values()) bytes += entry?.bytes ?? 0;
+  return {
+    entries: s.lastByPrint.size,
+    bytes,
+    ttlMs: limits.cacheTtlMs,
+    maxBytesPerResult: limits.maxCachedBytesPerResult,
+    skippedOversized: s.cacheStats?.skippedOversized ?? 0,
+    pruned: s.cacheStats?.pruned ?? 0,
+  };
+}
+
 
 /** Oturum özeti: ajanın ne yaptığını kullanıcıya ve kendisine şeffaf gösterir. */
 export function sessionDigest(sessionKey = 'local', { now = Date.now(), limits = AGENT_LIMITS } = {}) {
@@ -614,6 +833,9 @@ export function sessionDigest(sessionKey = 'local', { now = Date.now(), limits =
   if (s.guardrails.budgetHits) suggestions.push('Dakikalık bütçe aşıldı; retryAfterMs kadar bekleyin.');
   if (repeated.includes('get_full_analysis')) suggestions.push('get_full_analysis tek çağrıda skor+seviye+desen döndürür; tekrar çağırmak gerekmez.');
   if (repeated.includes('scan_bist')) suggestions.push('scan_bist pahalıdır; sonucu 1 dakika içinde yeniden kullanın.');
+  if (s.cacheStats?.skippedOversized) {
+    suggestions.push(`${s.cacheStats.skippedOversized} çağrı yanıtı çok büyük olduğu için önbelleğe alınmadı: aynı çağrı tekrarlanırsa yeniden çalışır, gereksiz yere yinelemeyin.`);
+  }
   return {
     sessionId: sessionKey,
     contractVersion: CONTRACT_VERSION,
@@ -635,6 +857,8 @@ export function sessionDigest(sessionKey = 'local', { now = Date.now(), limits =
     drawingsByTf: [...s.drawsByTf.entries()].map(([scope, v]) => ({ scope, ...v, lastAt: v.lastAt ? new Date(v.lastAt).toISOString() : null })),
     guardrails: { ...s.guardrails },
     budget: budgetSnapshot(sessionKey, now, limits),
+    // Denetim W7: önbellek büyüklüğü ve devasa zarf sayıları ajana görünür.
+    cache: cacheStatsOf(sessionKey, now, limits),
     symbols: { ...s.symbols },
     recent: s.events.slice(0, 20),
     suggestions,
@@ -694,13 +918,15 @@ export function agentContract({ tools = [], origin = '' } = {}) {
       noRepeat: `Aynı araç+girdi ${AGENT_LIMITS.readReuseMs} ms içinde tekrar çağrılırsa yeniden çalıştırılmaz (meta.deduplicated).`,
       noLoop: `Aynı hatalı çağrı ${AGENT_LIMITS.failureLoopThreshold} kez tekrarlanırsa agent_loop_detected + stopRepeat:true döner.`,
       budgets: {
+        model: 'sliding_60s',
         perMinute: {
           read: AGENT_LIMITS.readCostPerMinute,
           phone: AGENT_LIMITS.phoneCostPerMinute,
           scan: AGENT_LIMITS.scanCostPerMinute,
         },
-        note: 'meta.budget yanıtın içinde kalan bütçeyi gösterir; budget_exceeded + retryAfterMs beklenmeli.',
+        note: 'Pencere KAYANDIR (60 sn geriye-dönük): kapalı dakikanın sarkan payı devralınır, bu yüzden sınır etrafında iki katı harcama yapılamaz. meta.budget kalan bütçeyi, meta.budget.carriedUsed devreden payı gösterir; budget_exceeded + retryAfterMs beklenmeli.',
       },
+      resultCache: `Başarılı yanıtlar ${AGENT_LIMITS.readReuseMs} ms (telefon komutları ${AGENT_LIMITS.mutationCooldownMs} ms, çizimler ${AGENT_LIMITS.drawCooldownMs} ms) yeniden kullanılır. ${AGENT_LIMITS.maxCachedBytesPerResult} baytı aşan devasa zarflar önbelleğe ALINMAZ (tekrarı yeniden çalışır); kayıt ${AGENT_LIMITS.cacheTtlMs} ms içinde düşer. get_session_digest → cache alanı durumu raporlar.`,
       phone: 'Telefon araçları yalnız tam yetkili MCP_TOKEN ve bağlı cihazla çalışır; önce get_phone_status çağır.',
       verification: 'Çizimlerde ok = rendered > 0. verified YALNIZCA "nesne ekrana çizildi" demektir; seviyenin doğruluğunu ölçmez.',
       presentation: 'draw_layer / draw_custom_sketch / capture_chart_image sunum araçlarıdır (authority: presentation_only). Sayısal iddia taşımazlar; her yanıtta meta.claim.cannotSay listesi vardır.',

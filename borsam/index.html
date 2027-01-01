@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="theme-color" content="#0a0b0d">
+<meta name="theme-color" content="#0e0d0b">
 <title>Borsam — BIST, Altın, Gümüş, Döviz</title>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/src/styles.css">
@@ -13,7 +13,7 @@
 <!-- ==================== ÜST BAR: HUB (Ana / Piyasalar / AI) ==================== -->
 <header id="hub-top">
   <div class="hub-brand">
-    <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4.5 16.5 9.5 10l3.5 3.2L19 6.5"/><path d="M15.5 6.5H19V10"/></svg></span>
+    <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 4v16M8 4h7.2a4 4 0 0 1 0 8H8m0 0h8.2a4 4 0 0 1 0 8H8"/><path d="M4.5 4h3.5M4.5 12h3.5M4.5 20h3.5"/></svg></span>
     <span class="hub-brand-txt">
       <strong>Borsam</strong>
       <span id="bist-pill" class="bist-pill"><i class="bist-dot"></i><span id="bist-pill-txt">BIST</span></span>
@@ -33,21 +33,37 @@
     <button type="button" id="home-search-btn" class="search-trigger" aria-label="Hisse, altın veya döviz ara">
       <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
       <span>Hisse, altın, gümüş veya döviz ara…</span>
+      <kbd aria-hidden="true">/</kbd>
     </button>
 
-    <div class="hub-sect">
-      <h2>Piyasa Nabzı</h2>
-      <span id="hub-updated" class="hub-meta">~15 dk gecikmeli</span>
+    <div id="home-hero" class="hero" hidden>
+      <button type="button" class="hero-main" id="hero-open" aria-label="BIST 100 grafiğini aç">
+        <span class="hero-head"><span class="hero-name" id="hero-name">BIST 100</span><span class="hero-date" id="hero-date"></span></span>
+        <span class="hero-price num" id="hero-price">—</span>
+        <span class="hero-change-row"><span class="hero-chg" id="hero-chg"></span><span class="hero-chg-lbl">bugün</span></span>
+        <span class="hero-spark" id="hero-spark" aria-hidden="true"></span>
+      </button>
+      <div class="hero-anno" aria-hidden="true"><span id="hero-lo">—</span><span id="hero-hi">—</span></div>
     </div>
-    <div id="home-pulse" class="pulse-row" aria-label="Piyasa özeti kartları"></div>
 
-    <div id="home-resume-slot"></div>
+    <div class="home-cols">
+      <div class="home-main">
+        <div class="hub-sect">
+          <h2>Piyasa Nabzı</h2>
+          <span id="hub-updated" class="hub-meta">~15 dk gecikmeli</span>
+        </div>
+        <div id="home-pulse" class="pulse-row" aria-label="Piyasa özeti kartları"></div>
 
-    <div class="hub-sect">
-      <h2>Takip Listem <span id="home-watch-count" class="s-badge">0</span></h2>
-      <button type="button" id="home-see-all" class="link-btn">Tümü →</button>
+        <div id="home-resume-slot"></div>
+      </div>
+      <div class="home-side">
+        <div class="hub-sect">
+          <h2>Takip Listem <span id="home-watch-count" class="s-badge">0</span></h2>
+          <button type="button" id="home-see-all" class="link-btn">Tümü →</button>
+        </div>
+        <div id="home-watch" class="watch-list"></div>
+      </div>
     </div>
-    <div id="home-watch" class="watch-list"></div>
 
     <footer class="hub-foot">Fiyatlar Yahoo Finance üzerinden gecikmeli gelir. Yatırım tavsiyesi değildir. · Grafik motoru: Vela™ (LuxAlgo)</footer>
   </div>
@@ -68,7 +84,7 @@
           <button type="button" data-univ="bist50" aria-pressed="false" aria-label="BIST 50 evreni">BIST 50</button>
         </div>
         <button type="button" id="btn-scan-run" class="radar-btn" aria-label="Seçili evreni tara">Tara</button>
-        <button type="button" id="btn-scan-ai" class="radar-btn ai" aria-label="AI ile fırsat öner">✦ AI Öner</button>
+        <button type="button" id="btn-scan-ai" class="radar-btn ai" aria-label="AI ile fırsat öner">AI Öner</button>
       </div>
       <div id="scan-progress" class="scan-prog" hidden>
         <div class="scan-prog-top">
@@ -81,7 +97,7 @@
       <div id="radar-presets" class="cat-pills" role="tablist" aria-label="Tarayıcı filtreleri"></div>
       <div class="radar-filter-row">
         <span id="scan-meta" class="hub-meta">Hazır · önbellekli istek üzerine tarama</span>
-        <button type="button" id="btn-scan-cloud" class="link-btn" aria-label="Bulut taraması (worker)">☁ Bulut Taraması</button>
+        <button type="button" id="btn-scan-cloud" class="link-btn" aria-label="Bulut taraması (worker)">Bulut</button>
         <button type="button" id="btn-custom-filter" class="link-btn" aria-expanded="false" aria-label="Özel indikatör filtresi">Özel Filtre ▾</button>
       </div>
       <div id="custom-filter-panel" class="cf-panel" hidden>
@@ -130,6 +146,7 @@
       <button type="button" class="icon" id="btn-settings" aria-label="Ayarlar"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
     </div>
   </header>
+  <div id="t-ohlc" class="t-ohlc" aria-label="Seçili zaman diliminin son mumu" hidden></div>
   <nav id="tape" aria-label="Piyasalar şeridi"></nav>
   <nav id="mbar" aria-label="Grafik hızlı araçları">
     <div class="mbar-tfs" role="group" aria-label="Zaman dilimi">
@@ -141,6 +158,7 @@
       <button type="button" data-tf="W" aria-label="Haftalık grafik">1H</button>
     </div>
     <div class="mbar-acts">
+      <span id="save-state" class="save-state" role="status" aria-live="polite" data-state="idle" title="Çizimler yerel olarak saklanır"></span>
       <button type="button" id="btn-mbar-style" aria-label="Stil ve nesne ağacı" title="Stil ve nesne ağacı"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></button>
       <button type="button" id="btn-mbar-pen" aria-label="Elle çizgi çiz" title="Elle çizgi çiz"><svg viewBox="0 0 24 24"><path d="M4 20l4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10zM14 7l3 3"/></svg></button>
       <button type="button" id="btn-mbar-undo" aria-label="Geri al" title="Geri al"><svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5M4 9h11a5 5 0 0 1 0 10h-2"/></svg></button>
@@ -174,7 +192,7 @@
 <div id="imgchip" hidden><img id="imgthumb" alt="Eklenecek görsel"><span>Görsel analiz edilecek</span><button type="button" id="btn-img-remove" aria-label="Görseli kaldır">×</button></div>
 <form id="dock" autocomplete="off" hidden>
   <button type="button" id="btn-draw" aria-label="Çizim araçları">
-    <svg viewBox="0 0 24 24"><path d="m12 3 1.9 5.3L19 10l-5.1 1.7L12 17l-1.9-5.3L5 10l5.1-1.7z"/><path d="m19 16 .7 1.8L21.5 18.5l-1.8.7L19 21l-.7-1.8-1.8-.7 1.8-.7z"/></svg>
+    <svg viewBox="0 0 24 24"><path d="M4 20l4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10zM14 7l3 3"/></svg>
     <span>Çiz</span>
   </button>
   <button type="button" class="icon" id="btn-ind" aria-label="İndikatörler" title="İndikatörler"><svg viewBox="0 0 24 24"><path d="M4 19V11M9.5 19V6M15 19v-7M20.5 19H3"/><path d="M3 13.5c3.5-5 7-7 12-6"/></svg></button>
@@ -192,7 +210,7 @@
   </button>
   <button type="button" data-nav="ai" class="bnav-ai" aria-label="AI Asistan">
     <span class="bnav-ai-orb">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.1 5.6L20 10.8l-5.9 2.1L12 18.5l-2.1-5.6L4 10.8l5.9-2.2z"/></svg>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 7-4 5 4 5M16 7l4 5-4 5M13.5 5l-3 14"/></svg>
     </span>
     <span class="bnav-ai-lbl">AI</span>
   </button>

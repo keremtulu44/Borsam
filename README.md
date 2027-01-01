@@ -1,10 +1,30 @@
-# Borsam v7.7.0 / Build 20 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
+# Borsam v7.9.2 / Build 24 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
 
-Bu klasör, **Borsam v7.7.0** (build 20, şema `2026-12-26.v7`) için **7/24 çalışan bulut MCP sunucusu + telefon WebSocket köprüsüdür**. Sürümün ana hedefi: **güçlü bir ajana güvenli, öngörülebilir ve manipülasyonsuz bir araç yüzeyi** vermek (ajan sözleşmesi + bütçe/tekrar/döngü korumaları) ve **Ajan Konsolu** ile telefonda şeffaf denetim.
+Bu klasör, **Borsam v7.9.2** (build 24, şema `2026-12-26.v7`) için **7/24 çalışan bulut MCP sunucusu + telefon WebSocket köprüsüdür**. Sürümün ana hedefi: **güçlü bir ajana güvenli, öngörülebilir ve manipülasyonsuz bir araç yüzeyi** vermek (ajan sözleşmesi + bütçe/tekrar/döngü korumaları) ve **Ajan Konsolu** ile telefonda şeffaf denetim.
 
 > **Dağıtım kuralı (yeni sistem):** Her sürümün çıktısı **iki yerde birden** durur — **GitHub Releases** (APK + kaynak zip + worker zip, sha256 listesiyle) ve **Google Drive** (aynı dosyalar). Drive tek başına yeterli sayılmaz; GitHub'da sürüm etiketi + asset yoksa sürüm "yayınlanmış" kabul edilmez.
 
-## 27.12.2026 v7.7.0 Sürümü (mevcut kimlik)
+## 01.01.2027 Denetim Turu → v7.9.1 / build 23 olarak yayınlandı
+
+Kod + protokol + doküman denetimi. Ayrıntı ve ölçümler: **`DENETIM-RAPORU-2027-01-01.md`**.
+
+- **W1 bütçe:** Dakikalık bütçe gerçekten **kayan pencere**ye çevrildi. Sabit pencerede sınırın iki tarafında tam limit yeniden harcanabiliyordu (ölçülen: 61 sn'de 360 birim = 2× limit); artık kapanan dakikanın sarkan payı devralınır ve `meta.budget.carriedUsed` ile görünür.
+- **W2 zaman dilimi:** Defter anahtarı (`timeframeKey`) paylaşılı `normalizeTimeframe`'e bağlandı. Eski kopya `1h → 1` üretip **1 dakikalık dilimle çarpışıyordu** — S6 TF izolasyonu, `analysis_seen`/`drawsByTf`/`frameSeen` kayıtları yanlış anahtara yazılıyordu.
+- **W3 iddia sınıfları:** 40 araçtan 19'u generic `meta` sınıfına düşüyordu (`scan_bist` "skor diyemem" diyor ama skor dönüyordu). Yeni sınıflar: `dataset` (tarama → universe+timeframe+scannedAt atfı), `mutation_record` (çizim silme/gezinme/alarm/takip), `series` (Pine çıktısı); tanımsız araç **fail-closed `unclassified`** döner ve `test/agent-ledger.test.mjs` her aracı beyaz listede tutar.
+- **W4 prompt enjeksiyonu:** `prompts/get` argümanı doğrulanmıyordu — 27 KB rastgele metin ve enjekte ifade ajanın talimat kanalına aynen geçiyordu. Artık yalnız katalogdaki kısa sembol kodları kabul edilir (-32602).
+- **W5 batch:** Tek JSON-RPC batch isteği 16 unsurla sınırlı (`MCP_MAX_BATCH` ile yükseltilebilir); önceden sınırsızdı.
+- **W6 REST:** `/api/tv/*` uçları bütçe + döngü + denetim izine bağlandı (429 + `budget_exceeded`); `/api/analyze` ortak `restTool` zarfına geçti; ETag başlığı karakter setine kavuştu; 500 yanıtları iç hata metnini sızdırmıyor; 401/403/404/405/413 zarfları `ok:false` + `code` taşıyor.
+- **W7 önbellek:** Dedupe önbelleğine bayt tavanı (220 KB/zarf) + 5 dk TTL geldi; devasa zarflar önbelleğe alınmaz ve `get_session_digest → cache` ile `suggestions` içinde raporlanır.
+- **W8 alarm kuralları:** Yeni `shared/alert-contract.js` (protokol `2027-01-01.a1`) — uygulama (`borsam/src/alerts.js`) ve Worker (`relay-do.js → sweepAlarms`) aynı değerlendiriciyi kullanır. Eski Worker heuristiği (`above` olmayan = `below`) yedeğe karışan bir koşulu ters yönde tetikleyip kullanıcı alarmını silebiliyordu; kota çekmeleri 4'lü havuza alındı.
+- **W9 relay:** Attachment'ı okunamayan bir soket kapanınca sahipliği **bilinen** bekleyen komutlar iptal edilmiyor (sahte "bağlantı kapandı" → 504 yerine komut sahibi sokette bekliyor).
+- **W10:** Bozuk percent-kodlama (`/api/candles/%E0%A4%A`) `URIError` ile 500 üretmiyor.
+- **A3 çizim kaydı:** `keep()` bekçiye takılınca çizim olayı sessizce düşüyordu ve yeniden denenmiyordu; kapanışta/gizlenirken yazan akış yoktu. Yeni `borsam/src/autosave.js` kirli kaydı 500 ms/3 sn/15 sn ile yeniden dener, `pagehide`/`visibilitychange` anında yazar, araç çubuğunda **kayıt rozeti** gösterir.
+- **Doküman senkronu:** README/borsam README başlıkları `v7.9.0 / build 22`, `SURUM-DAGITIMI.md` kimlik tablosu, `AJAN-PROMPTU*.md` "40 araç" + sözleşme `2026-12-27.1`. Bu eşleşme `test/doc-identity.test.mjs` ile kilitli — sürüm yükseltirken doküman unutulursa test kırılır.
+- **Doğrulanıp dokunulmayanlar:** Sohbet metni `esc()` ile kaçırılıyor (innerHTML XSS yok), `eval`/`new Function` yok, uzak sunucuda WSS zorunlu, token yedeği iki katmanda da reddediliyor, imzalama kimliği kalıcı.
+- **Test kapısı:** kök `npm test` → **172 pass / 0 fail**, uygulama `npm test` → **354 koşu / 352 pass / 2 skip (canvas)**.
+- **Çizim kaydı (A3):** yazılamayan kayıt artık kirli sayılıp yeniden denenir (500 ms / 3 sn / 15 sn) ve sayfa gizlenirken/kapanırken anında yazılır; araç çubuğunda **kayıt rozeti** var. Yeni: `test/agent-ledger`, `test/protocol-surface`, `test/alert-contract`, `test/doc-identity`, `borsam/test/autosave`, `borsam/test/autosave-wiring`, `borsam/test/alert-parity`, `borsam/test/storage-save`.
+
+## 27.12.2026 v7.7.0 Sürümü
 
 - **Veri zinciri:** Uygulama mum/kota isteklerinde Worker REST → TradingView beslemesi → Yahoo → son iyi önbellek sırasını kullanır; ETag ile değişmeyen seriler 304 döner.
 - **Analiz ve tarama:** `get_full_analysis`, skor kartı, destek/direnç ve `scan_bist` ortak 220 barlık temiz seri ve `full-v2` skor profilini kullanır. Tarama zaman dilimi, preset eşikleri ve filtre sınırları yanıtta açıklanır.
@@ -40,7 +60,7 @@ Bu klasör, **Borsam v7.7.0** (build 20, şema `2026-12-26.v7`) için **7/24 ça
 - **GUI-05 (yeni kanıt kuralı):** aynı kare ikinci kez alınırsa `meta.evidence.redundant:true` + `newEvidence:false` + `redundant_frame` uyarısı; önbellekten gelen tekrar da aynı denetimden geçer. "Aynı kareyi tekrar aldım, teyit ettim" yanılsaması biter.
 - **GUI-06 (zaman dilimi izolasyonu, S6):** çizimler **sembol + zaman dilimine özeldir**. Uygulama deposu `sembol#TF` anahtarıyla ayrılır (`restoreScope`), TF değişince önceki TF'nin çizimleri kaydedilir ve yeni TF'nin kendi kümesi yüklenir; eski sürümün sembol-bazlı kayıtları tek seferlik taşınır. Worker tarafında `meta.evidence.scope {symbol,timeframe,isolated:true}`, `evidence.tfScope`, `get_session_digest.drawingsByTf` ve `frameSeen`/`analysisSeen` kayıtları TF'ye göre tutulur — 15dk çizimi günlük grafik için kanıt sayılmaz.
 - **GUI-07 (analiz önkoşulu):** aynı sembol+TF için oturumda analiz çağrısı yapılmadan çizim yapılırsa `analysis_before_draw` uyarısı + `suggestedNext` (`get_support_resistance`) döner; çizim **engellenmez**, yönlendirilir.
-- **SKILL-01 (`/skill.md`):** dışarıdaki bir ajan tek HTTP isteğiyle skill paketini alır: ne zaman kullanılır / kullanılmaz, bağlantı, güven protokolü (S1–S6), 3 tarif, 29 araç grubu, limitler ve çıktı sözleşmesi. Yeni yetki vermez; `/contract.json` ile aynı protokol sürümünü taşır (`2026-12-25.t1`).
+- **SKILL-01 (`/skill.md`):** dışarıdaki bir ajan tek HTTP isteğiyle skill paketini alır: ne zaman kullanılır / kullanılmaz, bağlantı, güven protokolü (S1–S6), 3 tarif, 40 araç grubu, limitler ve çıktı sözleşmesi. Yeni yetki vermez; `/contract.json` ile aynı protokol sürümünü taşır (`2026-12-25.t1`).
 - **Test kapısı:** kök `npm test` → **88/88** (`test/v75.test.mjs`: AGENT-C1…C24). Uygulama `borsam npm test` → **115 test (113 pass + 2 skip)** (`test/v75.test.mjs`: AJAN-UI-1…7 + AJAN-PKG-1/2).
 
 ## 25.12.2026 v7.4.0 Sürümü (Sessiz Varsayılan Yok + Çizimde Piksel/Kontrast Doğrulaması)
@@ -64,7 +84,7 @@ Bu klasör, **Borsam v7.7.0** (build 20, şema `2026-12-26.v7`) için **7/24 ça
 - **A1–A3 Çizim:** `line`/`level` artık `points[]` ile sessizce atlanmıyor; yeni `arrow` türü (`points`, `color`/`semantic`, `dashed`, `labelPosition`, `probability:0.25` → `"%25"`) eklendi. `render_failed` yanıtı `failedIndex`, `reason` (`unsupported_kind|bad_bar|out_of_range`), `field`, `processed`, `skipped` içerir. `open_asset` zaman dilimi uygulanamadığında `ok:true`, `timeframeApplied:false`, `warnings` döner.
 - **B1–B4 Tutarlılık:** `draw_layer("destek")` ve `get_full_analysis` tek `zoneSet`/`supportResistance` motorunu kullanır (`zonesFrom`, `barsUsed`, `asOf`). `degisim.mum1 == sonMum.degisimYuzde == performans.gunluk` (`base:"prevClose"`, `barClosedAt`). Skor bileşenleri `[0,max]` clamp, negatif trend ayrı `penalty`. Bollinger 5 bantlı `durum` etiketi.
 - **C1–C3 Veri Kalitesi:** `volume=0, O=H=L=C` yer tutucu barlar gösterge/hacim/skordan çıkarılır (`syntheticBarsExcluded`, `cleanTailApplied`); `asOf` son **kapalı** bar kapanışıdır (`sessionOpen`, `sessionClose`, `lastBarClosedAt`); endeks hacmi yoksa bileşen `null`, `dataQuality:"volume_missing"`, skor yeniden normalize, etiket `"(hacim verisi yok)"`.
-- **D1–D7 Protokol:** Ortak `ok/data/meta/warnings/error` zarfı (`get_quote` dahil); `capture_chart_image` metası `content[1]` + `_meta`, gerçek `deviceClock`/`chartClock`, `stale` kuralı; `/health` yapılandırma yoksa `503 {ok:false,configured:false,reason:"MCP_TOKEN missing"}`; 401 → JSON-RPC `-32001` + `WWW-Authenticate: Bearer realm="borsam"`; Cloudflare 1010 için `/mcp` ve `/api/*` WAF istisna kuralı dokümante edildi; tüm telefon çizim araçları `{ok,symbol,timeframe,drawn,rendered,warnings}`; boş desen `ok:true, reason:"no_pattern"` ile hatadan ayrılır.
+- **D1–D7 Protokol:** Ortak `ok/data/meta/warnings/error` zarfı (`get_quote` dahil); `capture_chart_image` metası `content[1]` + `_meta`, gerçek `deviceClock`/`chartClock`, `stale` kuralı; `/health` yapılandırma yoksa `503 {ok:false,configured:false,reason:"MCP_TOKEN missing"}`; 401 → JSON-RPC `-32001` + `WWW-Authenticate: Bearer realm="borsam"`; Cloudflare 1010 için `workers.dev` BIC sınırı, açık `User-Agent` ve custom domain/route önerisi dokümante edildi; tüm telefon çizim araçları `{ok,symbol,timeframe,drawn,rendered,warnings}`; boş desen `ok:true, reason:"no_pattern"` ile hatadan ayrılır.
 - **E1–E4 Kullanılabilirlik:** `draw_layer` `minTouches`, `exclude`, `maxDistancePct`; ≥%70 örtüşen bölgeler birleşir (`"FVG+OB 11.735–11.962"`), trend/kanal sınırı çift çizilmez; `color` hex veya `semantic:"bull|bear|neutral"` + otomatik renk kuralı; `bar` mutlak indeks, `barsBack`/`barsForward` göreli, aralık dışı `render_failed`.
 - **F Regresyon Kapısı:** `npm test` içindeki `npm test` (55 test) her deploy öncesi çalışır: 26 araç, `/health`, skor eşitliği, SR eşitliği, `yapi` + piksel teyidi, 4 çizim türü, kare metası, kapalı bar hacmi, `degisim`, Bollinger, negatif bileşen yok, tüm araçlarda `meta`.
 
@@ -95,11 +115,13 @@ Her sürümde aşağıdaki üç dosya **hem GitHub Releases** etiketine **hem Go
 | `borsam-v<version>-kaynak.zip` | Release + `dagitim/v<version>/` | Drive dosyası |
 | `borsam-worker-<version>.zip` | Release + `dagitim/v<version>/` | Drive dosyası |
 
+**v7.9.1 APK (build 23, imzalı release):** GitHub Release `v7.9.1` · asset `borsam-v23.apk` · 5.589.468 bayt · sha256 `c8cccd73c5c56040edda0758b8b59c682c54a6dfdb451e021961755ba5172814` · md5 `0b315dbb69a8285b1cc3bc3ad98b8dc5` · koşu `apk-release.yml` (etiket tetiklemeli, 15 adım yeşil) · imza sertifikası v2+v3 = kalıcı kimlik `DC:FA:74:86:…:8C:D7` (`borsam/tools/apk_imza_dogrula.py` ile CI'da ve yerelde bağımsız doğrulandı). Sağlama toplamları Release'teki `borsam-v23.apk.sha256md5.txt` asset'inde de yazılıdır.
+
 **v7.5.0 APK:** `borsam-v13.apk` · 5.279.059 bayt · sha256 `e1acc3a8a0d3366fb6659054c95b5621f3b630520fdf9901837d06f507bbb0c8` · paket `tr.borsam.app` · versionCode 13 / versionName 13.0 · v1+v2+v3 imza doğrulandı.
 
 - **GitHub Releases:** <https://github.com/keremtulu44/Borsam/releases>
 - **Drive klasörü:** `1IQvj9xqXtWKfWemKOa9aspiw0DklaPpR`
-- APK imza kimliği (kurulu sürümle aynı olmalı): `CN=Borsam`, sha256 parmak izi `DC:FA:74:86:D2:91:70:17:AE:B5:52:D2:C3:70:BA:7A:65:A3:B0:D3:05:FA:7C:44:C6:5F:24:4D:21:5B:8C:D7` — **build 18'den (2026-12-26) itibaren geçerli olan anahtar**; 23–26 Aralık APK'ları (build ≤17) ayrı bir anahtarla (`3D:E1:…:88:F0`) imzalanmıştı, o anahtar artık kullanılmıyor (Drive'daki `borsam-imza.zip` yedeği tarihsel kayıt olarak duruyor).
+- APK imza kimliği (kurulu sürümle aynı olmalı): `CN=Borsam`, sha256 parmak izi `DC:FA:74:86:D2:91:70:17:AE:B5:52:D2:C3:70:BA:7A:65:A3:B0:D3:05:FA:7C:44:C6:5F:24:4D:21:5B:8C:D7` — **build 17'den (2026-12-26) itibaren geçerli olan anahtar**; 23–26 Aralık APK'ları (build ≤17) ayrı bir anahtarla (`3D:E1:…:88:F0`) imzalanmıştı, o anahtar artık kullanılmıyor (Drive'daki `borsam-imza.zip` yedeği tarihsel kayıt olarak duruyor).
 
 ## Kurulum (2 Yöntem)
 
@@ -119,6 +141,13 @@ npx wrangler login
 npx wrangler secret put MCP_TOKEN
 npx wrangler deploy
 ```
+
+### Cloudflare preview ve 1010
+
+- Yerel Worker/DO kontrolü: `.dev.vars` içinde test token'larını tanımlayıp `npm run dev -- --local` çalıştırın. `.dev.vars` Git'e eklenmez.
+- Canlı deploy yapmadan config + bundle kontrolü: `npm run cf:check` (yalnız test ve Wrangler dry-run).
+- Preview: `npx wrangler preview --name SENIN_DALIN --ignore-base-config`. Preview secret'ları ayrıdır; ör. `npx wrangler preview secret put MCP_TOKEN --name SENIN_DALIN`. Önce parent Worker'ın hesabınızda oluşturulması gerekebilir.
+- `workers.dev` üzerinde Browser Integrity Check Cloudflare tarafından kapatılamaz; dashboard'da yapılacak skip kuralı burada işe yaramaz ve 1010 Worker'a ulaşmadan döner. HTTP istemcilerinde uygulamanızı tanıtan açık bir `User-Agent` kullanın. Tarayıcı WebSocket API'si bu başlığı doğrudan ayarlayamaz; telefon köprüsünde güvenilir çözüm kendi custom domain/route kullanmaktır.
 
 ## Borsam APK'yı Bağlama
 1. Borsam v7 → **Ayarlar → MCP Köprüsü**
@@ -149,7 +178,11 @@ Uygulama paketi dört ek kapı içerir:
 - **Kalıcı imza build 17'den (2026-12-26) itibaren geçerlidir; bundan sonraki tüm APK'lar bu imzayla derlenir ve güncellenir. İmza bir daha değiştirilmez** (değişirse telefonda kaldır/kur gerekir).
 - Sertifika SHA-256: `DC:FA:74:86:D2:91:70:17:AE:B5:52:D2:C3:70:BA:7A:65:A3:B0:D3:05:FA:7C:44:C6:5F:24:4D:21:5B:8C:D7` (alias `borsam`, RSA-4096, geçerlilik 2026–2054).
 - Anahtar repo içinde `borsam/imza/` altında durur (`borsam.jks` + `imza.properties`; kullanıcı kararı 2026-12-26: kişisel kullanım, repo herkese açık olsa da anahtar paylaşımı sorun sayılmıyor). GitHub Actions secret'ları (`KEYSTORE_B64` / `KEYSTORE_PROPS_B64`) tanımlıysa workflow onları kullanır, yoksa repodaki kopyayı. Drive'da ayrıca özel yedek vardır (`Borsam-imza-secretlari.txt`).
-- İmzalı derleme: Actions → **Android APK (debug)** workflow → Run workflow → `release=true`, `surum=<kod>`. Workflow secret'ları `borsam/imza/` altına açar ve `assembleRelease` derler (`borsam/android/app/build.gradle` içindeki `borsam` signingConfig).
+- İmzalı derleme (bu dal için kurulan yol): **`v*` etiketi push'la** → `.github/workflows/apk-release.yml` `assembleRelease` koşar, imza sertifikasını doğrular, APK'yı Release asset'i olarak asar. Sürüm kodu elle verilmez, `src/lib/version.js → APP_BUILD`'ten okunur.
+  ```bash
+  git tag -f -a v7.9.1 -m "Borsam 7.9.1 (build 23)" && git push -f origin refs/tags/v7.9.1
+  ```
+  Eski yol (Actions → **Android APK (debug)** → Run workflow → `release=true`, `surum=<kod>`) hâlâ vardır; ama `workflow_dispatch` yetkisi olmayan token'larda 403 verir ve `release: published` olayı iş akışını **varsayılan daldan** okur — bu yüzden etiket yolu esas alınmıştır. Workflow secret'ları `borsam/imza/` altına açar ve `assembleRelease` derler (`borsam/android/app/build.gradle` içindeki `borsam` signingConfig).
 - Eski durum: build ≤16 CI *debug* APK'ları geçici debug anahtarıyla imzalıydı — o anahtar her CI koşusunda yenilenir ve **artık kullanılmayacak**; imzalı build-17'ye geçişte tek seferlik kaldır/kur gerekir, sonrası hep bu imzayla güncellenir.
 - Kural (kullanıcı kararı, 2026-12-26): Anahtar repoda durur; kişisel kullanım olduğu için paylaşımı sorun değil. Anahtar kaybolursa uygulama kimliği kalıcı olarak değişir — Drive yedeğini koru.
 - İlk kalıcı imzalı sürüm: **build 17** (7.6.1, 2026-12-26) — APK (Drive): https://drive.google.com/file/d/1591_kNv1-2ghW3cK7oO0twtR-CgJNd_8/view?usp=drivesdk · sha256 `dbd0cc2b580863d55ac7f2210bd7c3dcac50c67a58fb415f1c3886e19b6b0ad3` (6.045.849 bayt). Sertifikası yukarıdaki kalıcı kimlikle birebir aynıdır; telefona bu sürümden itibaren kaldır/kur gerekmez, güncellemeler üstüne kurulur.

@@ -58,6 +58,56 @@ export const PLACEMENT_HINTS = {
   freehand: 'Parmağını grafikte sürükleyerek çiz',
 };
 
+// Araca özel kısa ipuçları: palet aynı genel açıklamayı tekrarlamaz; her araç
+// ne işe yaradığını tek satırda söyler (yerleştirme modu yedeği korur).
+export const TOOL_HINTS = {
+  trendline: 'İki noktadan eğim çizgisi', hline: 'Yatay seviye çizgisi', vline: 'Dikey zaman çizgisi',
+  ray: 'Noktadan sonsuza ışın', extendedline: 'İki yönden uzayan çizgi', hray: 'Seviyeden sağa ışın',
+  crossline: 'İki çapraz kesişim', infoline: 'Eğim + bilgi etiketi', trendangle: 'Eğim açısı ölçümü',
+  box: 'Alan vurgula', ellipse: 'Elips alan', circle: 'Daire vurgu', triangle: 'Üçgen alan',
+  rotatedrect: 'Dönük dikdörtgen', polyline: 'Serbest çoklu çizgi', path: 'Serbest yol',
+  freehand: 'Serbest fırça çizimi', highlighter: 'Serbest vurgulama', arrow: 'Ok ile işaretle',
+  arc: 'Yay çizimi', curve: 'Eğri çizimi', text: 'Grafikte metin', callout: 'Balon açıklama',
+  note: 'Kenara iliştirilmiş not', pricenote: 'Fiyata iliştirilmiş not', comment: 'Yorum balonu',
+  pricelabel: 'Fiyat etiketi', signpost: 'Yön işareti', flagmark: 'Bayrak işareti',
+  parallelchannel: 'Paralel kanal', disjointchannel: 'Ayrık kanal', regressionchannel: 'Regresyon kanalı',
+  pitchfork: 'Pitchfork medianı', schiffpitchfork: 'Schiff pitchfork', modifiedschiffpitchfork: 'Değiştirilmiş Schiff',
+  insidepitchfork: 'Inside pitchfork', flattopbottom: 'Yatay üst/alt kanallar',
+  fibretracement: 'Fib seviyelerini çek', fibextension: 'Hedef uzantı seviyeleri',
+  fibextensiontrend: 'Trende göre Fib uzantı', fibfan: 'Fib fan ışınları', fibtimezones: 'Fib zaman dilimleri',
+  fibchannel: 'Fib kanalı', fibspeedfan: 'Fib hız fanı', trendfibtime: 'Trende göre Fib zaman',
+  fibcircles: 'Fib daireleri', fibarcs: 'Fib hız yayı', fibwedge: 'Fib kama', fibspiral: 'Fib spiral',
+  gannfan: 'Gann fanı', gannbox: 'Gann kutusu', gannsquare: 'Gann karesi',
+  xabcd: 'XABCD formasyonu', abcd: 'ABCD formasyonu', elliottimpulse: 'Elliott itki dalgası',
+  elliottcorrection: 'Elliott düzeltme dalgası', headshoulders: 'Omuz baş omuz', gartley: 'Gartley formasyonu',
+  bat: 'Yarasa formasyonu', butterfly: 'Kelebek formasyonu', crab: 'Yengeç formasyonu',
+  shark: 'Köpekbalığı formasyonu', cypher: 'Cypher formasyonu',
+  datepricerange: 'Tarih/fiyat aralığı ölç', position: 'Giriş · stop · hedef', magnifier: 'Bölgeyi büyüt',
+  anchoredvwap: 'Çapalanmış VWAP', fixedrangevp: 'Sabit aralık hacim profili',
+  fairvaluegap: 'Adil değer boşluğu', orderblock: 'Order block', liquidity: 'Likidite bölgesi',
+  arrowmarkup: 'Yukarı ok işareti', arrowmarkdown: 'Aşağı ok işareti', iconstamp: 'İkon işareti',
+};
+
+// Çapa noktaları: glifin uçlarına pirinç noktalar eklenir; araç, grafikte
+// tutulacağı yerlerden tanınır (mini çizim hissi).
+export const TOOL_ANCHORS = {
+  trendline: [[4, 19], [20, 5]], hline: [[3, 12], [21, 12]], vline: [[12, 3], [12, 21]],
+  ray: [[4, 19]], extendedline: [[3, 20], [21, 4]], hray: [[3, 12]],
+  crossline: [[4, 20], [20, 4], [4, 4], [20, 20]], infoline: [[4, 20], [20, 4]],
+  trendangle: [[4, 20], [18, 6]], box: [[5, 5], [19, 5], [19, 19], [5, 19]],
+  ellipse: [[12, 6], [19, 12], [12, 18], [5, 12]], circle: [[12, 4], [20, 12], [12, 20], [4, 12]],
+  triangle: [[12, 5], [21, 19], [3, 19]], arrow: [[4, 20], [20, 4]],
+  arrowmarkup: [[12, 20], [12, 6]], arrowmarkdown: [[12, 4], [12, 18]],
+  polyline: [[3, 18], [21, 7]], parallelchannel: [[3, 17], [9, 5], [13, 19], [19, 7]],
+  disjointchannel: [[3, 14], [8, 6], [12, 18], [17, 10]],
+  fibretracement: [[4, 5], [4, 19]], fibextension: [[4, 19], [4, 5], [20, 5]],
+  fibfan: [[4, 20], [20, 4]], fibtimezones: [[4, 4], [21, 4]],
+  gannfan: [[4, 20], [20, 4]], gannbox: [[5, 5], [19, 19]],
+  datepricerange: [[4, 5], [20, 19]], position: [[8, 12], [16, 12]],
+  xabcd: [[3, 17], [21, 20]], abcd: [[4, 17], [20, 20]], headshoulders: [[4, 16], [20, 18]],
+  elliottimpulse: [[4, 18], [19, 11]], arc: [[4, 19], [20, 19]], curve: [[4, 19], [20, 19]],
+};
+
 // ---------- Araç ikonları ----------
 // Palet uzun süre bütün araçlarda tek bir "çizgi" ikonu gösteriyordu; 47 satır
 // görsel olarak birbirinin aynıydı. Aşağıdaki tablo, aracın kendi simgesini,
@@ -113,7 +163,7 @@ export const TOOL_ICON_PATHS = {
   arrowmarkup: 'M12 20V6M7 11l5-5 5 5',
   arrowmarkdown: 'M12 4v14M7 13l5 5 5-5',
   flagmark: 'M6 20V5h11l-2.5 3.5L17 12H6',
-  iconstamp: 'M12 4 2 4.5 4.5.5-3.2 3 1 4.5L12 14l-4.3 2.5 1-4.5-3.2-3 4.5-.5z',
+  iconstamp: 'M12 4l2.2 4.8 5.3.7-3.9 3.6 1 5.2L12 15.8l-4.7 2.6 1-5.2-3.9-3.6 5.3-.7z',
   fibretracement: 'M4 5h16M4 5v14M4 10h12M4 15h8',
   fibextension: 'M4 19h16M4 19V5M8 5h12M12 9h8',
   fibfan: 'M4 20 20 4M4 20h16M4 20l16-1M4 20l14-8',

@@ -9,10 +9,10 @@ Tek kaynak: `src/lib/version.js` (worker) + `borsam/src/version.js` (uygulama) +
 
 | Alan | Şu anki değer |
 |---|---|
-| Sürüm | `7.7.0` |
-| Build (versionCode) | `20` |
+| Sürüm | `7.9.2` |
+| Build (versionCode) | `24` |
 | Şema | `2026-12-26.v7` |
-| Ajan sözleşmesi | `2026-12-26.a4` (`/contract.json`) |
+| Ajan sözleşmesi | `2026-12-27.1` (`/contract.json`, `shared/approval-contract.js`) |
 | Skor profili | `full-v2` (legacy `full-v1`) |
 
 Sürüm yükseltirken bu 4 dosya **birlikte** güncellenir; `CHANGELOG` kaydı zorunludur (kaldırma/yeniden adlandırma varsa `deprecated` + şema artışı + changelog).
@@ -52,7 +52,7 @@ bash scripts/yayinla.sh --cihaz-yok --surumle # APK yoksa yalnız zip'ler
 bash scripts/yayinla.sh --asset-dene         # GitHub Release asset yüklemesini de dene
 ```
 Betik sırayla:
-1. sürüm kimliğini okur (`7.7.0` / `20` / `2026-12-26.v7`),
+1. sürüm kimliğini okur (`7.9.1` / `23` / `2026-12-26.v7`),
 2. `dagitim/v<ver>/` altında iki zip üretir (`borsam-v<ver>-kaynak.zip`, `borsam-worker-<ver>.zip`) ve varsa APK'yı kopyalar,
 3. `SHA256SUMS.txt` (sha256 + md5) ve `OKUBENI.md` yazar,
 4. **git'e ekleyip commit + push eder** (`git add -f dagitim/v<ver>`) — GitHub'daki asıl kopya budur,
@@ -117,9 +117,44 @@ ve `Ajan Konsolu` dizeleri bulunmalı, eski sürüm dizeleri (`7.4.0`) bulunmama
 
 Drive güncellemesi MCP bağlayıcısıyla (`update_file`, `file_path` + `name`) yapılır; aynı kimlikler korunur, yeni dosya oluşturulmaz.
 
-## 6. Worker deploy (elle)
+## 6. Worker deploy / preview (elle)
 Bu ortamda Cloudflare kimliği yok; yayın sonrası deploy kullanıcı tarafında:
 ```bash
+npm run cf:check               # config testi + canlı deploy olmayan dry-run
+npx wrangler preview --name SENIN_DALIN --ignore-base-config
+npx wrangler preview secret put MCP_TOKEN --name SENIN_DALIN
 npx wrangler deploy            # MCP_TOKEN / READONLY_TOKEN secret olarak tanımlı olmalı
 python3 regression.py --tag fix   # canlı uçta 0 FAIL hedefi
 ```
+Worker arşivi `src/` + `shared/` + kök `package*.json` + `wrangler.toml` içerir;
+`shared/approval-contract.js` ve `shared/alert-contract.js` Worker importları için zorunludur.
+`scripts/yayinla.sh --cihaz-yok` varsayılan olarak yalnız yerel paket üretir; GitHub Release
+yalnız `--surumle` veya açık `--asset-dene` ile çalıştırılır.
+## 2027-01-01 · v7.9.1 (build 23) imzalı release — gerçek yol
+
+- Bu oturumun token'ı `workflow_dispatch`'e izin vermiyor (HTTP 403, Actions write yok) ve
+  `release: published` olayı iş akışı dosyasını **varsayılan daldan** (`main`) okur; yayın
+  akışı bu dal'da olduğu için orada yoktur.
+- Kurulan yol: **`v*` etiketi push'la** → `.github/workflows/apk-release.yml`:
+  `versionCode` = `src/lib/version.js → APP_BUILD`, `assembleRelease` (repodaki `borsam/imza`),
+  **imza kimliği doğrulaması** (`borsam/tools/apk_imza_dogrula.py`; uyuşmazsa koşu kırmızı),
+  artifact + Release asset (`borsam-v<build>.apk`, `borsam-v<build>.apk.sha256md5.txt`).
+- Sürüm kapısı notu: `scripts/yayinla.sh` APK'yı repo kökünde arar; APK bu sandbox'a
+  indirilemez (artifact/asset CDN'leri `*.blob.core.windows.net`, `objects.githubusercontent.com`
+  ağ izin listesi dışında) → paket zip'leri üretilir, APK+sağlama GitHub Release'te durur.
+
+### v7.9.1 Drive dosya kimlikleri (2027-01-01 yayını)
+`scripts/yayinla.sh` içindeki sabit ID'ler v7.5.0/v13 dosyalarına işaret ediyor ve bu
+yayında **üzerlerine yazılmadı** (geri alınamaz veri kaybı olmaması için sürümlü yeni
+dosyalar açıldı):
+
+| dosya | Drive ID |
+|---|---|
+| `borsam-v7.9.1-kaynak.zip` | `1WljK-VcBjIQgbfxF9JICar4owTP3hpbU` |
+| `borsam-worker-7.9.1.zip` | `1ZVorSVkziDR-SAYt1OmnkrBTxl-Tb7TI` |
+| `borsam-v23.apk-BAGLANTI-SHA256.md` | `13TDkczhPTHI3McR6xvJ9f01kdDpN9nEm` |
+
+Kalıcı karar bekliyor: ya script'teki ID'ler bu yeni dosyalara taşınır (bundan sonra
+"üzerine yaz" davranışı) ya da her sürüm sürümlü yeni dosya olarak kalır. İkincisi
+Drive'ın `keep_revision_forever`/revizyon geçmişiyle de uyumlu; öneri: **sürümlü dosya
++ klasörde bir `SONSURUM.md`**.

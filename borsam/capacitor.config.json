@@ -2,7 +2,7 @@
   "appId": "tr.borsam.app",
   "appName": "Borsam",
   "webDir": "www",
-  "backgroundColor": "#080a0f",
+  "backgroundColor": "#0e0d0b",
   "android": {
     "webContentsDebuggingEnabled": false
   },

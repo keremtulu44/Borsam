@@ -7,6 +7,7 @@ import { userBlobError } from './lib/user-state.js';
 import {
   APPROVAL_PROTOCOL_VERSION, canonicalProposalPayload, isApprovalRequiredPayload,
 } from '../shared/approval-contract.js';
+import { alarmEvent, checkAlerts } from '../shared/alert-contract.js';
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const MIN_TIMEOUT_MS = 2_000;
@@ -28,11 +29,19 @@ const ALARM_EVENTS_KEY = 'alarmEvents';
 const SWEEP_OPEN_MS = 120_000; // seans açıkken alarm tarama aralığı
 const SWEEP_CLOSED_MS = 600_000; // seans kapalıyken yeniden denetleme aralığı
 
+const mergePendingExclusions = (current, additional = new Set()) => {
+  const result = new Set(current);
+  for (const id of additional ?? []) result.add(id);
+  return result;
+};
+
 export class PhoneRelay {
   constructor(ctx, env) {
     this.ctx = ctx;
     this.env = env;
     this.pending = new Map(); // reqId -> { resolve, reject, timer, wsTag, expiresAt }
+    // Silinen ID'ler, eski SQLite snapshot'larından yeniden restored edilmesin.
+    this.pendingRemoved = new Set();
   }
 
   getActiveSocket() {
@@ -40,23 +49,92 @@ export class PhoneRelay {
     return sockets.length ? sockets[sockets.length - 1] : null;
   }
 
-  /** Hibernasyon sonrası bellekte kalmayan bekleyen komutları SQLite'dan yükler. */
-  async hydratePending(now = Date.now()) {
-    const saved = await this.ctx.storage.get(PENDING_KEY);
-    if (!Array.isArray(saved) || !saved.length) {
-      if (saved !== undefined) await this.ctx.storage.delete(PENDING_KEY);
-      return;
-    }
-    const alive = saved.filter((p) => p?.id && p.expiresAt > now);
-    // Hibernasyon sırasında ilgili HTTP isteği sonlandığı için yalnızca kayıtları temizleriz.
-    if (alive.length !== saved.length) await this.persistPending(alive);
+  /** Yalnız canlı bellek kayıtlarını SQLite şemasına dönüştürür. */
+  pendingRows(now = Date.now()) {
+    return [...this.pending.entries()]
+      .filter(([id, p]) => !this.pendingRemoved.has(id)
+        && Number.isFinite(Number(p?.expiresAt)) && Number(p.expiresAt) > now)
+      .map(([id, p]) => ({
+        id,
+        wsTag: String(p.wsTag ?? ''),
+        method: String(p.method ?? 'unknown'),
+        sessionId: String(p.sessionId ?? ''),
+        expiresAt: Number(p.expiresAt),
+      }));
   }
 
-  async persistPending(rows = null) {
-    const now = Date.now();
-    const list = rows ?? [...this.pending.entries()]
-      .filter(([, p]) => p.expiresAt > now)
-      .map(([id, p]) => ({ id, wsTag: p.wsTag, method: p.method, sessionId: p.sessionId ?? '', expiresAt: p.expiresAt }));
+  /**
+   * Hibernasyon sonrası SQLite metadata'sını bellek haritasına geri yükler.
+   * Orijinal HTTP promise'i geri getirilemez; restored giriş yalnız kalıcı
+   * temizliği, socket sahipliğini ve proposal korelasyonunu korur.
+   */
+  async hydratePending(now = Date.now(), excludedIds = new Set()) {
+    const saved = await this.ctx.storage.get(PENDING_KEY);
+    // Snapshot'ta olmayan tombstone'lar kalıcı silme doğrulandı demektir;
+    // böylece set her RPC sonrası büyümez.
+    if (saved === undefined || Array.isArray(saved)) {
+      const savedIds = new Set((Array.isArray(saved) ? saved : [])
+        .map((row) => row?.id).filter(Boolean));
+      for (const id of [...this.pendingRemoved]) {
+        if (!savedIds.has(id)) this.pendingRemoved.delete(id);
+      }
+    }
+    const excluded = mergePendingExclusions(this.pendingRemoved, excludedIds);
+    if (!Array.isArray(saved)) {
+      if (saved !== undefined) await this.ctx.storage.delete(PENDING_KEY);
+      if (!this.pending.size) return;
+    }
+
+    const savedAlive = (Array.isArray(saved) ? saved : []).filter(
+      (p) => p?.id && !excluded.has(p.id)
+        && Number.isFinite(Number(p?.expiresAt)) && Number(p.expiresAt) > now,
+    );
+    for (const row of savedAlive) {
+      const active = this.pending.get(row.id);
+      // Promise'i ve timer'ı olan active giriş snapshot'tan her zaman
+      // önceliklidir; restored girişin onu askıda bırakmasına izin verilmez.
+      if (active) continue;
+      const expiresAt = Number(row.expiresAt);
+      this.pending.set(row.id, {
+        resolve: null, reject: null, timer: null,
+        wsTag: String(row.wsTag ?? ''), method: String(row.method ?? 'unknown'),
+        sessionId: String(row.sessionId ?? ''), expiresAt, restored: true,
+      });
+    }
+    await this.persistPending(this.pendingRows(now), excluded);
+  }
+
+  /**
+   * Varsayılan çağrıda SQLite snapshot'ını da birleştirir; bellek haritası
+   * boşken canlı kalıcı kayıtları silmez. Bilinçli silme, açık rows listesi
+   * ile yapılır (rows=[] anahtarı gerçekten siler).
+   */
+  async persistPending(rows = null, excludedIds = new Set()) {
+    const excluded = mergePendingExclusions(this.pendingRemoved, excludedIds);
+    let list;
+    if (rows !== null) {
+      list = rows.filter((row) => !excluded.has(row?.id));
+    } else {
+      const now = Date.now();
+      const saved = await this.ctx.storage.get(PENDING_KEY);
+      const byId = new Map();
+      if (Array.isArray(saved)) {
+        for (const row of saved) {
+          const expiresAt = Number(row?.expiresAt);
+          if (row?.id && !excluded.has(row.id) && Number.isFinite(expiresAt) && expiresAt > now) {
+            byId.set(row.id, {
+              id: row.id, wsTag: String(row.wsTag ?? ''),
+              method: String(row.method ?? 'unknown'),
+              sessionId: String(row.sessionId ?? ''), expiresAt,
+            });
+          }
+        }
+      }
+      for (const row of this.pendingRows(now)) {
+        if (!excluded.has(row.id)) byId.set(row.id, row);
+      }
+      list = [...byId.values()];
+    }
     if (list.length) await this.ctx.storage.put(PENDING_KEY, list);
     else await this.ctx.storage.delete(PENDING_KEY);
   }
@@ -194,28 +272,31 @@ export class PhoneRelay {
   }
 
   async dropPending(id, entry = null) {
-    const p = entry ?? this.pending.get(id);
+    const p = this.pending.get(id) ?? entry;
     if (p?.timer) clearTimeout(p.timer);
+    // İlk await'den önce sil: timeout ile reply yarışı kaydı yeniden
+    // restored girişe dönüştüremez. Hydration, silinen ID'yi hariç tutarak
+    // diğer SQLite kayıtlarını hem haritaya hem kalıcı snapshot'a birleştirir.
+    this.pendingRemoved.add(id);
     this.pending.delete(id);
-    await this.persistPending();
+    await this.hydratePending(Date.now(), new Set([id]));
   }
 
   /** DO alarmı: hibernasyon sonrasında bile süresi dolan komutları temizler. */
   async alarm() {
     const now = Date.now();
-    const saved = await this.ctx.storage.get(PENDING_KEY);
-    const expired = new Set();
-    if (Array.isArray(saved)) {
-      for (const p of saved) if (p?.expiresAt <= now) expired.add(p.id);
-    }
+    // Önce SQLite'daki canlı/restored girişleri de haritaya al; aksi hâlde
+    // yalnız bellek haritasına dayalı temizlik canlı kayıtları silebilir.
+    await this.hydratePending(now);
     for (const [id, p] of this.pending.entries()) {
-      if (p.expiresAt <= now || expired.has(id)) {
+      if (p.expiresAt <= now) {
         if (p.timer) clearTimeout(p.timer);
+        this.pendingRemoved.add(id);
         this.pending.delete(id);
-        try { p.reject(new Error(`Telefon yanıt süresi doldu (${p.method}).`)); } catch { /* yoksay */ }
+        try { p.reject?.(new Error(`Telefon yanıt süresi doldu (${p.method}).`)); } catch { /* yoksay */ }
       }
     }
-    await this.persistPending();
+    await this.persistPending(this.pendingRows(now));
     let proposalRows = [];
     try { proposalRows = await this.readProposalRecords(); } catch { /* proposal alarmı diğer temizliği engellemez */ }
     // v7.7 (P2-12): yedeklenmiş alarmlar için tarama da bu alarm zemininde koşar.
@@ -243,6 +324,11 @@ export class PhoneRelay {
    * Kaçırılmış alarm taraması (P2-12): yedeklenmiş alarmları BIST şu anki
    * kotayla karşılaştırır; tetiklenenleri alarmEvents'e yazar ve kaldırır.
    * Seans kapalıyken kota çekmez (bütçe disiplini). Hata sessizce yutulur.
+   *
+   * DENETİM 2027-01-01 (W8): koşul değerlendirmesi artık paylaşılı sözleşmeden
+   * gelir (shared/alert-contract.js) — bulut, uygulamanın kabul etmediği bir koşulu
+   * "below" sanıp ters yönde tetikleyemiyor ve geçersiz kaydı yedekten silemiyor.
+   * Kota çekmeleri 4'lü havuzda: bulutun eşzamanlı alt-istek tavanına çarpmayız.
    */
   async sweepAlarms() {
     if (!bistStatus().open) return;
@@ -251,29 +337,24 @@ export class PhoneRelay {
     if (!alarms.length) return;
     const ids = [...new Set(alarms.map((a) => a?.assetId).filter(Boolean))];
     const prices = {};
-    await Promise.all(ids.map(async (id) => {
-      try { const q = await getQuote(id); if (q?.price != null) prices[id] = q.price; } catch { /* kota atlanır */ }
-    }));
-    const fired = [];
-    const remaining = alarms.filter((a) => {
-      const seen = prices[a?.assetId];
-      if (seen == null || !(a?.price > 0)) return true;
-      const hit = a.condition === 'above' ? seen >= a.price : seen <= a.price;
-      if (hit) {
-        fired.push({
-          id: a.id ?? `${a.assetId}:${a.condition}:${a.price}`,
-          assetId: a.assetId, condition: a.condition, price: a.price, seenPrice: seen,
-          at: new Date().toISOString(),
-        });
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < ids.length) {
+        const id = ids[cursor++];
+        try { const q = await getQuote(id); if (q?.price != null) prices[id] = q.price; } catch { /* kota atlanır */ }
       }
-      return !hit;
-    });
+    };
+    await Promise.all(Array.from({ length: Math.min(4, ids.length) }, worker));
+    const { fired, remaining, invalid } = checkAlerts(alarms, prices);
     if (!fired.length) return;
+    const events = fired.map((a) => alarmEvent(a, a.seenPrice));
     const prev = await this.ctx.storage.get(ALARM_EVENTS_KEY).catch(() => null);
-    const events = [...(Array.isArray(prev) ? prev : []), ...fired].slice(-50);
-    await this.ctx.storage.put(ALARM_EVENTS_KEY, events);
+    const merged = [...(Array.isArray(prev) ? prev : []), ...events].slice(-50);
+    await this.ctx.storage.put(ALARM_EVENTS_KEY, merged);
     state.blob.alerts = remaining;
     await this.ctx.storage.put(USER_STATE_KEY, state);
+    // Tetiklenmeyen/bozuk kayıtlar kullanıcı durumuna dokunulmadan kalır.
+    return { fired: events.length, remaining: remaining.length, invalid: invalid.length };
   }
 
   async fetch(request) {
@@ -346,28 +427,32 @@ export class PhoneRelay {
       const pendingPromise = new Promise((resolve, reject) => {
         // Timer hızlı yol; alarm ise hibernasyon sonrası garanti edilen zaman aşımıdır.
         const timer = setTimeout(() => {
-          this.pending.delete(id);
-          this.persistPending().catch(() => {});
+          // dropPending belleği senkron siler; SQLite temizliği sonra
+          // tamamlanırken timeout promise'i hemen fail-closed olur.
+          void this.dropPending(id)
+            .catch(() => { /* kalıcı yazma hatası alarm ile sonraki temizliğe bırakılır */ });
           reject(new Error(`Telefon yanıt süresi doldu (${effectiveTimeout} ms): ${method}`));
         }, effectiveTimeout);
+        this.pendingRemoved.delete(id);
         this.pending.set(id, { resolve, reject, timer, wsTag, method, sessionId: String(sessionId ?? ''), expiresAt });
         try {
           ws.send(JSON.stringify({ id, type: 'cmd', method, params }));
         } catch (sendErr) {
           clearTimeout(timer);
+          this.pendingRemoved.add(id);
           this.pending.delete(id);
           reject(new Error(`Telefon soketine yazılamadı: ${sendErr?.message || sendErr}`));
         }
       });
       // Komut çıkar çıkmaz SQLite'a ve alarma yaz: arada hibernasyon olursa bilgi kaybolmaz.
-      await this.persistPending();
+      await this.persistPending(this.pendingRows());
       await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, expiresAt));
       try {
         const result = await pendingPromise;
-        await this.persistPending();
+        await this.persistPending(this.pendingRows());
         return Response.json({ ok: true, result });
       } catch (e) {
-        await this.persistPending();
+        await this.persistPending(this.pendingRows());
         return Response.json({ ok: false, error: e.message || String(e) }, { status: 504 });
       } finally {
         // Bekleyen komut kaldıysa alarmı o en erken bitiş zamanına kur.
@@ -509,6 +594,12 @@ export class PhoneRelay {
     if (msg?.type === 'reply' && msg.id) {
       const entry = this.pending.get(msg.id);
       if (!entry || (entry.wsTag && tag && entry.wsTag !== tag)) return;
+      if (entry.restored) {
+        // Hibernasyon sonrası orijinal HTTP isteği geri getirilemez. Geç
+        // reply'i success/error gibi tüketmek mutation sonucunu kaybeder;
+        // durable kayıt TTL/alarm ile fail-closed kapanır.
+        return;
+      }
       if (msg.ok && isApprovalRequiredPayload(msg.result)) {
         const proposal = canonicalProposalPayload(msg.result);
         if (!proposal || proposal.proposalError || proposal.status !== 'approval_required'
@@ -531,15 +622,26 @@ export class PhoneRelay {
   }
 
   async webSocketClose(ws) {
+    // Hibernasyon sonrası yeni DO örneğinde harita boş olabilir. Kapanış
+    // persistPending() çağrısından önce SQLite kayıtlarını geri yükle.
+    await this.hydratePending();
     const tag = ws.deserializeAttachment()?.wsTag ?? '';
     await this.closeProposalRecordsForSocket(tag);
     for (const [id, p] of this.pending.entries()) {
+      // Restored kayıtların orijinal HTTP isteği yoktur; socket olayıyla
+      // mutation kanıtı silinmez, yalnız DO alarmı/TTL temizler.
+      if (p.restored) continue;
+      // DENETİM 2027-01-01 (W9): attachment okunamazsa tag boş gelir. Eskiden boş
+      // tag "hepsi benim" anlamına geliyordu ve yeni soketin bekleyen komutlarını
+      // de iptal edip sahte "telefon bağlantısı kapandı" üretiyordu.
+      if (!tag && p.wsTag) continue;   // sahipliği bilinen komuta dokunma
       if (tag && p.wsTag && p.wsTag !== tag) continue; // başka (yeni) soketin komutuna dokunma
       if (p.timer) clearTimeout(p.timer);
+      this.pendingRemoved.add(id);
       this.pending.delete(id);
       try { p.reject(new Error('Telefon bağlantısı kapandı.')); } catch { /* yoksay */ }
     }
-    await this.persistPending();
+    await this.persistPending(this.pendingRows());
     try { ws.close(); } catch { /* kapalı */ }
   }
 

@@ -1,11 +1,13 @@
 // Borsam MCP Worker & Android App sürüm / şema / derleme meta verisi (P3).
-export const APP_VERSION = '7.9.0';
-export const WORKER_VERSION = '7.9.0';
-export const APP_BUILD = 22;
+export const APP_VERSION = '7.9.2';
+export const WORKER_VERSION = '7.9.2';
+export const APP_BUILD = 24;
 export const SCHEMA_VERSION = '2026-12-26.v7';
 export const MIN_COMPAT_APP_VERSION = '7.0';
 
 export const RELEASE_NOTES = {
+  v792: 'Relay hibernation ve tombstone temizliği: askıya alınan telefon bağlantılarında pending komutların sahipliği korunur, hydrate sonrasında eski kayıtlar yeniden uygulanmaz; veri/asset/scorecard onarımları ve Ham skor wiring’i aynı sürümde.',
+  v791: 'Denetim sürümü (2027-01-01): çizim kaydı sürekliliği — yazılamayan kayıt artık kirli sayılıp yeniden denenir (500 ms debounce / 3 sn maxWait / 15 sn interval), sayfa gizlenirken ve kapanırken anında flush, grafik araç çubuğunda "kaydedildi / kaydediliyor… / kaydedilemedi" rozeti. Depolama hataları (kota, dairesel veri) sessiz değil: kullanıcı uyarılır. Worker tarafı: bütçe kayan pencere, boş veri artık data_unavailable (sessiz "ok:true" yok), prompt argümanı doğrulaması, batch tavanı, TV uçları guard altında, alarm kuralları paylaşılı tek kaynakta (2027-01-01.a1), relay soket sahipliği, hata zarflarında iç mesaj sızması yok.',
   v79: 'Tam kontrol: open_asset/set_viewport gezinme komutu sayılır (onay kartı açmaz, tüm profillerde geçer); Tam Kontrol (full) profili mutating komutları onay beklemeden uygular. requiresApproval() shared sözleşmede; çizim/silme yalnız readonly ve chart_alert profillerinde onaya düşer.',
   v77: 'Veri zinciri + TV beslemesi: /api/candles ETag (304), /api/tv/quote (TradingView tarayıcı kotası) ve /api/tv/candles (TV_CHARTDATA_URL yapılandırmasıyla; yoksa 503 tv_not_configured). Kullanıcı durumu yedeği /api/user-state (PUT yalnız tam token, DO depolama) ve kaçırılmış alarmlar /api/alarms/events + ack; DO alarmı BIST seansında yedek alarmları tarar.',
   v77approval: 'P0 async approval: 40 araç + get_proposal_status, correlated proposal/result kanalı, TTL/socket fail-closed davranışı ve kısmi sonuç etiketleri. Tüm izin profillerinde mutating komutlar kullanıcı onayı olmadan handler çalıştırmaz; full/Tam Kontrol profili de bypass sağlamaz. CONTRACT_VERSION 2026-12-27.1; browser/Android runtime ve Pine ticari dağıtım gate’i ayrıca doğrulanmalı.',
@@ -23,8 +25,37 @@ export const RELEASE_NOTES = {
 
 export const CHANGELOG = [
   {
-    version: '7.9.0',
+    version: '7.9.2',
     build: APP_BUILD,
+    schemaVersion: SCHEMA_VERSION,
+    date: '2027-01-01',
+    summary: 'Relay hibernation/tombstone düzeltmesi, veri-asset-scorecard onarımları ve Ham skor wiring’i; build 24 imzalı APK yayını.',
+    changes: [
+      'RELAY: Askıya alınan/hiberne edilen telefon bağlantılarında pending komutların sahipliği korunur; hydration yalnız geçerli kayıtları uygular, tombstone ve cleanup işlemleri tekrarı önler. Yeni relay-hibernation regresyon testleri eklendi.',
+      'VERİ VE ONARIM: Asset, analiz ve scorecard onarımları ile depolama transaction davranışları güncellendi; Cloudflare yapılandırma kontrolleri ve ilgili regresyon testleri eklendi.',
+      'HAM SKOR: Uygulama ve Worker tarafındaki Ham skor modülleri, wiring ve parite/entegrasyon testleriyle birlikte taşındı. Pine parity iddiası bu sürüm için kanıtlanmamıştır.',
+      'YAYIN: Sürüm kimliği 7.9.2 / build 24 olarak güncellendi; imzalı release CI’sı ile Android native derlemesi ve imza kimliği doğrulaması yapılacaktır.',
+    ],
+  },
+  {
+    version: '7.9.1',
+    build: 23,
+    schemaVersion: SCHEMA_VERSION,
+    date: '2027-01-01',
+    summary: 'Denetim ve onarım sürümü: çizim/uygulama state kaydı sürekliliği, veri dürüstlüğü (boş seri artık hata), bütçe kayan pencere, alarm kuralları tek kaynakta, depolama hataları görünür.',
+    changes: [
+      'A3 · ÇİZİM KAYDI: keep() bekçilere takıldığında (transaction derinliği, sembol/TF geçiş penceresi) çizim olayı sessizce düşüyordu ve hiç yeniden denenmiyordu — kullanıcı çizimi ekranda görür, kayıtta yoktur. Yeni borsam/src/autosave.js: yazılamayan kayıt kirli kalır, 500 ms debounce / 3 sn maxWait / 15 sn interval ile yeniden denenir; visibilitychange(hidden) + pagehide + blur anında yazar; transaction commit settle() ile çift yazma engellenir. Grafik araç çubuğunda #save-state kayıt rozeti (aria-live, reduced-motion).',
+      'A1 · DEPOLAMA: ui-helpers.save() her hatayı yutuyordu; WebView kotası dolunca çizimler sessizce kayboluyordu. save() artık {ok, reason} döner (quota | serialize | unavailable), hata sınıflandırılır ve tek seferde kullanıcıya bildirilir; sayaç ajan teşhisine yazılır. A2: bozuk/uyumsuz kayıtlar dizi beklenen yollarda TypeError üretmiyor (loadList).',
+      'W11/W12 · VERİ DÜRÜSTLÜĞÜ: Bozuk veya boş seri ok:true + barsAvailable:0 ile "başarılı analiz" olarak dönüyordu; ajan veri yokluğunu piyasa gerçeği gibi sunabiliyordu. Analiz araçları ve get_candles artık data_unavailable (retryable) verir; açık from/to penceresinin boş dönmesi meşru sonuç olarak korunur. Enjekte FETCH_FN artık Response ve çözümlenmiş JSON biçimlerini kabul eder, non-ok durum ve chart.error yutulmaz (stub\'lı testler gerçekten veri yolunu çalıştırır).',
+      'W1-W7 · PROTOKOL SERTLİĞİ: dakikalık bütçe kayan pencereye çevrildi (sabit pencerede sınır etrafında 2x harcama ölçüldü); defter zaman-dilimi anahtarı paylaşılı normalizeTimeframe ile birebir; iddia sınıfları genişledi (dataset / mutation_record / series, tanımsız araç fail-closed unclassified); prompts/get argümanı katalog + uzunluk doğrulamasından geçiyor (-32602); JSON-RPC batch tavanı 16; dedupe önbelleğine 220 KB zarf tavanı + 5 dk TTL; /api/tv/* uçları bütçe + döngü + denetim izine bağlandı; ETag karakter seti; 500 yanıtları iç mesaj sızdırmıyor.',
+      'W8/W9 · ALARM VE RELAY: Alarm koşul/kayıt kuralları shared/alert-contract.js (2027-01-01.a1) tek kaynağına taşındı — uygulama ve bulut taraması aynı değerlendiriciyi kullanıyor, tanınmayan koşul tetiklenmiyor ve yedekten silinmiyor (invalid olarak raporlanıyor). Relay: attachment\'ı okunamayan soket kapanınca sahipliği bilinen komutler iptal edilmiyor (sahte 504 yok).',
+      'TEST: kök npm test → 172 pass / 0 fail; uygulama npm test → 354 koşu / 352 pass / 2 canvas skip; vite build ✓. Yeni kilitler: agent-ledger, protocol-surface, alert-contract, alert-parity, doc-identity, autosave, autosave-wiring, storage-save.',
+      'YAYIN GATE\'LERİ (bu sürümde de açık): gerçek cihaz/browser runtime doğrulaması, Pine/AGPL ticari dağıtım kararı ve Vela 0.11.7 yükseltmesi ayrıca ele alınmalıdır; push/bulut alarm vaadi verilmez.',
+    ],
+  },
+  {
+    version: '7.9.0',
+    build: 22,
     schemaVersion: SCHEMA_VERSION,
     date: '2026-12-29',
     summary: 'Tam kontrol: ajan hisse/zaman dilimi/görünümü kendisi değiştirir; Tam Kontrol profilinde onay kartı yok. Görsel kontrol düzeltmeleri.',
@@ -37,7 +68,7 @@ export const CHANGELOG = [
   },
   {
     version: '7.7.0',
-    build: APP_BUILD,
+    build: 21,
     schemaVersion: SCHEMA_VERSION,
     date: '2026-12-26',
     summary: 'Veri zinciri + TV beslemesi + uygulama-içi REST: Worker → TV → Yahoo → önbellek zinciri, ETag\'li mumlar, analiz kartı, bulut tarama, kullanıcı durumu yedeği ve kaçırılmış alarmlar.',
@@ -54,7 +85,7 @@ export const CHANGELOG = [
   },
   {
     version: '7.6.1',
-    build: APP_BUILD,
+    build: 17,
     schemaVersion: SCHEMA_VERSION,
     date: '2026-12-26',
     summary: 'Düzeltme: son fiyat çizgisi artık mum kapanışından ayrılmıyor (canlı-bar easing kapatıldı; kayıtlı ayarlarda açıksa açılışta ve her boyamada eşitleniyor).',
@@ -64,7 +95,7 @@ export const CHANGELOG = [
   },
   {
     version: '7.6.0',
-    build: APP_BUILD,
+    build: 16,
     schemaVersion: SCHEMA_VERSION,
     date: '2026-12-26',
     summary: 'MCP Özgürlük Paketi: göz (get_chart_state/set_viewport), replay kontrolü, indikatör yönetimi, ajan Pine koşumu, üç test yöntemi, derin veri + asOf, measure/highlight çizimi ve çoklu zaman dilimi kesişim haritası (get_confluence). 39 araç.',
@@ -82,7 +113,7 @@ export const CHANGELOG = [
   },
   {
     version: '7.5.1',
-    build: APP_BUILD,
+    build: 14,
     schemaVersion: SCHEMA_VERSION,
     date: '2026-12-26',
     summary: 'Dış ajan testinin (12 senaryo + 29 araç) bulguları kapatıldı: "çizildi" iddiası ölçülen nesne sayısına bağlandı, atıf (citation) tüm sayı araçlarına yayıldı, asOf tekilleştirildi, defterin isolate olduğu itiraf edildi.',
@@ -102,7 +133,7 @@ export const CHANGELOG = [
   },
   {
     version: '7.5.0',
-    build: APP_BUILD,
+    build: 13,
     schemaVersion: SCHEMA_VERSION,
     date: '2026-12-25',
     summary: 'Ajan Sözleşmesi: güçlü ajanlar için kanıtlı sayı, tekrarsız iş, kör döngü koruması, dakikalık bütçe ve tam denetim izi; uygulamada Ajan Konsolu + görsel erişilebilirlik düzeltmeleri.',
@@ -131,7 +162,7 @@ export const CHANGELOG = [
   },
   {
     version: '7.4.0',
-    build: APP_BUILD,
+    build: 12,
     schemaVersion: SCHEMA_VERSION,
     date: '2026-12-25',
     summary: 'Sertleştirme: sessiz varsayılana düşme bitti (timeframe/universe/preset), çizim doğrulaması piksel tabanlı, sayaçlar ve etiketler yeniden tanımlandı, tarama şeffaflaştı.',
@@ -157,7 +188,7 @@ export const CHANGELOG = [
   },
   {
     version: '7.3.0',
-    build: APP_BUILD,
+    build: 11,  // 10 ile 12 arasındaki tek boş build (Release/Drive kayıtlarından çıkarım)
     schemaVersion: SCHEMA_VERSION,
     date: '2026-12-25',
     summary: 'Çizim katmanı tek motora indirildi; yıkıcı olmayan çizim yaşam döngüsü, sıkı doğrulama ve tutarlı quote/candle sözleşmesi.',
@@ -176,7 +207,7 @@ export const CHANGELOG = [
   },
   {
     version: '7.2.0',
-    build: APP_BUILD,
+    build: 10,
     schemaVersion: SCHEMA_VERSION,
     date: '2026-12-25',
     summary: '2. tur dış doğrulama P0–P3 ve tam kod tabanı denetimi düzeltmeleri.',
