@@ -1,0 +1,4 @@
+9a50c088b61e977553e5d6278ff0f792b8c6c78a43b10d67a8de6724f114ef16  borsam-v7.9.1-kaynak.zip
+eba6d00cb05a0e0c9580cc20dd99a76b22ff49a03a29cae7cfd2f6d3d41d5e86  borsam-worker-7.9.1.zip
+3c9b45c7c6fd04812fad4fd4c46b36e8  borsam-v7.9.1-kaynak.zip
+88358d752f36478f7161da2d2b2c573e  borsam-worker-7.9.1.zip
