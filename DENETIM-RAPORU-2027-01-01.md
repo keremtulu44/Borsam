@@ -186,3 +186,26 @@ belgelerde aynı parmak izi yazıyor.
 - Drive'a APK yüklemesi, APK bytes'ı workspace'e gelmeden yapılamaz; kaynak + worker zip'leri
   yüklendi (`borsam-v7.9.1-kaynak.zip`, `borsam-worker-7.9.1.zip`), APK için indirme
   bağlantısı + sağlama toplamları Drive'da bir metin dosyası olarak duruyor.
+### 9.6 Kendi düzeltmemde bulunan ikinci kusur (CHANGELOG build kimliği)
+Yayın kayıtlarını doğrularken **tabandan gelen** bir veri bozulması ortaya çıktı:
+`src/lib/version.js → CHANGELOG` içindeki 11 girişten 10'u `build: APP_BUILD`
+kullanıyordu — yani uygulamanın kendi sürüm geçmişi, geçmişteki her sürümü
+**şu anki build** olarak gösteriyordu (7.4.0 "build 23" görünüyordu; gerçek 12).
+Benim `d262206` bump'ım bu satırlara dokunmadı ama yeni girişle aynı kalıbı
+tekrarladı ve hatayı görünür kıldı.
+
+Onarım (kanıta bağlı, `git log`/GitHub Release/Drive dosya adlarıyla):
+`7.9.1→23 · 7.9.0→22 · 7.7.0→21 · 7.6.1→17 · 7.6.0→16 · 7.5.1→14 · 7.5.0→13 ·
+7.4.0→12 · 7.3.0→11 (çıkarsama, not düşüldü) · 7.2.0→10 · 7.1.0→9`.
+Yalnızca en yeni giriş `APP_BUILD` (tek kaynak) kullanır.
+
+Kalıcı kapı (`test/doc-identity.test.mjs`, 2 yeni test):
+1) geçmiş girişlerden hiçbiri `APP_BUILD` olamaz ve build numaraları **kesin azalan** olmalı,
+2) bilinen yayın kayıtlarıyla birebir eşleşmeli (7.9.0=22, 7.6.1=17, 7.5.1=14, 7.5.0=13,
+   7.4.0=12, 7.2.0=10, 7.1.0=9). Böylece bir sonraki bump geçmişi tekrar mevcut build'e
+   kilitleyemez.
+
+Bu onarım **yayımlanmış APK'nın içinded**i (asset changelog'u taşıyor) → `v7.9.1` etiketi
+düzeltme commit'ine taşınıp imzalı derleme **yeniden** koştu; Release asset'i `--clobber`
+ile güncellendi, sha256/md5 belgelerde yeni değerlerle yenilendi. Aynı `versionCode 23`,
+aynı imza anahtarı.

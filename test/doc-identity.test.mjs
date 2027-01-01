@@ -89,3 +89,36 @@ test('paylaşılan protokol sürümleri denetim notuna işlenmiştir', () => {
   assert.ok(root.includes(ALERT_PROTOCOL_VERSION), `README alarm protokolü sürümünü (${ALERT_PROTOCOL_VERSION}) anmalı`);
   assert.ok(root.includes(contract), 'README güncel ajan sözleşmesi sürümünü anmalı');
 });
+
+// ── CHANGELOG build kimliği (2027-01-01 denetimi) ─────────────────────────────
+// Bulgu: CHANGELOG'daki TÜM eski sürüm girişleri `build: APP_BUILD` taşıyordu,
+// yani geçmişteki her sürüm "şu anki build" olarak görünüyordu (uygulama içi sürüm
+// geçmişi yalan söylüyordu). Bir bump bu hatayı daha da görünür kıldı. Kalıcı kural:
+// yalnızca EN YENİ giriş APP_BUILD kullanır; geçmiş build'ler sabittir ve
+// GitHub Release başlıkları / Drive APK adlarıyla birebir eşleşmelidir.
+test('CHANGELOG geçmiş build numaralarını mevcut sürüme kilitlemez', async () => {
+  const mod = await import('../src/lib/version.js');
+  const log = mod.CHANGELOG || [];
+  assert.ok(log.length >= 5, 'CHANGELOG okunamadı');
+  assert.equal(log[0].build, mod.APP_BUILD, 'en yeni giriş APP_BUILD ile eşleşmeli');
+  for (let i = 1; i < log.length; i++) {
+    assert.notEqual(log[i].build, mod.APP_BUILD,
+      `${log[i].version} geçmişte build ${mod.APP_BUILD} değildi — sabit numara kullanılmalı`);
+    assert.ok(log[i].build < log[i - 1].build,
+      `build numaraları azalan olmalı: ${log[i - 1].version}(${log[i - 1].build}) → ${log[i].version}(${log[i].build})`);
+  }
+});
+
+test('CHANGELOG build numaraları yayımlanmış sürüm kaydıyla birebir', async () => {
+  const mod = await import('../src/lib/version.js');
+  // Kanıt: GitHub Release başlıkları (v7.9.0→22, v7.6.1→17, v7.5.1→14, v7.5.0→13,
+  // v7.4.0→12) ve Drive APK adları (Borsam-v7.7.0-build21-full.apk,
+  // Borsam-surum16.apk, borsam-v10.apk+v7.2.0-kaynak.zip aynı an, borsam-v9...).
+  const kayit = { '7.9.0': 22, '7.7.0': 21, '7.6.1': 17, '7.6.0': 16, '7.5.1': 14,
+    '7.5.0': 13, '7.4.0': 12, '7.2.0': 10, '7.1.0': 9 };
+  for (const e of (mod.CHANGELOG || [])) {
+    if (kayit[e.version] !== undefined) {
+      assert.equal(e.build, kayit[e.version], `${e.version} build'ü yayın kaydıyla uyuşmuyor`);
+    }
+  }
+});

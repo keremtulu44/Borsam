@@ -41,7 +41,7 @@ export const CHANGELOG = [
   },
   {
     version: '7.9.0',
-    build: APP_BUILD,
+    build: 22,
     schemaVersion: SCHEMA_VERSION,
     date: '2026-12-29',
     summary: 'Tam kontrol: ajan hisse/zaman dilimi/görünümü kendisi değiştirir; Tam Kontrol profilinde onay kartı yok. Görsel kontrol düzeltmeleri.',
@@ -54,7 +54,7 @@ export const CHANGELOG = [
   },
   {
     version: '7.7.0',
-    build: APP_BUILD,
+    build: 21,
     schemaVersion: SCHEMA_VERSION,
     date: '2026-12-26',
     summary: 'Veri zinciri + TV beslemesi + uygulama-içi REST: Worker → TV → Yahoo → önbellek zinciri, ETag\'li mumlar, analiz kartı, bulut tarama, kullanıcı durumu yedeği ve kaçırılmış alarmlar.',
@@ -71,7 +71,7 @@ export const CHANGELOG = [
   },
   {
     version: '7.6.1',
-    build: APP_BUILD,
+    build: 17,
     schemaVersion: SCHEMA_VERSION,
     date: '2026-12-26',
     summary: 'Düzeltme: son fiyat çizgisi artık mum kapanışından ayrılmıyor (canlı-bar easing kapatıldı; kayıtlı ayarlarda açıksa açılışta ve her boyamada eşitleniyor).',
@@ -81,7 +81,7 @@ export const CHANGELOG = [
   },
   {
     version: '7.6.0',
-    build: APP_BUILD,
+    build: 16,
     schemaVersion: SCHEMA_VERSION,
     date: '2026-12-26',
     summary: 'MCP Özgürlük Paketi: göz (get_chart_state/set_viewport), replay kontrolü, indikatör yönetimi, ajan Pine koşumu, üç test yöntemi, derin veri + asOf, measure/highlight çizimi ve çoklu zaman dilimi kesişim haritası (get_confluence). 39 araç.',
@@ -99,7 +99,7 @@ export const CHANGELOG = [
   },
   {
     version: '7.5.1',
-    build: APP_BUILD,
+    build: 14,
     schemaVersion: SCHEMA_VERSION,
     date: '2026-12-26',
     summary: 'Dış ajan testinin (12 senaryo + 29 araç) bulguları kapatıldı: "çizildi" iddiası ölçülen nesne sayısına bağlandı, atıf (citation) tüm sayı araçlarına yayıldı, asOf tekilleştirildi, defterin isolate olduğu itiraf edildi.',
@@ -119,7 +119,7 @@ export const CHANGELOG = [
   },
   {
     version: '7.5.0',
-    build: APP_BUILD,
+    build: 13,
     schemaVersion: SCHEMA_VERSION,
     date: '2026-12-25',
     summary: 'Ajan Sözleşmesi: güçlü ajanlar için kanıtlı sayı, tekrarsız iş, kör döngü koruması, dakikalık bütçe ve tam denetim izi; uygulamada Ajan Konsolu + görsel erişilebilirlik düzeltmeleri.',
@@ -148,7 +148,7 @@ export const CHANGELOG = [
   },
   {
     version: '7.4.0',
-    build: APP_BUILD,
+    build: 12,
     schemaVersion: SCHEMA_VERSION,
     date: '2026-12-25',
     summary: 'Sertleştirme: sessiz varsayılana düşme bitti (timeframe/universe/preset), çizim doğrulaması piksel tabanlı, sayaçlar ve etiketler yeniden tanımlandı, tarama şeffaflaştı.',
@@ -174,7 +174,7 @@ export const CHANGELOG = [
   },
   {
     version: '7.3.0',
-    build: APP_BUILD,
+    build: 11,  // 10 ile 12 arasındaki tek boş build (Release/Drive kayıtlarından çıkarım)
     schemaVersion: SCHEMA_VERSION,
     date: '2026-12-25',
     summary: 'Çizim katmanı tek motora indirildi; yıkıcı olmayan çizim yaşam döngüsü, sıkı doğrulama ve tutarlı quote/candle sözleşmesi.',
@@ -193,7 +193,7 @@ export const CHANGELOG = [
   },
   {
     version: '7.2.0',
-    build: APP_BUILD,
+    build: 10,
     schemaVersion: SCHEMA_VERSION,
     date: '2026-12-25',
     summary: '2. tur dış doğrulama P0–P3 ve tam kod tabanı denetimi düzeltmeleri.',
