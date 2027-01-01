@@ -1,5 +1,9 @@
 // Fiyat analizi: saf fonksiyonlar. Girdi: [{time, open, high, low, close, volume}], eskiden yeniye.
 // Yapay zekâ bu dosyada yoktur; çizilen her seviye buradan, gerçek mumlardan hesaplanır.
+//
+// TEK MOTOR (v7.5.2): bu dosya Worker'daki `src/lib/analysis.js` ile aynı sonuçları üretmek
+// zorundadır. Eşitlik `borsam/test/engine-parity.test.mjs` ile kilitlidir — bir motora düzeltme
+// yaparken diğerini de güncelleyin (aksi halde aynı hisse telefonda ve bulutta farklı görünür).
 
 /** BOR-20: trend çizgisi bandı çok darsa (fiyatın %0,15'i) anlamsızdır; gecerli:false döner. */
 export function trendBand(sup, res, price) {
@@ -337,7 +341,16 @@ export function structure(all, { lookback = 160, count = 8 } = {}) {
   }
   const c = last(bars)?.close;
   const broke = h && c > h.price ? 'yukarı' : l && c < l.price ? 'aşağı' : null;
-  return { points: out.slice(-count), trend, broke, lastHigh: h?.price ?? null, lastLow: l?.price ?? null };
+  // Tekdüze (monoton) seride gerçek lokal pivot yoktur; uydurma tepe/dip
+  // üretmek yerine bunu açıkça işaretliyoruz. `trend:'yatay'` nötr skor için
+  // geri dönüş olsa da yapı kanıtı eksik sayılmalıdır.
+  const insufficient = out.length < 2 || !h || !l;
+  return {
+    points: out.slice(-count), trend, broke, lastHigh: h?.price ?? null, lastLow: l?.price ?? null,
+    pivotCount: out.length,
+    status: insufficient ? 'insufficient_pivots' : 'ok',
+    ...(insufficient ? { reason: 'insufficient_pivots' } : {}),
+  };
 }
 
 /** Tamamen kapanmamış üç mumluk fiyat boşlukları (iç içe / %45+ örtüşenler elenir). */
@@ -643,10 +656,23 @@ export function facts(all, opts = {}) {
   const c = bars.map((b) => b.close), price = last(c), a = atr(bars.slice(-250));
   const back = (n) => (c.length > n ? round((price / c[c.length - 1 - n] - 1) * 100) : null);
   const m = (n) => { const v = sma(c, n); return v == null ? null : round(v); };
-  const year = bars.slice(-250), vol = bars.map((b) => b.volume ?? 0), v20 = sma(vol.slice(0, -1), 20);
-  // C3: endekslerde (XU100/XU030/XBANK) Yahoo hacim dönmez; bileşeni null yapıp yeniden normalize ederiz.
+  const year = bars.slice(-250), vol = bars.map((b) => b.volume);
+  // Hacim eksik, explicit sıfır ve kısmi veri aynı şey değildir. Pozitif
+  // örnekleri ortalamaya alırken sıfır/boş barları sıfır hacim gibi saymayız;
+  // Coverage ve status alanlarıyla kararın dayanağı AI'a da görünür kalır.
   const recentVol = vol.slice(-20);
-  const volumeMissing = recentVol.length === 0 || recentVol.every((v) => !v);
+  const positiveVol = (values) => values.filter((v) => Number.isFinite(Number(v)) && Number(v) > 0).map(Number);
+  const recentPositive = positiveVol(recentVol);
+  const priorPositive = positiveVol(vol.slice(0, -1).slice(-20));
+  const recentZero = recentVol.filter((v) => v != null && Number(v) === 0).length;
+  const recentInvalid = recentVol.filter((v) => v == null || !Number.isFinite(Number(v)) || Number(v) < 0).length;
+  const volumeMissing = recentVol.length === 0 || recentPositive.length === 0;
+  const volumeZero = recentVol.length > 0 && recentZero === recentVol.length && recentInvalid === 0;
+  const volumePartial = !volumeMissing && (recentPositive.length < recentVol.length || priorPositive.length < Math.min(20, Math.max(0, vol.length - 1)));
+  const volumeStatus = volumeMissing ? (volumeZero ? 'zero' : 'missing') : volumePartial ? 'partial' : 'ok';
+  const averagePositive = (values) => values.length ? values.reduce((sum, v) => sum + v, 0) / values.length : null;
+  const v20 = averagePositive(priorPositive);
+  const v5 = averagePositive(positiveVol(vol.slice(0, -1).slice(-5)));
   const st = structure(bars), t = trendLines(bars), r = rsi(c);
   const m20 = m(20), m50 = m(50), m200 = m(200);
   const e20 = bars.length >= 20 ? round(emaSeries(c, 20).at(-1)) : null;
@@ -692,7 +718,6 @@ export function facts(all, opts = {}) {
   const ob = bars.length >= 25 ? orderBlocks(bars, { perSide: 1 }).map((o) => ({ yon: o.up ? 'alım' : 'satış', alt: round(o.low), ust: round(o.high), mesafeYuzde: pctDiff(price, o.at) })) : [];
   const liq = bars.length >= 25 ? liquidity(bars, { perSide: 1 }).map((l) => ({ tur: l.kind === 'high' ? 'tepe' : 'dip', fiyat: round(l.price), mesafeYuzde: pctDiff(price, l.price) })) : [];
   const plan = bars.length >= 60 ? tradePlan(bars) : null;
-  const v5 = sma(vol.slice(0, -1), 5);
   return {
     fiyat: round(price),
     degisim: {
@@ -716,9 +741,14 @@ export function facts(all, opts = {}) {
     } : null,
     performans: performance(bars),
     atr: round(a), atrYuzde: round((a / price) * 100),
-    sonMumHacimKati: v20 ? round(last(vol) / v20) : null,
+    sonMumHacimKati: v20 && Number.isFinite(Number(last(vol))) && Number(last(vol)) > 0 ? round(Number(last(vol)) / v20) : null,
     hacimTrendi: v20 && v5 ? round(v5 / v20) : null,
     volumeMissing,
+    volumePartial,
+    volumeZero,
+    volumeStatus,
+    volumeSampleSize: recentPositive.length,
+    volumeCoverage: recentVol.length ? recentPositive.length / recentVol.length : 0,
     // `adet` kapanış→kapanış yönünü sayar; `sonYon` son mumun açılış→kapanış yönüdür.
     // BIST günlük mumunda kapanış→kapanış yükselişi ile mum gövdesinin düşüşü aynı anda görülebilir.
     ardisikMum: seri ? {
@@ -732,7 +762,11 @@ export function facts(all, opts = {}) {
       konumYuzde: yrSpan > 0 ? Math.round(((price - yrLow) / yrSpan) * 100) : 50,
       zirvedenYuzde: pctDiff(yrHigh, price), diptenYuzde: pctDiff(yrLow, price),
     },
-    yapi: { yon: st.trend, sonTepe: st.lastHigh && round(st.lastHigh), sonDip: st.lastLow && round(st.lastLow), kirilim: st.broke },
+    yapi: {
+      yon: st.trend, sonTepe: st.lastHigh && round(st.lastHigh), sonDip: st.lastLow && round(st.lastLow), kirilim: st.broke,
+      status: st.status ?? 'ok', pivotCount: st.pivotCount ?? 0,
+      ...(st.reason ? { reason: st.reason } : {}),
+    },
     bolgeler,
     // BOR-20: trend çizgisi bandı fiyatın %0,15'inden darsa yatay seviye olarak anlamsızdır → gecerli:false.
     trendCizgisi: trendBand(t.support, t.resistance, price),

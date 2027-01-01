@@ -15,6 +15,7 @@ import {
   structure, patterns, fairValueGaps, orderBlocks, round, cleanTail, isSyntheticBar, tradePlan, barSpanMs,
 } from './lib/analysis.js';
 import { scorecard } from './lib/scorecard.js';
+import { hamScorecard, hamScorecardTextFromResult } from './lib/ham-score.js';
 import { bistStatus, computeFreshness } from './lib/market-status.js';
 import { buildLlmsFull } from './guide.js';
 import { okEnvelope, failEnvelope } from './lib/envelope.js';
@@ -83,7 +84,7 @@ export const MCP_TOOLS = [
   // ---------- Teknik Analiz (Bulut 7/24) ----------
   {
     name: 'get_full_analysis',
-    description: 'Tek çağrıda kapsamlı teknik analiz: skor kartı, RSI/EMA/MACD/Bollinger, destek/direnç, piyasa yapısı (YT/YD/AT/AD), trend çizgisi, kanal, Fibonacci, FVG, order block ve formasyonlar.',
+    description: 'Tek çağrıda kapsamlı teknik analiz: skor kartı, ayrı Ham Dashboard native çıktısı/metin özeti, RSI/EMA/MACD/Bollinger, destek/direnç, piyasa yapısı (YT/YD/AT/AD), trend çizgisi, kanal, Fibonacci, FVG, order block ve formasyonlar.',
     group: 'cloud',
     mutating: false,
     inputSchema: {
@@ -99,7 +100,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'get_scorecard',
-    description: '0–100 teknik skor kartını (trend, momentum, konum, hacim kırılımıyla) döndürür.',
+    description: '0–100 teknik skor kartını (trend, momentum, konum, hacim kırılımıyla) ve skorla karışmayan ayrı Ham Dashboard native çıktısını/metin özetini döndürür.',
     group: 'cloud',
     mutating: false,
     inputSchema: {
@@ -638,6 +639,13 @@ const MCP_PROMPTS = [
 
 // Tek mum serisi + tek skor profili: tüm analiz araçları aynı kapanmış, temizlenmiş 220 mum penceresini kullanır (B1).
 const analysisBars = (bars, tf, isBist = false) => closedBars(bars, tf, Date.now(), isBist);
+// Ham, mevcut Borsam skoruna karışmaz. Native diagnostics ve metin özeti ayrı
+// `hamDashboard` alanında döner; `score`/`total`/`scoreBreakdown` alanları üretmez.
+const hamDashboardFor = (bars) => {
+  const diagnostics = hamScorecard(bars);
+  return diagnostics ? { ...diagnostics, text: hamScorecardTextFromResult(diagnostics) } : null;
+};
+
 const analysisMeta = (bars, { tf = 'D', clean, scorecard: sc, isBist = true, rawBars = null, extra = {} } = {}) => {
   const c = clean ?? cleanTail(analysisBars(bars, tf, isBist));
   return seriesMeta(rawBars ?? bars, {
@@ -1422,8 +1430,9 @@ async function executeToolRaw(name, args = {}, ctx = {}) {
     if (name === 'get_scorecard') {
       const { asset, tf, bars, clean, rawBars } = await analyze();
       const sc = scorecard(bars);
+      const hamDashboard = hamDashboardFor(bars);
       return okData(
-        { symbol: asset.id, timeframe: tf, timeframeRequested: tfRequested, barsAvailable: bars.length, scorecard: sc, meta: analysisMeta(clean.bars, { tf, clean, rawBars, scorecard: sc, isBist: asset.market === 'BIST' }) },
+        { symbol: asset.id, timeframe: tf, timeframeRequested: tfRequested, barsAvailable: bars.length, scorecard: sc, hamDashboard, meta: analysisMeta(clean.bars, { tf, clean, rawBars, scorecard: sc, isBist: asset.market === 'BIST' }) },
         {}, warnSynthetic(clean),
       );
     }
@@ -1469,10 +1478,11 @@ async function executeToolRaw(name, args = {}, ctx = {}) {
       const { asset, tf, bars, clean, rawBars } = await analyze();
       const fvg = fairValueGaps(bars, { max: 4 });
       const sc = scorecard(bars);
+      const hamDashboard = hamDashboardFor(bars);
       const z = zoneSet(bars, { tf });
       return okData({
         symbol: asset.id, name: asset.name, timeframe: tf, timeframeRequested: tfRequested, barsAvailable: bars.length, bist: bistStatus(),
-        facts: facts(bars, { asOfMs: bars.length ? barCloseEstimate(bars.at(-1).time, tf, asset.market === 'BIST') : undefined }), scorecard: sc,
+        facts: facts(bars, { asOfMs: bars.length ? barCloseEstimate(bars.at(-1).time, tf, asset.market === 'BIST') : undefined }), scorecard: sc, hamDashboard,
         zones: z.zones.map((x) => ({ side: x.side, low: x.low, high: x.high, touches: x.touches, zoneId: x.zoneId })),
         supportResistance: z.zones.map((x) => ({ side: x.side, low: x.low, high: x.high, touches: x.touches, zoneId: x.zoneId })),
         zonesFrom: z.zonesFrom, barsUsed: z.barsUsed,
@@ -2442,7 +2452,7 @@ export async function handleMcpJsonRpc(body, ctx) {
         build: APP_BUILD,
         schemaVersion: SCHEMA_VERSION,
       },
-      instructions: `Borsam v${WORKER_VERSION} Hibrit MCP (uygulama v${APP_VERSION}, derleme ${APP_BUILD}, şema ${SCHEMA_VERSION}). Oturum başında BİR kez get_agent_contract (veya borsam://contract) çağırın: araç maliyetleri, dakikalık bütçe, tekrar bastırma ve döngü koruması orada tanımlıdır. Bulut araçları (analiz, tarama, fiyat) 7/24 çalışır; çizim/ekran görüntüsü araçları telefon ön planda / split screen açıkken çalışır ve önce get_phone_status ister. Her yanıt meta.transparency (sayının kaynağı, gecikme, tavsiye verilmedi) ve meta.budget (kalan bütçe) taşır. Aynı araç+girdi kısa sürede tekrarlanırsa meta.deduplicated:true döner; aynı hatalı çağrı üç kez tekrarlanırsa agent_loop_detected + stopRepeat:true gelir. Sayı uydurmayın, yatırım tavsiyesi vermeyin; iş bitince get_session_digest ile ne yaptığınızı özetleyin. HTTP 1010 alırsanız açık bir User-Agent (ör. curl/8.5.0) ekleyin.`,
+      instructions: `Borsam v${WORKER_VERSION} Hibrit MCP (uygulama v${APP_VERSION}, derleme ${APP_BUILD}, şema ${SCHEMA_VERSION}). Oturum başında BİR kez get_agent_contract (veya borsam://contract) çağırın: araç maliyetleri, dakikalık bütçe, tekrar bastırma ve döngü koruması orada tanımlıdır. Bulut araçları (analiz, tarama, fiyat) 7/24 çalışır; çizim/ekran görüntüsü araçları telefon ön planda / split screen açıkken çalışır ve önce get_phone_status ister. Her yanıt meta.transparency (sayının kaynağı, gecikme, tavsiye verilmedi) ve meta.budget (kalan bütçe) taşır. Aynı araç+girdi kısa sürede tekrarlanırsa meta.deduplicated:true döner; aynı hatalı çağrı üç kez tekrarlanırsa agent_loop_detected + stopRepeat:true gelir. Sayı uydurmayın, yatırım tavsiyesi vermeyin; iş bitince get_session_digest ile ne yaptığınızı özetleyin. HTTP 1010 alırsanız açık bir User-Agent (ör. curl/8.5.0) ekleyin; workers.dev üzerinde WAF muafiyeti işe yaramaz; telefon köprüsü için custom domain/route kullanın.`,
     });
   }
   if (method === 'ping') return ok({});

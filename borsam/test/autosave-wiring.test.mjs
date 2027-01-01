@@ -52,8 +52,8 @@ test('A3: autosave başlatılıyor ve yaşam döngüsüne bağlanıyor (kapanı�
 });
 
 test('A3: transaction commit yazımı rozeti kirli bırakmıyor; başarısızsa autosave devralıyor', () => {
-  assert.match(mainSource, /if \(r1\.ok !== false && r2\.ok !== false && r3\.ok !== false\) drawingAutosave\.settle\(\{ origin: 'transaction' \}\);/);
-  assert.match(mainSource, /else drawingAutosave\.mark\(\);\n    \},/);
+  assert.match(mainSource, /if \(!result\.ok\) \{[\s\S]*?drawingAutosave\.mark\(\);[\s\S]*?throw storageFailureError/);
+  assert.match(mainSource, /drawingAutosave\.settle\(\{ origin: 'transaction' \}\);/);
 });
 
 test('A3: flushSave() yazım iddia etmez — engel nedenini bildirir, çökmez', () => {

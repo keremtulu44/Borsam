@@ -1,11 +1,12 @@
 // Borsam MCP Worker & Android App sürüm / şema / derleme meta verisi (P3).
-export const APP_VERSION = '7.9.1';
-export const WORKER_VERSION = '7.9.1';
-export const APP_BUILD = 23;
+export const APP_VERSION = '7.9.2';
+export const WORKER_VERSION = '7.9.2';
+export const APP_BUILD = 24;
 export const SCHEMA_VERSION = '2026-12-26.v7';
 export const MIN_COMPAT_APP_VERSION = '7.0';
 
 export const RELEASE_NOTES = {
+  v792: 'Relay hibernation ve tombstone temizliği: askıya alınan telefon bağlantılarında pending komutların sahipliği korunur, hydrate sonrasında eski kayıtlar yeniden uygulanmaz; veri/asset/scorecard onarımları ve Ham skor wiring’i aynı sürümde.',
   v791: 'Denetim sürümü (2027-01-01): çizim kaydı sürekliliği — yazılamayan kayıt artık kirli sayılıp yeniden denenir (500 ms debounce / 3 sn maxWait / 15 sn interval), sayfa gizlenirken ve kapanırken anında flush, grafik araç çubuğunda "kaydedildi / kaydediliyor… / kaydedilemedi" rozeti. Depolama hataları (kota, dairesel veri) sessiz değil: kullanıcı uyarılır. Worker tarafı: bütçe kayan pencere, boş veri artık data_unavailable (sessiz "ok:true" yok), prompt argümanı doğrulaması, batch tavanı, TV uçları guard altında, alarm kuralları paylaşılı tek kaynakta (2027-01-01.a1), relay soket sahipliği, hata zarflarında iç mesaj sızması yok.',
   v79: 'Tam kontrol: open_asset/set_viewport gezinme komutu sayılır (onay kartı açmaz, tüm profillerde geçer); Tam Kontrol (full) profili mutating komutları onay beklemeden uygular. requiresApproval() shared sözleşmede; çizim/silme yalnız readonly ve chart_alert profillerinde onaya düşer.',
   v77: 'Veri zinciri + TV beslemesi: /api/candles ETag (304), /api/tv/quote (TradingView tarayıcı kotası) ve /api/tv/candles (TV_CHARTDATA_URL yapılandırmasıyla; yoksa 503 tv_not_configured). Kullanıcı durumu yedeği /api/user-state (PUT yalnız tam token, DO depolama) ve kaçırılmış alarmlar /api/alarms/events + ack; DO alarmı BIST seansında yedek alarmları tarar.',
@@ -24,8 +25,21 @@ export const RELEASE_NOTES = {
 
 export const CHANGELOG = [
   {
-    version: '7.9.1',
+    version: '7.9.2',
     build: APP_BUILD,
+    schemaVersion: SCHEMA_VERSION,
+    date: '2027-01-01',
+    summary: 'Relay hibernation/tombstone düzeltmesi, veri-asset-scorecard onarımları ve Ham skor wiring’i; build 24 imzalı APK yayını.',
+    changes: [
+      'RELAY: Askıya alınan/hiberne edilen telefon bağlantılarında pending komutların sahipliği korunur; hydration yalnız geçerli kayıtları uygular, tombstone ve cleanup işlemleri tekrarı önler. Yeni relay-hibernation regresyon testleri eklendi.',
+      'VERİ VE ONARIM: Asset, analiz ve scorecard onarımları ile depolama transaction davranışları güncellendi; Cloudflare yapılandırma kontrolleri ve ilgili regresyon testleri eklendi.',
+      'HAM SKOR: Uygulama ve Worker tarafındaki Ham skor modülleri, wiring ve parite/entegrasyon testleriyle birlikte taşındı. Pine parity iddiası bu sürüm için kanıtlanmamıştır.',
+      'YAYIN: Sürüm kimliği 7.9.2 / build 24 olarak güncellendi; imzalı release CI’sı ile Android native derlemesi ve imza kimliği doğrulaması yapılacaktır.',
+    ],
+  },
+  {
+    version: '7.9.1',
+    build: 23,
     schemaVersion: SCHEMA_VERSION,
     date: '2027-01-01',
     summary: 'Denetim ve onarım sürümü: çizim/uygulama state kaydı sürekliliği, veri dürüstlüğü (boş seri artık hata), bütçe kayan pencere, alarm kuralları tek kaynakta, depolama hataları görünür.',

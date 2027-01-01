@@ -9,8 +9,8 @@ Tek kaynak: `src/lib/version.js` (worker) + `borsam/src/version.js` (uygulama) +
 
 | Alan | Şu anki değer |
 |---|---|
-| Sürüm | `7.9.1` |
-| Build (versionCode) | `23` |
+| Sürüm | `7.9.2` |
+| Build (versionCode) | `24` |
 | Şema | `2026-12-26.v7` |
 | Ajan sözleşmesi | `2026-12-27.1` (`/contract.json`, `shared/approval-contract.js`) |
 | Skor profili | `full-v2` (legacy `full-v1`) |
@@ -117,12 +117,19 @@ ve `Ajan Konsolu` dizeleri bulunmalı, eski sürüm dizeleri (`7.4.0`) bulunmama
 
 Drive güncellemesi MCP bağlayıcısıyla (`update_file`, `file_path` + `name`) yapılır; aynı kimlikler korunur, yeni dosya oluşturulmaz.
 
-## 6. Worker deploy (elle)
+## 6. Worker deploy / preview (elle)
 Bu ortamda Cloudflare kimliği yok; yayın sonrası deploy kullanıcı tarafında:
 ```bash
+npm run cf:check               # config testi + canlı deploy olmayan dry-run
+npx wrangler preview --name SENIN_DALIN --ignore-base-config
+npx wrangler preview secret put MCP_TOKEN --name SENIN_DALIN
 npx wrangler deploy            # MCP_TOKEN / READONLY_TOKEN secret olarak tanımlı olmalı
 python3 regression.py --tag fix   # canlı uçta 0 FAIL hedefi
 ```
+Worker arşivi `src/` + `shared/` + kök `package*.json` + `wrangler.toml` içerir;
+`shared/approval-contract.js` ve `shared/alert-contract.js` Worker importları için zorunludur.
+`scripts/yayinla.sh --cihaz-yok` varsayılan olarak yalnız yerel paket üretir; GitHub Release
+yalnız `--surumle` veya açık `--asset-dene` ile çalıştırılır.
 ## 2027-01-01 · v7.9.1 (build 23) imzalı release — gerçek yol
 
 - Bu oturumun token'ı `workflow_dispatch`'e izin vermiyor (HTTP 403, Actions write yok) ve

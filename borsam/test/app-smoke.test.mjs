@@ -95,6 +95,30 @@ test('çizim paleti grafik açılmadan dürüst uyarı veriyor (sessiz başarıs
   assert.match(teamed, /çizim katmanı hazır değil|Çizim/i, 'çizim paleti sessizce hiçbir şey yapmadı');
 });
 
+test('skor kartında Ham yalnız ayrı metin özeti bölümünde gösteriliyor', () => {
+  const card = app.ui.renderScorecardCard({ score: 50, tone: 'mid', label: 'Nötr görünüm', parts: [], penalty: 0 }, 'TEST');
+  const ham = card.querySelector('.sc-ham');
+  assert.ok(ham, 'Ham metin özeti kartta yok');
+  assert.match(ham.textContent, /Ham Dashboard/);
+  assert.equal(ham.querySelector('.sc-val'), null, 'Ham bölümünde sayısal skor plakası olmamalı');
+  assert.ok(card.querySelector('.sc-val'), 'mevcut sayısal skor plakası korunmalı');
+});
+
+test('bulut analiz kartı Worker Ham özetini ayrı bölümde gösterir', () => {
+  const card = app.ui.renderAnalysisCard({
+    asset: { id: 'BIST:TEST', name: 'Test', code: 'TEST' }, tf: 'D',
+    full: {
+      scorecard: { score: 50, label: 'Nötr görünüm', parts: [] },
+      hamDashboard: { text: 'Ham Dashboard — metin özeti\nDurum: NÖTR / SIKIŞMA' },
+    },
+    health: null, conf: null, series: null, cfg: null,
+  });
+  const ham = card.querySelector('.sc-ham');
+  assert.ok(ham, 'bulut Ham özeti kartta yok');
+  assert.match(ham.textContent, /NÖTR \/ SIKIŞMA/);
+  assert.equal(ham.querySelector('.sc-val'), null);
+});
+
 test('açılışta ağ hatası birikmiyor (yakalanmamış promise yok)', () => {
   assert.deepEqual(rejections.map((e) => String(e?.message || e).slice(0, 80)), []);
 });
