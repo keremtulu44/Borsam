@@ -170,7 +170,7 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const paintTheme = () => {
   document.documentElement.dataset.theme = settings.theme;
-  document.querySelector('meta[name=theme-color]').content = settings.theme === 'dark' ? '#0b0d11' : '#f2eee6';
+  document.querySelector('meta[name=theme-color]').content = settings.theme === 'dark' ? '#0e0d0b' : '#f2eee6';
   if (isApp) SystemBars.setStyle({ style: settings.theme === 'dark' ? 'DARK' : 'LIGHT' });
 };
 paintTheme();
@@ -1686,7 +1686,7 @@ function makeCandleSparkSvg(bs) {
   let min = Math.min(...lows), max = Math.max(...highs);
   if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) { min = Math.min(...bars.map((b) => b.close)); max = Math.max(...bars.map((b) => b.close)); }
   if (max <= min) return null;
-  const PRICE_H = H - VOL_H - 2;
+  const PRICE_H = H - 4;
   const y = (v) => 2 + (1 - (v - min) / (max - min)) * PRICE_H;
   const vmax = Math.max(1, ...bars.map((b) => Number(b.volume) || 0));
   const slot = W / bars.length;
@@ -1716,17 +1716,7 @@ function makeCandleSparkSvg(bs) {
     body.setAttribute('class', cls);
     body.setAttribute('vector-effect', 'non-scaling-stroke');
     svgEl.append(body);
-    if (b.volume) {
-      const vol = document.createElementNS(SVG_NS, 'rect');
-      const vh = Math.max(1, (Number(b.volume) / vmax) * VOL_H);
-      vol.setAttribute('x', String(cx - bodyW / 2));
-      vol.setAttribute('y', String(H - vh));
-      vol.setAttribute('width', String(bodyW));
-      vol.setAttribute('height', String(vh));
-      vol.setAttribute('class', `${cls} c-vol`);
-      vol.setAttribute('vector-effect', 'non-scaling-stroke');
-      svgEl.append(vol);
-    }
+
   });
   return svgEl;
 }
@@ -1949,6 +1939,11 @@ async function paintHero() {
   const priceEl = $('hero-price'), chgEl = $('hero-chg');
   priceEl.classList.toggle('pending', q?.price == null);
   $('hero-name').textContent = a.name;
+  const dateEl = $('hero-date');
+  if (dateEl && !dateEl.textContent) {
+    const dTxt = new Date().toLocaleDateString('tr-TR', { weekday: 'long', day: 'numeric', month: 'long' });
+    dateEl.textContent = dTxt.charAt(0).toUpperCase() + dTxt.slice(1);
+  }
   if (q?.price != null) {
     const prev = Number(priceEl.dataset.raw), next = Number(q.price);
     if (Number.isFinite(prev) && prev !== next) flashQuote(priceEl, next, prev);
@@ -1979,16 +1974,8 @@ async function paintHero() {
     const svgEl = makeSparkSvg(bs);
     if (svgEl) $('hero-spark').replaceChildren(svgEl);
   }
-  if (last.high > last.low) {
-    const px = q?.price != null && q.price >= last.low && q.price <= last.high ? q.price : last.close;
-    const pos = (v) => `${Math.max(0, Math.min(100, ((v - last.low) / (last.high - last.low)) * 100))}%`;
-    $('hero-needle').style.left = pos(px);
-    const tick = $('hero-open-tick');
-    tick.style.left = pos(last.open);
-    $('hero-open-lbl').style.left = pos(last.open);
-    $('hero-lo').textContent = fmtPrice(last.low, a);
-    $('hero-hi').textContent = fmtPrice(last.high, a);
-  }
+  $('hero-lo').textContent = `Düşük ${fmtPrice(last.low, a)}`;
+  $('hero-hi').textContent = `Yüksek ${fmtPrice(last.high, a)}`;
 }
 $('hero-open').onclick = () => openAsset(HERO_ID, { switchToChart: true }).catch((e) => showToast('Hata', e.message));
 
@@ -2054,37 +2041,19 @@ function renderBreadth(rows) {
   ].filter(Boolean).join(' · ') || `${b.flat} yatay`;
   const totalN = Math.max(1, b.total);
   const upP = (b.up / totalN) * 100, flatP = (b.flat / totalN) * 100, downP = (b.down / totalN) * 100;
-  const arcSvg = document.createElementNS(SVG_NS, 'svg');
-  arcSvg.setAttribute('viewBox', '0 0 200 110');
-  arcSvg.setAttribute('class', 'breadth-arc');
-  arcSvg.setAttribute('aria-hidden', 'true');
-  const arcSeg = (start, len, cls) => {
-    const path = document.createElementNS(SVG_NS, 'path');
-    path.setAttribute('d', 'M18 102 A82 82 0 0 1 182 102');
-    path.setAttribute('pathLength', '100');
-    path.setAttribute('class', cls);
-    path.setAttribute('stroke-dasharray', `${Math.max(0, len).toFixed(1)} ${(100 - Math.max(0, len)).toFixed(1)}`);
-    path.setAttribute('stroke-dashoffset', String(-start));
-    return path;
-  };
-  arcSvg.append(
-    arcSeg(0, upP, 'b-up'),
-    arcSeg(upP, flatP, 'b-flat'),
-    arcSeg(upP + flatP, downP, 'b-down'));
   wrap.replaceChildren(
     el('div', { className: 'breadth-labels' },
       el('span', { className: 'up', textContent: `↑ ${b.up} · ${pctOf(b.up)}` }),
       el('span', { className: 'hub-meta', textContent: extra }),
       el('span', { className: 'down', textContent: `↓ ${b.down} · ${pctOf(b.down)}` })),
-    el('div', { className: 'breadth-arc-wrap' },
-      arcSvg,
-      el('div', { className: 'breadth-arc-num' },
-        el('strong', { textContent: pctOf(b.up) }),
-        el('span', { textContent: 'yükselen' }))) );
+    el('div', { className: 'breadth-segments', 'aria-hidden': 'true' },
+      el('i', { className: 'b-up', style: `width:${upP.toFixed(1)}%` }),
+      el('i', { className: 'b-flat', style: `width:${flatP.toFixed(1)}%` }),
+      el('i', { className: 'b-down', style: `width:${downP.toFixed(1)}%` })) );
   wrap.hidden = false;
 }
 
-function makeRadarRow(r, pctile = null) {
+function makeRadarRow(r, rank = null) {
   const a = findAsset(r.id);
   const chgCls = r.gunluk == null ? '' : r.gunluk < 0 ? 'down' : 'up';
   // Etiket yığını yerine yalnızca istisna durumları rozetlenir;
@@ -2096,15 +2065,11 @@ function makeRadarRow(r, pctile = null) {
   if (r.sikisma) tags.push(el('span', { className: 'rtag ai', textContent: 'Sıkışma' }));
 
   const scoreTone = r.skor == null ? 'mid' : r.skor >= 65 ? 'up' : r.skor <= 40 ? 'down' : 'mid';
-  const score = el('div', { className: `radar-score ${scoreTone}`, ...(pctile != null ? { title: `Skor sıralama yüzdesi: %${Math.round(pctile)}` } : {}) },
+  const score = el('div', { className: `radar-score ${scoreTone}` },
+    rank != null ? el('span', { className: 'radar-rank', textContent: String(rank).padStart(2, '0') }) : null,
     el('span', { className: 'radar-score-val', textContent: r.skor != null ? String(r.skor) : '–' }),
     el('span', { className: 'radar-score-track' },
-      el('i', { style: `width:${Math.max(0, Math.min(100, r.skor ?? 0))}%;background:var(--${scoreTone === 'up' ? 'up' : scoreTone === 'down' ? 'down' : 'accent'})` })),
-    el('span', { className: 'radar-ruler', 'aria-hidden': 'true' },
-      el('b', { className: 'rr-tick', style: 'left:25%' }),
-      el('b', { className: 'rr-tick', style: 'left:50%' }),
-      el('b', { className: 'rr-tick', style: 'left:75%' }),
-      pctile != null ? el('b', { className: 'rr-needle', style: `left:${pctile.toFixed(1)}%` }) : null));
+      el('i', { style: `width:${Math.max(0, Math.min(100, r.skor ?? 0))}%;background:var(--${scoreTone === 'up' ? 'up' : scoreTone === 'down' ? 'down' : 'accent'})` })));
 
   const rsiTone = r.rsi14 == null ? '' : r.rsi14 < 35 ? 'up' : r.rsi14 > 70 ? 'down' : '';
   const rsiMetric = el('div', { className: 'rmetric', title: '14 günlük göreli güç endeksi' },
@@ -2316,14 +2281,7 @@ function renderMarkets() {
     box.replaceChildren(...(errorNotice ? [errorNotice] : []), el('p', { className: 'note', style: 'text-align:center;padding:24px 8px', textContent: 'Bu filtreye uyan hisse bulunamadı. Filtreleri gevşetebilir veya sıfırlayabilirsin.' }));
     return;
   }
-  const scorePool = filtered.map((x) => x.skor).filter((v) => v != null).sort((a, b) => a - b);
-  const pctOfScore = (v) => {
-    if (v == null || !scorePool.length) return null;
-    const less = scorePool.filter((x) => x < v).length;
-    const eq = scorePool.filter((x) => x === v).length;
-    return ((less + eq / 2) / scorePool.length) * 100;
-  };
-  box.replaceChildren(...(errorNotice ? [errorNotice] : []), ...filtered.map((r) => makeRadarRow(r, pctOfScore(r.skor))));
+  box.replaceChildren(...(errorNotice ? [errorNotice] : []), ...filtered.map((r, i) => makeRadarRow(r, i + 1)));
 }
 
 $('markets-search').oninput = renderMarkets;
@@ -2920,15 +2878,11 @@ let points = { key: '', list: [] };
 // ---------- Zengin Kart Üreticileri ----------
 function renderScorecardCard(sc, title) {
   const wrap = el('div', { className: 'msg card-msg' });
-  const strokeColor = sc.tone === 'up' ? 'var(--up)' : sc.tone === 'down' ? 'var(--down)' : 'var(--accent)';
   const scorePlate = el('div', { className: 'sc-score' },
     el('span', { className: `sc-val ${sc.tone}`, textContent: String(sc.score) }),
     el('small', { textContent: '/100' }));
   // Skor sayacı: cetvel dolarken sayı 0'dan hedefe çıkar (hareket azaltmada atlanır).
   const valEl = scorePlate.querySelector('.sc-val');
-  const gauge = el('div', { className: 'sc-gauge', 'aria-hidden': 'true' },
-    el('i', { style: `width:${Math.max(0, Math.min(100, sc.score ?? 0))}%;background:${strokeColor}` }),
-    el('b', { className: 'needle', style: `left:${Math.max(0, Math.min(100, sc.score ?? 0))}%` }));
   if (valEl && !calm && sc.score > 0) {
     const target = sc.score, t0 = performance.now(), dur = 700;
     valEl.textContent = '0';
@@ -2940,36 +2894,29 @@ function renderScorecardCard(sc, title) {
     };
     requestAnimationFrame(tick);
   }
-  // Katkı şelalesi: her bileşen, kümülatif toplamın üzerine basamak ekler;
-  // sıfır ekseni ortak ölçekte sabitlenir (konum+uzunluk kodlaması).
-  const segs = [];
-  let cum = 0;
-  for (const p of sc.parts) {
-    const pts = p.pts ?? 0;
-    segs.push({ p, from: cum, to: cum + pts });
-    cum += pts;
-  }
-  const domMin = Math.min(0, ...segs.map((x) => Math.min(x.from, x.to)));
-  const domMax = Math.max(0, ...segs.map((x) => Math.max(x.from, x.to)));
-  const domSpan = Math.max(1, domMax - domMin);
-  const x = (v) => ((v - domMin) / domSpan) * 100;
-  const zeroPct = x(0);
-  const rows = el('div', { className: 'sc-rows' }, ...segs.map(({ p, from, to }) => {
+  // Tek divergan katkı şeridi: negatifler solda, pozitifler sağda; değerler satır metninde.
+  const posSum = sc.parts.reduce((sum, p) => sum + (p.pts > 0 ? p.pts : 0), 0);
+  const negSum = sc.parts.reduce((sum, p) => sum + (p.pts < 0 ? -p.pts : 0), 0);
+  const totPts = Math.max(1, posSum + negSum);
+  const segEl = (p) => el('i', {
+    className: p.pts > 0 ? 'up' : p.pts < 0 ? 'down' : 'mid',
+    style: `width:${Math.max(1.2, (Math.abs(p.pts ?? 0) / totPts) * 100).toFixed(1)}%`,
+  });
+  const stack = el('div', { className: 'sc-stack', 'aria-hidden': 'true' },
+    ...sc.parts.filter((p) => (p.pts ?? 0) < 0).map(segEl),
+    ...sc.parts.filter((p) => (p.pts ?? 0) >= 0).map(segEl));
+  const rows = el('div', { className: 'sc-rows' }, ...sc.parts.map((p) => {
     const missing = p.pts == null;
-    const lo = Math.min(from, to), hi = Math.max(from, to);
-    const left = x(lo), width = Math.max(missing ? 0 : 1.2, x(hi) - x(lo));
-    const barColor = p.pts > 0 ? 'var(--up)' : p.pts < 0 ? 'var(--down)' : 'var(--accent)';
     return el('div', { className: 'sc-row' },
       el('div', { className: 'sc-row-top' },
         el('span', { textContent: p.label }),
         el('span', { className: p.pts > 0 ? 'up' : p.pts < 0 ? 'down' : '', textContent: missing ? '–' : `${p.pts > 0 ? '+' : p.pts < 0 ? '−' : ''}${Math.abs(p.pts)}` })),
-      el('div', { className: 'sc-track', style: `--zero:${zeroPct}%;--bank:${x(50)}%` }, el('div', { className: 'sc-fill from-zero', style: `left:${left.toFixed(1)}%;width:${width.toFixed(1)}%;background:${barColor}` })),
       el('div', { className: 'sc-row-note', textContent: p.note }));
   }));
   wrap.append(
     el('div', { className: 'card-kicker', textContent: `Teknik Skor · ${title}` }),
     el('div', { className: 'sc-head' }, scorePlate, el('div', { className: 'sc-info' }, el('strong', { textContent: sc.label }), el('small', { textContent: 'Geçmiş mumlardan 0–100 arası bileşik görünüm.' }))),
-    gauge,
+    stack,
     rows,
   );
   return wrap;

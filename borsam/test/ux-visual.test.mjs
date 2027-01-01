@@ -80,14 +80,14 @@ test('ana ekran nabız kartları yerinde güncelleniyor (DOM yeniden kurulmuyor)
   assert.match(fn, /paintPulseCard\(/, 'renderPulse yerinde boyamıyor');
 });
 
-test('sparkline alan dolgusu ve skor cetveli animasyonu tanımlı', () => {
+test('sparkline alan dolgusu ve skor katkı şeridi animasyonu tanımlı', () => {
   const main = read('../src/main.js');
   const css = read('../src/styles.css');
   assert.match(main, /createElementNS\(SVG_NS, 'polygon'\)/, 'sparkline alan dolgusu yok');
   assert.match(css, /\.spark-stop-top[^}]*stop-color:\s*currentColor/, 'gradyan durağı rengi bağlı değil');
-  assert.match(main, /className: 'sc-gauge'/, 'skor cetveli sınıfı yok');
+  assert.match(main, /className: 'sc-stack'/, 'skor katkı şeridi sınıfı yok');
   assert.ok(!main.includes('class="ring-in"'), 'dekoratif skor halkası geri geldi');
-  assert.match(css, /\.sc-gauge i[^}]*transition:\s*width/, 'skor cetveli geçişi yok');
+  assert.match(css, /\.sc-stack i[^}]*transition:\s*width/, 'skor şeridi geçişi yok');
 });
 
 test('toast kuyruğu sıralı ve sayaçlı; #toast dokunuşu yine engellemiyor', () => {

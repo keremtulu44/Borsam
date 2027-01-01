@@ -179,16 +179,17 @@ test('Data Visualization: sparkline çizim animasyonu, uç noktası ve alan dolg
   assert.match(CSS, /@keyframes sparkDraw/);
   assert.match(CSS, /\.spark-stop-top[^}]*stop-opacity:\s*0\.22/);
   assert.match(MAIN, /spark-ref/, 'sparkline başlangıç referans çizgisi yok');
-  assert.match(MAIN, /className: 'sc-gauge'/);
-  assert.match(CSS, /\.sc-gauge i[^}]*transition:\s*width/);
+  assert.match(MAIN, /className: 'sc-stack'/);
+  assert.match(CSS, /\.sc-stack i[^}]*transition:\s*width/);
 });
 
 test('Data Visualization: yakınsak skor bandı, MTF yön kodlaması, mesafe etiketi', () => {
-  assert.match(MAIN, /sc-fill from-zero/, 'skor bileşeni sıfır ekseninden açılmıyor');
-  assert.match(CSS, /\.sc-track::after/, 'sıfır eksen çizgisi yok');
+  assert.match(MAIN, /className: p\.pts > 0 \? 'up' : p\.pts < 0 \? 'down' : 'mid'/, 'skor katkı şeridi yön kodlaması taşımıyor');
+  assert.match(CSS, /\.sc-stack i\.up/, 'pozitif katkı rengi yok');
+  assert.match(CSS, /\.sc-stack i\.down/, 'negatif katkı rengi yok');
   assert.match(MAIN, /className: `mtf-cell \$\{cls\}`/, 'MTF hücresi yön kodlaması taşımıyor');
   assert.match(MAIN, /Fiyata uzaklık/, 'destek/direnç mesafe bilgisi yok');
-  assert.match(CSS, /\.breadth-arc path[^}]*transition:[^}]*stroke-dasharray/, 'genişlik yayı geçişi yok');
+  assert.match(CSS, /\.breadth-segments i[^}]*transition:\s*width/, 'genişlik şeridi geçişi yok');
 });
 
 /* ==========================================================================
@@ -270,8 +271,8 @@ test('DOM: piyasa özeti gerçek dakika/genişlik verisinden oran üretiyor', ()
   const breadth = document.getElementById('scan-breadth');
   app.ui.renderBreadth(rows);
   assert.equal(breadth.hidden, false);
-  const widths = [...breadth.querySelectorAll('.breadth-arc path')].map((path) => parseFloat(path.getAttribute('stroke-dasharray')));
-  assert.equal(widths.length, 3, 'genişlik yayının üç segmenti yok');
+  const widths = [...breadth.querySelectorAll('.breadth-segments i')].map((seg) => parseFloat(seg.style.width));
+  assert.equal(widths.length, 3, 'genişlik şeridinin üç segmenti yok');
   assert.ok(Math.abs(widths.reduce((a, b) => a + b, 0) - 100) < 0.3, 'genişlik yüzdeleri 100 olmalı');
   assert.match(breadth.textContent, /60%/);
 });
@@ -287,12 +288,13 @@ test('DOM: zengin veri kartları gerçek skor/MTF değerlerini işliyor', async 
   // Skor sayacı 700ms içinde 0 → hedefe çıkar; animasyon bitişini doğrula.
   await new Promise((r) => setTimeout(r, 760));
   assert.equal(sc.querySelector('.sc-val').textContent, '74');
-  const fills = sc.querySelectorAll('.sc-fill');
-  assert.equal(fills.length, 2);
-  // Şelale: Trend +12 ekseni 0→12 doldurur; Momentum −5, 12'den 7'ye basamaklanır.
-  assert.match(fills[0].getAttribute('style'), /left:\s*0\.0%;\s*width:\s*100\.0%/);
-  assert.match(fills[1].getAttribute('style'), /left:\s*58\.3%;\s*width:\s*41\.7%/);
-  assert.match(sc.querySelector('.sc-gauge i').getAttribute('style'), /width:\s*74%/);
+  const segs = sc.querySelectorAll('.sc-stack i');
+  assert.equal(segs.length, 2);
+  // Divergan şerit: negatifler solda (Momentum −5 → %29,4), pozitifler sağda (Trend +12 → %70,6).
+  assert.equal(segs[0].className, 'down');
+  assert.match(segs[0].getAttribute('style'), /width:\s*29\.4%/);
+  assert.equal(segs[1].className, 'up');
+  assert.match(segs[1].getAttribute('style'), /width:\s*70\.6%/);
   assert.equal(sc.querySelector('.sc-score .sc-val').textContent, '74');
 
   const mtf = app.ui.renderMtfCard([
@@ -333,7 +335,7 @@ test('DOM: görünüm geçişleri, tema ve ayarlar akışı bozulmadı', () => {
   const expected = first === 'dark' ? 'light' : 'dark';
   document.getElementById('btn-theme').click();
   assert.equal(document.documentElement.dataset.theme, expected);
-  assert.equal(document.querySelector('meta[name=theme-color]').content, expected === 'dark' ? '#0b0d11' : '#f2eee6');
+  assert.equal(document.querySelector('meta[name=theme-color]').content, expected === 'dark' ? '#0e0d0b' : '#f2eee6');
   document.getElementById('btn-theme').click();
   assert.equal(document.documentElement.dataset.theme, first);
   document.getElementById('btn-hub-settings').click();
