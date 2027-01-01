@@ -18,8 +18,64 @@ export const el = (tag, props = {}, ...kids) => {
   e.append(...kids);
   return e;
 };
-export const load = (k, d) => { try { return JSON.parse(localStorage.getItem(`borsam.${k}`)) ?? d; } catch { return d; } };
-export const save = (k, v) => { try { localStorage.setItem(`borsam.${k}`, JSON.stringify(v)); } catch { /* depolama dolu */ } };
+// DENETİM 2027-01-01 (A1): depolama hataları sessizce yutuluyordu.
+// Capacitor WebView kotası (~10 MB) dolduğunda setItem QuotaExceededError atar ve
+// eski `catch {}` bunu yutuyordu: kullanıcı saatlerce çizim yapar, uygulama "kaydettim"
+// sanır, kapatınca her şey gider — hiçbir uyarı olmadan. JSON.stringify'ın dairesel
+// references hatası da aynı şekilde kayboluyordu. Artık hata sınıflandırılır,
+// tek seferlik bir dinleyiciye bildirilir ve save() sonucu geri döner.
+export const STORAGE_REASONS = Object.freeze({ quota: 'quota', serialize: 'serialize', unavailable: 'unavailable' });
+
+let storageFailureListener = null;
+/** main.js (veya test) tek bir dinleyici kaydeder; dinleyici hata fırlatırsa yutulur. */
+export const setStorageFailureListener = (fn) => { storageFailureListener = typeof fn === 'function' ? fn : null; };
+export const reportStorageFailure = (reason, detail = null) => {
+  try { storageFailureListener?.({ reason, detail }); } catch (error) { console.warn('storage listener', error); }
+};
+
+export const classifyStorageError = (error) => {
+  const name = String(error?.name ?? '');
+  const code = error?.code ?? error?.number;
+  if (/QuotaExceeded|NS_ERROR_DOM_QUOTA/i.test(name) || code === 22 || code === 1014) return STORAGE_REASONS.quota;
+  if (/circular|Converting structure|JSON/i.test(`${name} ${error?.message ?? ''}`)) return STORAGE_REASONS.serialize;
+  return STORAGE_REASONS.unavailable;
+};
+
+/** Depolama erişilebilir mi (test/Node tarafında localStorage hiç olmayabilir). */
+const storageBox = () => (typeof localStorage !== 'undefined' && localStorage ? localStorage : null);
+
+export const load = (k, d) => {
+  const box = storageBox();
+  if (!box) return d;
+  try { return JSON.parse(box.getItem(`borsam.${k}`)) ?? d; } catch { return d; }
+};
+/**
+ * Dizi beklenen anahtarlar için biçim doğrulamalı okuma: bozuk/eksik/sürüm
+ * uyumsuz kayıtlar (nesne, sayı, string) TypeError üretmeden boş diziye düşer.
+ * DENETİM 2027-01-01 (A2).
+ */
+export const loadList = (k) => {
+  const value = load(k, []);
+  return Array.isArray(value) ? value : [];
+};
+
+export const save = (k, v) => {
+  const box = storageBox();
+  if (!box) return { ok: false, reason: STORAGE_REASONS.unavailable };
+  let payload;
+  try { payload = JSON.stringify(v); } catch (error) {
+    reportStorageFailure(STORAGE_REASONS.serialize, { key: k, error });
+    return { ok: false, reason: STORAGE_REASONS.serialize };
+  }
+  try {
+    box.setItem(`borsam.${k}`, payload);
+    return { ok: true };
+  } catch (error) {
+    const reason = classifyStorageError(error);
+    reportStorageFailure(reason, { key: k, error });
+    return { ok: false, reason };
+  }
+};
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const num = (v, d = 2) => Number(v).toLocaleString('tr-TR', { minimumFractionDigits: d, maximumFractionDigits: d });
 export const pct = (v) => `${v <= -0.005 ? '−' : v >= 0.005 ? '+' : ''}%${num(Math.abs(v))}`;

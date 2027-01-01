@@ -38,7 +38,8 @@ import { duplicateSpec } from './drawing-edit.js';
 import { VelaDrawingAdapter } from './drawing-runtime.js';
 import { canonicalAssetId, canonicalScopeKey, storageScopeKey as toStorageScopeKey } from './asset-scope.js';
 import { classifyOperation, stableStringify } from '../../shared/approval-contract.js';
-import { $, el, load, save as saveStorage, sleep, num, pct, spanPrice, TF, TAPE, TAPE_SHORT, shortCode, svg, ICONS, avIcon } from './ui-helpers.js';
+import { $, el, load, loadList, save as saveStorage, setStorageFailureListener, STORAGE_REASONS,
+  sleep, num, pct, spanPrice, TF, TAPE, TAPE_SHORT, shortCode, svg, ICONS, avIcon } from './ui-helpers.js';
 
 // ---------- Tembel grafik motoru (Vela) ----------
 // Grafik motoru + Pine yorumlayıcısı uygulamanın en ağır parçası (~3.5 MB).
@@ -100,9 +101,9 @@ const migrateWatch = (w) => (Array.isArray(w) ? w : [])
   .map((x) => (String(x).includes(':') ? String(x).toUpperCase() : `BIST:${String(x).toUpperCase()}`))
   .filter((x) => findAsset(x));
 let watch = migrateWatch(load('watch', null) ?? ['BIST:XU100', 'FX:USDTRY', 'EMTIA:GRAMALTIN', 'BIST:THYAO', 'BIST:ASELS', 'BIST:GARAN']);
-const storedAlerts = load('alerts', []);
+const storedAlerts = loadList('alerts');
 let alerts = Array.isArray(storedAlerts) ? storedAlerts : [];
-const storedRecent = load('recent', []);
+const storedRecent = loadList('recent');
 let recent = (Array.isArray(storedRecent) ? storedRecent : []).filter((id) => findAsset(id));
 const recordRecent = (id) => { if (!findAsset(id)) return; recent = [id, ...recent.filter((x) => x !== id)].slice(0, 6); save('recent', recent); };
 
@@ -333,7 +334,7 @@ let drawingMetadata = {};
 // Named styles Vela DrawingToolDefaults şeklini kullanır; geometri/props/meta
 // şablona sızmaz. Native yazım doğrulanmadan localStorage yedek yazılmaz.
 const drawingTemplateStore = new DrawingTemplateStore({
-  loadLocal: () => load('drawingTemplates', []),
+  loadLocal: () => loadList('drawingTemplates'),
   saveLocal: (value) => saveStorage('drawingTemplates', value),
   nativeAvailable: () => {
     const drawings = chart()?.drawings;
@@ -423,24 +424,24 @@ const inputsMatchSpec = (specInputs, currentInputs) => {
   return Object.entries(sp).every(([k, v]) => JSON.stringify(cu[k]) === JSON.stringify(v));
 };
 const storeAgentPine = (code, title, kind) => {
-  const list = (load('agentPine', []) ?? []).filter((x) => x.code !== code);
+  const list = loadList('agentPine').filter((x) => x.code !== code);
   list.push({ code, title: title ?? null, kind: kind ?? 'indicator', addedAt: Date.now() });
   save('agentPine', list.slice(-AGENT_STORE_CAP));
 };
 const storeAgentIndicator = (type, inputs) => {
-  const list = (load('agentIndicators', []) ?? []).filter((x) => !(x.type === type && JSON.stringify(x.inputs ?? {}) === JSON.stringify(inputs ?? {})));
+  const list = loadList('agentIndicators').filter((x) => !(x.type === type && JSON.stringify(x.inputs ?? {}) === JSON.stringify(inputs ?? {})));
   list.push({ type, inputs: inputs ?? {}, addedAt: Date.now() });
   save('agentIndicators', list.slice(-AGENT_STORE_CAP));
 };
 const dropAgentIndicatorSpec = (type, currentInputs) => {
-  save('agentIndicators', (load('agentIndicators', []) ?? []).filter((x) => !(x.type === type && inputsMatchSpec(x.inputs, currentInputs))));
+  save('agentIndicators', loadList('agentIndicators').filter((x) => !(x.type === type && inputsMatchSpec(x.inputs, currentInputs))));
 };
 const sourceOfHandle = (h) => (agentIndicators.has(h.id) || agentPineRuns.has(h.id) ? 'agent' : 'user');
 
 /** Açılış süpürmesi: workspace kalıcılığı ajan native indikatörlerini geri yüklerse pasife çeker (listede rozetli dururlar). */
 function sweepAgentPassive() {
   try {
-    const specs = load('agentIndicators', []) ?? [];
+    const specs = loadList('agentIndicators');
     if (!hasChart() || !specs.length) return;
     for (const sp of specs) {
       const hits = chart().indicators().filter((h) => h.nativeType === sp.type && inputsMatchSpec(sp.inputs, safeInputValues(h)));
@@ -1589,7 +1590,7 @@ async function ensureChart(targetId = activeAssetId) {
     markTape();
     syncMbar();
     // Eski kayıtlı Pine kodlarını arka planda geri yükle
-    const oldPine = load('pine', []);
+    const oldPine = loadList('pine');
     if (oldPine.length) {
       (async () => { for (const c of oldPine) await addPine(c); })();
     }
@@ -2882,6 +2883,29 @@ function advanceToast() {
   if (toastCurrent) toastTimer = setTimeout(advanceToast, TOAST_MS);
 }
 
+// DENETİM 2027-01-01 (A1): depolama hatası artık kullanıcıya görünür.
+// Kota dolduğunda (Capacitor WebView ~10 MB) hiçbir kayıt sessizce düşmesin: tek
+// seferde bir uyarı + Ajan Konsolu/teşhis için durum sayacı.
+let storageIssue = { count: 0, lastReason: null, lastKey: null, lastAt: 0 };
+let storageIssueNotifiedAt = 0;
+const STORAGE_NOTIFY_COOLDOWN_MS = 60_000;
+const storageMessage = (reason) => (reason === STORAGE_REASONS.quota
+  ? 'Depolama dolu — yeni çizimler kaydedilemiyor. Eski çizimleri silin veya Ayarlar → Bulut Yedeği ile aktarın.'
+  : reason === STORAGE_REASONS.serialize
+    ? 'Kayıt biçimi bozuk — bazı veriler yazılamadı (uygulama yeniden başlatıldığında geri yüklenebilir).'
+    : 'Yerel depolama kullanılamıyor — değişiklikler yalnız bu oturumda geçerli.');
+setStorageFailureListener(({ reason, detail }) => {
+  const now = Date.now();
+  storageIssue = { count: storageIssue.count + 1, lastReason: reason, lastKey: detail?.key ?? null, lastAt: now };
+  if (now - storageIssueNotifiedAt < STORAGE_NOTIFY_COOLDOWN_MS) return;
+  storageIssueNotifiedAt = now;
+  try {
+    showToast('Kaydedilemedi', storageMessage(reason), {
+      label: 'Ayarlar', onClick: () => { try { showSettings(); } catch (error) { console.warn('settings', error); } },
+    });
+  } catch (error) { console.warn('storage toast', error); }
+});
+
 function showToast(title, sub = '', action = null) {
   const latest = toastCurrent ?? toastQueue.at(-1);
   if (latest && latest.title === title && latest.sub === sub && !action) return;
@@ -3998,8 +4022,8 @@ async function showIndicators() {
   }
   // v7.6: ajanın ekledikleri — "Ajan" rozetli, açılışta pasif; tıklayınca aktifleşir.
   try {
-    const agentNative = load('agentIndicators', []) ?? [];
-    const agentPine = load('agentPine', []) ?? [];
+    const agentNative = loadList('agentIndicators');
+    const agentPine = loadList('agentPine');
     if (agentNative.length || agentPine.length) {
       body.push(el('div', { className: 'sect', textContent: 'Ajanın Ekledikleri' }));
       const badge = () => el('span', { className: 's-badge', textContent: 'Ajan' });
@@ -4930,7 +4954,8 @@ const mcpBridge = new McpBridgeClient({
           ok: true, action: act, symbol: assetId(), timeframe: tf(),
           catalog: catalog.map((c) => ({ type: c.type, title: c.title, supported: Boolean(c.supported), present: Boolean(c.present), multiInstance: Boolean(c.multiInstance) })),
           indicators: safeListIndicators(ch).map(describe),
-          agentStored: { native: (load('agentIndicators', []) ?? []).length, pine: (load('agentPine', []) ?? []).length },
+          agentStored: { native: loadList('agentIndicators').length, pine: loadList('agentPine').length },
+          storage: { ...storageIssue, message: storageIssue.lastReason ? storageMessage(storageIssue.lastReason) : null },
           guidance: 'Native indikatörlerin sayı değeri okunamaz; değer için get_indicator_series kullanın.',
         };
       }
