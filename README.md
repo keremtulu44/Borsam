@@ -1,10 +1,10 @@
-# Borsam v7.9.0 / Build 22 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
+# Borsam v7.9.1 / Build 23 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
 
-Bu klasör, **Borsam v7.9.0** (build 22, şema `2026-12-26.v7`) için **7/24 çalışan bulut MCP sunucusu + telefon WebSocket köprüsüdür**. Sürümün ana hedefi: **güçlü bir ajana güvenli, öngörülebilir ve manipülasyonsuz bir araç yüzeyi** vermek (ajan sözleşmesi + bütçe/tekrar/döngü korumaları) ve **Ajan Konsolu** ile telefonda şeffaf denetim.
+Bu klasör, **Borsam v7.9.1** (build 23, şema `2026-12-26.v7`) için **7/24 çalışan bulut MCP sunucusu + telefon WebSocket köprüsüdür**. Sürümün ana hedefi: **güçlü bir ajana güvenli, öngörülebilir ve manipülasyonsuz bir araç yüzeyi** vermek (ajan sözleşmesi + bütçe/tekrar/döngü korumaları) ve **Ajan Konsolu** ile telefonda şeffaf denetim.
 
 > **Dağıtım kuralı (yeni sistem):** Her sürümün çıktısı **iki yerde birden** durur — **GitHub Releases** (APK + kaynak zip + worker zip, sha256 listesiyle) ve **Google Drive** (aynı dosyalar). Drive tek başına yeterli sayılmaz; GitHub'da sürüm etiketi + asset yoksa sürüm "yayınlanmış" kabul edilmez.
 
-## 01.01.2027 Denetim Turu (v7.9.0 üzerinde, kimlik değişmedi)
+## 01.01.2027 Denetim Turu → v7.9.1 / build 23 olarak yayınlandı
 
 Kod + protokol + doküman denetimi. Ayrıntı ve ölçümler: **`DENETIM-RAPORU-2027-01-01.md`**.
 
@@ -21,7 +21,8 @@ Kod + protokol + doküman denetimi. Ayrıntı ve ölçümler: **`DENETIM-RAPORU-
 - **A3 çizim kaydı:** `keep()` bekçiye takılınca çizim olayı sessizce düşüyordu ve yeniden denenmiyordu; kapanışta/gizlenirken yazan akış yoktu. Yeni `borsam/src/autosave.js` kirli kaydı 500 ms/3 sn/15 sn ile yeniden dener, `pagehide`/`visibilitychange` anında yazar, araç çubuğunda **kayıt rozeti** gösterir.
 - **Doküman senkronu:** README/borsam README başlıkları `v7.9.0 / build 22`, `SURUM-DAGITIMI.md` kimlik tablosu, `AJAN-PROMPTU*.md` "40 araç" + sözleşme `2026-12-27.1`. Bu eşleşme `test/doc-identity.test.mjs` ile kilitli — sürüm yükseltirken doküman unutulursa test kırılır.
 - **Doğrulanıp dokunulmayanlar:** Sohbet metni `esc()` ile kaçırılıyor (innerHTML XSS yok), `eval`/`new Function` yok, uzak sunucuda WSS zorunlu, token yedeği iki katmanda da reddediliyor, imzalama kimliği kalıcı.
-- **Test kapısı:** kök `npm test` → **172 pass / 0 fail**, uygulama `npm test` → **354 koşu / 352 pass / 2 skip (canvas)**. Yeni: `test/agent-ledger`, `test/protocol-surface`, `test/alert-contract`, `test/doc-identity`, `borsam/test/autosave`, `borsam/test/autosave-wiring`, `borsam/test/alert-parity`, `borsam/test/storage-save`.
+- **Test kapısı:** kök `npm test` → **172 pass / 0 fail**, uygulama `npm test` → **354 koşu / 352 pass / 2 skip (canvas)**.
+- **Çizim kaydı (A3):** yazılamayan kayıt artık kirli sayılıp yeniden denenir (500 ms / 3 sn / 15 sn) ve sayfa gizlenirken/kapanırken anında yazılır; araç çubuğunda **kayıt rozeti** var. Yeni: `test/agent-ledger`, `test/protocol-surface`, `test/alert-contract`, `test/doc-identity`, `borsam/test/autosave`, `borsam/test/autosave-wiring`, `borsam/test/alert-parity`, `borsam/test/storage-save`.
 
 ## 27.12.2026 v7.7.0 Sürümü
 

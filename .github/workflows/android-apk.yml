@@ -6,7 +6,7 @@ on:
       surum:
         description: 'Sürüm kodu (SURUM)'
         required: true
-        default: '22'
+        default: '23'
       release:
         description: 'İmzalı release derle (repodaki borsam/imza anahtarı; KEYSTORE_B64 secretları varsa öncelikli)'
         type: boolean
@@ -89,7 +89,7 @@ jobs:
       - name: Gradle APK derle (debug/release)
         working-directory: borsam/android
         env:
-          SURUM: ${{ inputs.surum || '22' }}
+          SURUM: ${{ inputs.surum || '23' }}
           RELEASE_BUILD: ${{ inputs.release }}
         run: |
           chmod +x gradlew
@@ -117,7 +117,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: gradle-log-surum${{ inputs.surum || '22' }}
+          name: gradle-log-surum${{ inputs.surum || '23' }}
           path: gradle.log
           if-no-files-found: ignore
 
@@ -128,6 +128,6 @@ jobs:
       - name: APK artifact yükle
         uses: actions/upload-artifact@v4
         with:
-          name: borsam-apk-surum${{ inputs.surum || '22' }}
+          name: borsam-apk-surum${{ inputs.surum || '23' }}
           path: ${{ inputs.release && 'borsam/android/app/build/outputs/apk/release/app-release.apk' || 'borsam/android/app/build/outputs/apk/debug/app-debug.apk' }}
           if-no-files-found: error
