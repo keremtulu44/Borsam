@@ -2738,8 +2738,12 @@ function renderOpportunityCards(picks, rowsByCode, summary = '', meta = '') {
         className: 'pick-cta',
         textContent: 'Grafiği Aç & Çiz →',
         onclick: async () => {
-          await openAsset(row.id, { switchToChart: true });
-          submit(`${row.code} destek ve direnç çiz`);
+          try {
+            await openAsset(row.id, { switchToChart: true });
+            await submit(`${row.code} destek ve direnç çiz`);
+          } catch (error) {
+            showToast('Grafik açılamadı', error?.message || String(error));
+          }
         },
       })));
   }
@@ -4336,7 +4340,7 @@ async function showIndicators() {
   } catch { /* ajan bölümü kritik değil */ }
   show('İndikatörler', ...body);
 }
-$('btn-ind').onclick = showIndicators;
+$('btn-ind').onclick = () => showIndicators().catch((error) => showToast('İndikatörler açılamadı', error?.message || String(error)));
 $('btn-draw').onclick = showDraw;
 
 // ---------- Alarmlar ----------
@@ -4418,8 +4422,16 @@ function showAlarms(presetId = assetId()) {
         type: 'button', className: 'btn sm', textContent: 'Görüldü işaretle',
         onclick: async () => {
           ackBtn.disabled = true;
-          if (await restAlarmAck(cfg)) showAlarms(a.id);
-          else ackBtn.disabled = false;
+          try {
+            if (await restAlarmAck(cfg)) showAlarms(a.id);
+            else {
+              ackBtn.disabled = false;
+              showToast('Alarm onayı başarısız', 'Sunucu onay isteğini kabul etmedi.');
+            }
+          } catch (error) {
+            ackBtn.disabled = false;
+            showToast('Alarm onayı başarısız', error?.message || String(error));
+          }
         },
       });
       cloudBox.replaceChildren(

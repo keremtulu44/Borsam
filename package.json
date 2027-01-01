@@ -1,9 +1,9 @@
 {
   "name": "borsam-mcp-worker",
-  "version": "7.9.2",
+  "version": "7.9.3",
   "private": true,
   "type": "module",
-  "description": "Borsam v7.9.2 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object Telefon Relay + REST + AI Kullanım Kılavuzu)",
+  "description": "Borsam v7.9.3 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object Telefon Relay + REST + AI Kullanım Kılavuzu)",
   "scripts": {
     "dev": "wrangler dev",
     "build": "npm test",

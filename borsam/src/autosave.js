@@ -236,10 +236,16 @@ export function createAutoSave({
 
 function resolveTimers({ setIntervalFn, clearIntervalFn, setTimeoutFn, clearTimeoutFn }) {
   const hasGlobal = typeof setInterval === 'function' && typeof setTimeout === 'function';
+  // Native tarayıcı zamanlayıcıları window/globalThis alıcısı ister. Bunları
+  // timers nesnesinin bir metodu gibi `timers.setIntervalFn(...)` şeklinde
+  // çağırmak Chromium'da "Illegal invocation" hatasına ve açılışın durmasına
+  // yol açar. Hem varsayılan hem enjekte edilen fonksiyonları aynı bağlamla
+  // bağlamak, start/mark/stop yollarının tarayıcıda da güvenli olmasını sağlar.
+  const bindTimer = (fn) => (typeof fn === 'function' ? fn.bind(globalThis) : null);
   return {
-    setIntervalFn: setIntervalFn ?? (hasGlobal ? setInterval : null),
-    clearIntervalFn: clearIntervalFn ?? (hasGlobal ? clearInterval : null),
-    setTimeoutFn: setTimeoutFn ?? (hasGlobal ? setTimeout : null),
-    clearTimeoutFn: clearTimeoutFn ?? (hasGlobal ? clearTimeout : null),
+    setIntervalFn: bindTimer(setIntervalFn ?? (hasGlobal ? setInterval : null)),
+    clearIntervalFn: bindTimer(clearIntervalFn ?? (hasGlobal ? clearInterval : null)),
+    setTimeoutFn: bindTimer(setTimeoutFn ?? (hasGlobal ? setTimeout : null)),
+    clearTimeoutFn: bindTimer(clearTimeoutFn ?? (hasGlobal ? clearTimeout : null)),
   };
 }
