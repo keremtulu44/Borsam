@@ -152,6 +152,133 @@ const prevTape = new Map();
 const lastBigNotified = {};
 const sparkCache = new Map();
 const tapeQuotes = new Map();
+
+// --- Spark anlık görüntüsü (kalıcı stale-while-revalidate) ---
+// Önceki oturumun son 30 günlük mumu; açılışta satırlar ağ beklemeden boyanır,
+// taze veri gelince sessizce değişir. Sayılar her zaman canlı kotasyondandır.
+const sparkSnap = new Map(); // id -> { at, bars:[{time,open,high,low,close}] }
+const SPARK_SNAP_MAX = 150;
+const SPARK_SNAP_TTL = 7 * 24 * 3600 * 1000;
+try {
+  const raw = JSON.parse(localStorage.getItem('borsam.sparkSnap.v1') || 'null');
+  if (Array.isArray(raw?.entries)) {
+    for (const [id, at, bars] of raw.entries) {
+      if (typeof id === 'string' && Array.isArray(bars) && bars.length && Date.now() - at < SPARK_SNAP_TTL) {
+        sparkSnap.set(id, { at, bars });
+      }
+    }
+  }
+} catch { /* depolama yok veya bozuk kayıt */ }
+let snapPersistTimer = null;
+function persistSparkSnap() {
+  if (snapPersistTimer) return;
+  snapPersistTimer = setTimeout(() => {
+    snapPersistTimer = null;
+    try {
+      const entries = [...sparkSnap.entries()].map(([id, v]) => [id, v.at, v.bars]);
+      localStorage.setItem('borsam.sparkSnap.v1', JSON.stringify({ v: 1, entries }));
+    } catch { /* kota dolu: anlık görüntü yazımı atlanır */ }
+  }, 800);
+}
+function rememberSpark(id, bars) {
+  if (!id || !bars?.length) return;
+  sparkCache.set(id, { at: Date.now(), bars });
+  while (sparkCache.size > 240) sparkCache.delete(sparkCache.keys().next().value);
+  sparkSnap.set(id, {
+    at: Date.now(),
+    bars: bars.slice(-30).map((b) => ({ time: b.time ?? b.t ?? 0, open: b.open, high: b.high, low: b.low, close: b.close })),
+  });
+  while (sparkSnap.size > SPARK_SNAP_MAX) sparkSnap.delete(sparkSnap.keys().next().value);
+  persistSparkSnap();
+}
+const snapshotBars = (id) => sparkSnap.get(id)?.bars ?? null;
+function pruneMap(map, max, keep) {
+  while (map.size > max && map.size > keep) map.delete(map.keys().next().value);
+}
+
+// --- Satır işleri görünürlükle ertelenir ---
+// Büyük takip listesinde açılışta tüm satırların kota+mum isteği çıkarması yerine
+// yalnızca görüntü alanına yakın satırlar ağa çıkar; kalanlar kaydırdıkça dolar.
+const rowJobs = new Map(); // el -> run
+let rowJobFired = false;
+const rowJobObserver = typeof IntersectionObserver !== 'undefined'
+  ? new IntersectionObserver((entries) => {
+      for (const en of entries) {
+        if (!en.isIntersecting) continue;
+        rowJobFired = true;
+        const job = rowJobs.get(en.target);
+        if (job) { rowJobs.delete(en.target); try { job(); } catch { /* yoksay */ } }
+      }
+    }, { rootMargin: '700px 0px' })
+  : null;
+let rowJobFlushTimer = null;
+let rowScrollArmed = false;
+let rowScrollRaf = 0;
+function pageTopOf(el) {
+  let y = 0;
+  let n = el;
+  while (n) { y += n.offsetTop || 0; n = n.offsetParent; }
+  return y;
+}
+// content-visibility ile atlanan öğelerin rect'i 0 döner; yakınlık offset zinciriyle ölçülür.
+function rowNearViewport(el, margin = 500) {
+  if (!el?.isConnected) return false;
+  const scroller = el.closest?.('.view-scroll') || el.closest?.('#sheet-body');
+  if (!scroller) {
+    const r = el.getBoundingClientRect();
+    return r.bottom > -margin && r.top < (globalThis.innerHeight || 0) + margin;
+  }
+  const top = pageTopOf(el);
+  const sTop = pageTopOf(scroller) + scroller.scrollTop;
+  const h = el.offsetHeight || 58;
+  return top + h > sTop - margin && top < sTop + scroller.clientHeight + margin;
+}
+function sweepRowJobs() {
+  rowScrollRaf = 0;
+  let ran = 0;
+  // Kayıt sırası DOM sırasıdır: ilk uzak öğeden sonrakiler de uzaktadır; önden tara, kare başına en fazla 3 iş çalıştır.
+  for (const [target, job] of rowJobs) {
+    if (!target.isConnected) { rowJobs.delete(target); rowJobObserver?.unobserve(target); continue; }
+    if (ran >= 2) break;
+    if (!rowNearViewport(target)) break;
+    rowJobs.delete(target);
+    rowJobObserver?.unobserve(target);
+    try { job(); } catch { /* yoksay */ }
+    ran++;
+  }
+  if (rowJobs.size && ran >= 2 && !rowScrollRaf) {
+    rowScrollRaf = globalThis.requestAnimationFrame?.(sweepRowJobs) ?? 0;
+  } else if (!rowJobs.size && rowScrollArmed) {
+    globalThis.removeEventListener?.('scroll', onRowScroll, true);
+    rowScrollArmed = false;
+  }
+}
+function onRowScroll() {
+  if (!rowScrollRaf && globalThis.requestAnimationFrame) rowScrollRaf = globalThis.requestAnimationFrame(sweepRowJobs);
+}
+function armRowScrollCheck() {
+  if (rowScrollArmed || !rowJobs.size) return;
+  rowScrollArmed = true;
+  // Kaydırma iç kapsayıcıda (.view-scroll) olur; capture fazı olayını pencereden de yakalar.
+  globalThis.addEventListener?.('scroll', onRowScroll, { passive: true, capture: true });
+}
+function deferRowJob(el, run) {
+  if (!el || typeof run !== 'function') return;
+  if (!rowJobObserver) { run(); return; }
+  rowJobs.set(el, run);
+  rowJobObserver.observe(el);
+  armRowScrollCheck();
+  if (!rowJobFlushTimer) {
+    rowJobFlushTimer = setTimeout(() => {
+      rowJobFlushTimer = null;
+      // Güvenlik ağı: yalnızca görüntüye yakın işleri çalıştır; uzaklar IO/kaydırma süpürmesinde kalır.
+      for (const [target, job] of [...rowJobs]) {
+        if (!target.isConnected) { rowJobs.delete(target); rowJobObserver.unobserve(target); continue; }
+        if (rowNearViewport(target, 900)) { rowJobs.delete(target); rowJobObserver.unobserve(target); try { job(); } catch { /* yoksay */ } }
+      }
+    }, 3000);
+  }
+}
 let previewProxyAvailable = null;
 
 // Görünüm durumu: 'home' | 'markets' | 'ai' | 'chart'
@@ -1337,6 +1464,7 @@ async function ensureChart(targetId = activeAssetId) {
       symbol: activeAssetId,
       timeframe: { D: '1D', M: '1M' }[tf()] ?? tf(),
       bars: 500,
+      maxDevicePixelRatio: 2.5,
       live: true,
       theme: settings.theme,
       locale: 'tr',
@@ -1767,17 +1895,28 @@ function makeWatchRow(a, { live = true } = {}) {
   };
   if (tapeQuotes.has(a.id)) paintRow(tapeQuotes.get(a.id));
   if (live) {
-    quoteAsset(a.id).then((q) => { tapeQuotes.set(a.id, q); paintRow(q); }).catch(() => { if (priceEl.textContent === '…') { priceEl.textContent = '–'; priceEl.classList.remove('pending'); } });
+    if (!tapeQuotes.has(a.id)) {
+      deferRowJob(row, () => {
+        if (!row.isConnected) return;
+        quoteAsset(a.id).then((q) => { tapeQuotes.set(a.id, q); paintRow(q); }).catch(() => { if (priceEl.textContent === '…') { priceEl.textContent = '–'; priceEl.classList.remove('pending'); } });
+      });
+    }
     const cached = sparkCache.get(a.id);
     if (cached && Date.now() - cached.at < 300_000) {
       const s = makeCandleSparkSvg(cached.bars);
       if (s) spark.replaceChildren(s);
     } else {
-      barsOf(a.id, 'D', 30).then((bs) => {
-        sparkCache.set(a.id, { at: Date.now(), bars: bs });
-        const s = makeCandleSparkSvg(bs);
-        if (s) spark.replaceChildren(s);
-      }).catch(() => {});
+      deferRowJob(spark, () => {
+        if (!spark.isConnected) return;
+        const snap = snapshotBars(a.id);
+        if (snap) { const s0 = makeCandleSparkSvg(snap); if (s0) spark.replaceChildren(s0); }
+        barsOf(a.id, 'D', 30).then((bs) => {
+          rememberSpark(a.id, bs);
+          if (!spark.isConnected) return;
+          const s = makeCandleSparkSvg(bs);
+          if (s) spark.replaceChildren(s);
+        }).catch(() => {});
+      });
     }
   }
   return row;
@@ -1863,8 +2002,9 @@ function paintPulseSparks() {
   for (const [id, row] of pulseEls) {
     if (row.spark.childElementCount) continue;
     const cached = sparkCache.get(id);
-    if (!cached || Date.now() - cached.at >= 300_000) continue;
-    const s = makeSparkSvg(cached.bars);
+    const bars = cached && Date.now() - cached.at < 300_000 ? cached.bars : snapshotBars(id);
+    if (!bars?.length) continue;
+    const s = makeSparkSvg(bars);
     if (s) row.spark.replaceChildren(s);
   }
 }
@@ -1956,26 +2096,31 @@ async function paintHero() {
     chgEl.className = `hero-chg ${q.change < 0 ? 'down' : 'up'}`;
   }
   box.hidden = false;
+  const paintBars = (bars) => {
+    if (!bars?.length) return false;
+    const last = bars.at(-1);
+    const key = `${bars.length}:${last.close}:${last.high}:${last.low}`;
+    if (key !== heroSparkKey) {
+      heroSparkKey = key;
+      const svgEl = makeSparkSvg(bars);
+      if (svgEl) $('hero-spark').replaceChildren(svgEl);
+    }
+    $('hero-lo').textContent = `Düşük ${fmtPrice(last.low, a)}`;
+    $('hero-hi').textContent = `Yüksek ${fmtPrice(last.high, a)}`;
+    return true;
+  };
   let cached = sparkCache.get(HERO_ID);
+  let painted = false;
   if (!cached || Date.now() - cached.at >= 300_000) {
+    painted = paintBars(snapshotBars(HERO_ID));
     try {
       const bs = await barsOf(HERO_ID, 'D', 60);
-      sparkCache.set(HERO_ID, { at: Date.now(), bars: bs });
+      rememberSpark(HERO_ID, bs);
       cached = sparkCache.get(HERO_ID);
     } catch { /* sessiz */ }
   }
-  const bs = cached?.bars;
-  box.classList.toggle('no-data', !bs?.length);
-  if (!bs?.length) return;
-  const last = bs.at(-1);
-  const key = `${bs.length}:${last.close}:${last.high}:${last.low}`;
-  if (key !== heroSparkKey) {
-    heroSparkKey = key;
-    const svgEl = makeSparkSvg(bs);
-    if (svgEl) $('hero-spark').replaceChildren(svgEl);
-  }
-  $('hero-lo').textContent = `Düşük ${fmtPrice(last.low, a)}`;
-  $('hero-hi').textContent = `Yüksek ${fmtPrice(last.high, a)}`;
+  painted = paintBars(cached?.bars) || painted;
+  box.classList.toggle('no-data', !painted);
 }
 $('hero-open').onclick = () => openAsset(HERO_ID, { switchToChart: true }).catch((e) => showToast('Hata', e.message));
 
@@ -1993,6 +2138,7 @@ function renderHome() {
     return;
   }
   wl.replaceChildren(...watch.map((id) => findAsset(id)).filter(Boolean).map((a) => makeWatchRow(a, { live: true })));
+  sweepRowJobs();
 }
 
 $('home-search-btn').onclick = () => {
@@ -2678,6 +2824,7 @@ async function refreshTape() {
   if (currentView === 'home') { renderPulse(); renderResumeCard(); }
   paintPulseSparks();
   if (currentView === 'home') paintHero().catch(() => {});
+  pruneMap(tapeQuotes, 512, 256);
 
   try {
     const curr = Object.fromEntries(TAPE.map((id) => [id, tapeQuotes.get(id) ?? {}]));
@@ -2688,6 +2835,7 @@ async function refreshTape() {
       showToast('Hızlı hareket', `${a?.name ?? mv.assetId}: ${pct(mv.from)} → ${pct(mv.to)}`);
     }
     for (const [id, q] of Object.entries(curr)) if (q?.change != null) prevTape.set(id, q);
+    pruneMap(prevTape, 512, 256);
   } catch { /* sessiz */ }
 }
 
@@ -5499,6 +5647,27 @@ goView('home');
 if (settings.autoScan !== false) {
   ensureMarketsScan().catch((error) => showToast('Tarama başlatılamadı', error?.message || String(error)));
 }
+// Yakalanmamış hatalar sessizce kaybolmaz: konsola yazılır, kullanıcıya ölçülü toast.
+function installGlobalErrorReporter() {
+  let lastToastAt = 0;
+  let shownInWindow = 0;
+  let windowStart = 0;
+  const report = (what, err) => {
+    console.error(`[borsam] ${what}:`, err);
+    const now = Date.now();
+    if (now - windowStart > 60_000) { windowStart = now; shownInWindow = 0; }
+    if (shownInWindow >= 3 || now - lastToastAt < 10_000) return;
+    lastToastAt = now;
+    shownInWindow++;
+    try { showToast('Beklenmeyen bir hata oluştu', 'İşlem tamamlanamadı; tekrar deneyin.'); } catch { /* yoksay */ }
+  };
+  globalThis.addEventListener?.('error', (e) => {
+    if (e?.target && e.target !== globalThis) return;
+    report('yakalanmamış hata', e?.error || e?.message);
+  });
+  globalThis.addEventListener?.('unhandledrejection', (e) => report('yakalanmamış promise reddi', e?.reason));
+}
+installGlobalErrorReporter();
 refreshTape();
 refreshAiStatus();
 if (settings.mcp?.autoStart && settings.mcp?.url && settings.mcp?.token) {
@@ -5508,6 +5677,10 @@ if (settings.mcp?.autoStart && settings.mcp?.url && settings.mcp?.token) {
 // REST yapılandırılmadıysa sıfır istek (açılışta sıfır istek ilkesi korunur).
 applyDataChain();
 if (cfgFrom(settings)) setTimeout(() => { refreshRemoteInfo(); }, 1200);
+// Vela parçaları ilk grafik açılışından önce idle'da ısıtılır (veri tasarrufu açıksa atlanır).
+if ('requestIdleCallback' in globalThis && !globalThis.navigator?.connection?.saveData) {
+  requestIdleCallback(() => { loadVela().catch(() => {}); }, { timeout: 6000 });
+}
 setInterval(() => { if (!document.hidden) refreshTape(); }, 60_000);
 setInterval(() => { if (!document.hidden && currentView === 'chart' && hasChart()) header(); }, 30_000);
 

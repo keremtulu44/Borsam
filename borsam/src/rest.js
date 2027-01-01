@@ -106,7 +106,10 @@ export async function restCandles(cfg, assetId, tf = 'D', limit = 500) {
   const d = dataOf(body);
   const bars = Array.isArray(d?.candles) ? d.candles : null;
   if (!bars?.length) throw restError(body?.error?.message ?? `Worker mumları boş döndü (${status})`, body);
-  if (respEtag) etagCache.set(key, respEtag);
+  if (respEtag) {
+    etagCache.set(key, respEtag);
+    while (etagCache.size > 512) etagCache.delete(etagCache.keys().next().value);
+  }
   return { bars, etag: respEtag, notModified: false };
 }
 

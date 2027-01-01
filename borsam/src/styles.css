@@ -488,9 +488,11 @@ svg {
 .wrow {
   display: flex; align-items: center; gap: 8px;
   min-height: 58px; padding: 8px 6px 8px 10px;
+  content-visibility: auto; contain-intrinsic-size: auto 58px;
   border-bottom: 1px solid var(--line);
   transition: background var(--dur) var(--ease);
 }
+.radar-row { contain-intrinsic-size: auto 110px; }
 .wrow:first-child { border-top: 1px solid var(--line); }
 .wrow:hover { background: var(--surface); }
 .wrow-main {

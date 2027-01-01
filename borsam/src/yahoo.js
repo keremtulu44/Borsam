@@ -188,9 +188,13 @@ const quoteCache = new Map(); // assetId -> son başarılı kota
 function rememberBars(key, data) {
   if (!data?.length) return;
   barsCache.set(key, data);
-  if (barsCache.size > 240) barsCache.delete(barsCache.keys().next().value);
+  if (barsCache.size > 160) barsCache.delete(barsCache.keys().next().value);
 }
-function rememberQuote(id, q) { if (q?.price != null) quoteCache.set(id, q); }
+function rememberQuote(id, q) {
+  if (q?.price == null) return;
+  quoteCache.set(id, q);
+  while (quoteCache.size > 512) quoteCache.delete(quoteCache.keys().next().value);
+}
 const sliceLimit = (data, limit) => (limit && data.length > limit ? data.slice(-limit) : data);
 
 /** Varlığın TradingView sembolü (bilinmiyorsa null → TV adımı atlanır). */

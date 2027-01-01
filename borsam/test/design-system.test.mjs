@@ -352,3 +352,18 @@ test('Veri akışı: nabız kartları ek ağ isteği başlatmaz, önbelleği yen
 test('DOM: açılış ve testler boyunca yakalanmamış hata yok', () => {
   assert.deepEqual(rejections.map((e) => String(e?.message || e).slice(0, 80)), []);
 });
+
+/* ==========================================================================
+   7) PERFORMANS — açılış istek disiplini, cache sınırları, hata yüzeyi
+   ========================================================================== */
+test('Performans: satır işleri ertelenir, spark anlık görüntüsü ve cache sınırları var', () => {
+  assert.match(MAIN, /function deferRowJob\(/, 'satır işi erteleme yok');
+  assert.match(MAIN, /new IntersectionObserver/, 'görünürlük gözlemcisi yok');
+  assert.match(MAIN, /borsam\.sparkSnap\.v1/, 'kalıcı spark anlık görüntüsü yok');
+  assert.match(MAIN, /function rememberSpark\(/, 'sınırlı spark kaydı yok');
+  assert.match(MAIN, /maxDevicePixelRatio: 2\.5/, 'Vela DPR sınırı yok');
+  assert.match(MAIN, /requestIdleCallback/, 'Vela idle ısınması yok');
+  assert.match(MAIN, /unhandledrejection/, 'global hata bildirimi yok');
+  assert.match(read('../src/yahoo.js'), /barsCache\.size > 160/, 'barsCache sınırı gevşetilmiş');
+  assert.match(CSS, /\.wrow \{[^}]*content-visibility: auto/, 'satır content-visibility yok');
+});
