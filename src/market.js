@@ -86,6 +86,39 @@ function bucketGlobal(t, tf) {
 }
 
 const cents = (x) => (x == null ? null : Math.round(x * 100) / 100);
+/**
+ * DENETİM 2027-01-01 (W12): enjekte edilen veri kaynağının sözleşmesi belirsizdi.
+ * `FETCH_FN` testlerinde herkes `Response` dönüyor (`Response.json(...)`), ama
+ * `getBars` çözümlenmiş JSON bekliyordu → `toBars(Response)` boş dizi veriyor ve
+ * araç bunu `ok:true` + 0 bar ile "başarılı" sayıyordu. Yani stub'lı testler veri
+ * yolunu hiç çalıştırmıyordu (gerçek bir yanılma). Artık iki biçim de desteklenir
+ * ve durum kodu/anlaşma hatası sessizce yutulmaz.
+ */
+async function resolveGrabbed(raw) {
+  let json = raw;
+  if (raw && typeof raw === 'object' && typeof raw.json === 'function' && typeof raw.status === 'number') {
+    if (!raw.ok) {
+      const err = new Error(`Veri kaynağı HTTP ${raw.status} döndü.`);
+      err.code = 'data_unavailable';
+      throw err;
+    }
+    try { json = await raw.json(); } catch {
+      const err = new Error('Veri kaynağı yanıtı çözümlenemedi (JSON bekleniyordu).');
+      err.code = 'data_unavailable';
+      throw err;
+    }
+  }
+  // Yahoo 200 + `chart.error` gönderebilir (kota/bilinmeyen sembol) — bu "boş veri" değildir, hatadır.
+  const chartError = json?.chart?.error;
+  if (chartError && (typeof chartError === 'string' ? chartError.trim() : true)) {
+    const detail = typeof chartError === 'string' ? chartError : (chartError.description || chartError.code || 'chart_error');
+    const err = new Error(`Veri kaynağı hata bildirdi: ${detail}`);
+    err.code = 'data_unavailable';
+    throw err;
+  }
+  return json;
+}
+
 function toBars(json, tf, isBist) {
   const r = json?.chart?.result?.[0], q = r?.indicators?.quote?.[0];
   if (!r?.timestamp || !q) return [];
@@ -285,13 +318,15 @@ export async function getBars(query, tf = 'D', limit = 180, { phoneCall = null, 
   const mkPath = (sym) => `/v8/finance/chart/${encodeURIComponent(sym)}?interval=${interval}&period1=${Math.floor(from / 1000)}&period2=${Math.ceil(to / 1000)}&includePrePost=false`;
   const state = { via: null };
   const grab = fetchFn ?? ((p) => fetchYahooJson(p, phoneCall, state));
+  // Enjekte edilen kaynak Response dönebilir; sözleşmeyi tek noktada düzleştiriyoruz (W12).
+  const grabJson = async (p) => resolveGrabbed(await grab(p));
 
   let bars = [];
   if (asset.synthetic === 'gram') {
-    const [ons, fx] = await Promise.all([grab(mkPath('GC=F')), grab(mkPath('USDTRY=X'))]);
+    const [ons, fx] = await Promise.all([grabJson(mkPath('GC=F')), grabJson(mkPath('USDTRY=X'))]);
     bars = gramFrom(toBars(ons, f, false), toBars(fx, f, false));
   } else {
-    const json = await grab(mkPath(asset.yahoo));
+    const json = await grabJson(mkPath(asset.yahoo));
     bars = toBars(json, f, asset.market === 'BIST');
   }
   const inWindow = hasWindow

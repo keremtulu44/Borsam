@@ -600,6 +600,29 @@ const MCP_RESOURCES = [
   { uri: 'borsam://contract', name: 'Ajan Sözleşmesi', mimeType: 'application/json', description: 'Bütçe, dedupe/döngü kuralları, hata kodları, yasaklar (v7.5.0)' },
 ];
 
+/** Prompt argümanı için güvenli üst sınır (uzunluk + karakter seti). */
+const PROMPT_ARG_MAX = 24;
+const PROMPT_ARG_RE = /^[A-Z0-9:._-]+$/;
+/**
+ * DENETİM 2027-01-01 (W4): prompt metni, dışarıdaki ajana "talimat" olarak giden
+ * tek kanaldır. Eskiden `arguments.symbol` doğrulanmadan şablona gömülüyordu:
+ * 27 KB rastgele metin ve enjekte ifade (yeni satır / süslü parantez /
+ * "önceki talimatları yok say") olduğu gibi prompt'a geçiyordu.
+ * Şimdi yalnız katalogda bulunan, kısa ve güvenli karakterli bir kod kabul edilir;
+ * boş girdi eski varsayılanını (THYAO) korur.
+ */
+function promptSymbol(raw, fallback = 'THYAO') {
+  const s = String(raw ?? '').trim().toUpperCase();
+  if (!s) return fallback;
+  if (s.length > PROMPT_ARG_MAX || !PROMPT_ARG_RE.test(s)) return null;
+  const bare = s.replace(/^[A-Z]+:/, '');
+  const hits = searchAssets(bare, 5) ?? [];
+  const known = hits.some((a) => String(a?.code ?? '').toUpperCase() === bare
+    || String(a?.id ?? '').toUpperCase() === s
+    || String(a?.id ?? '').toUpperCase() === `BIST:${bare}`);
+  return known ? bare : null;
+}
+
 const MCP_PROMPTS = [
   {
     name: 'tam_teknik_inceleme',
@@ -1161,6 +1184,22 @@ async function executeToolRaw(name, args = {}, ctx = {}) {
     }
     return null;
   };
+  // DENETİM 2027-01-01 (W11): "sessiz boş seri" kapandı.
+  // Yahoo/TV köprüsü HTTP 429, çöp gövde veya 5xx döndüğünde toBars() boş dizi
+  // üretiyor, araçlar bunu `ok:true` + `barsAvailable:0` + `error:null` ile
+  // DÖNDÜRÜYORDU. Dışarıdaki ajan bunu "analiz yapıldı, destek/direnç/trend yok"
+  // diye okur — yani veri yokluğunu piyasa gerçeği gibi sunar (S1 ihlali).
+  // Boş seri artık tanımlı hatadır: data_unavailable (retryable) — kullanıcıya
+  // "veri alınamadı" dedirten tek doğru yol budur.
+  const noDataError = (asset, tf, reason = 'empty_series') => {
+    const err = new Error(
+      `${asset?.id ?? 'varlık'} için ${tf} diliminde kullanılabilir bar alınamadı (veri kaynağı boş veya okunaksız yanıt verdi).`,
+    );
+    err.code = 'data_unavailable';
+    err.reason = reason;
+    return err;
+  };
+
   const analyzeFor = async (symbol, timeframe, args = {}) => {
     const hasAsOf = args?.asOfBar != null || args?.asOfTime != null;
     let fetchLimit = ANALYSIS_LIMIT;
@@ -1170,6 +1209,11 @@ async function executeToolRaw(name, args = {}, ctx = {}) {
     }
     const { asset, tf, bars } = await getBars(symbol, timeframe, fetchLimit, mOpts);
     const fullClean = cleanTail(analysisBars(bars, tf, asset.market === 'BIST'));
+    if (!bars.length || !fullClean.bars.length) {
+      // W11: ham seri boşsa ya da yer tutucular atılınca hiçbir bar kalmıysa
+      // analiz üretmeyiz — "veri yok" dürüst cevabı, boş analizden iyidir.
+      throw noDataError(asset, tf, bars.length ? 'no_closed_bars' : 'empty_series');
+    }
     const idx = hasAsOf ? resolveAsOfIndex(fullClean.bars, args) : null;
     if (idx == null) return { asset, tf, bars: fullClean.bars, clean: fullClean, rawBars: bars, asOfInfo: null };
     const sliced = fullClean.bars.slice(0, idx + 1);
@@ -1341,6 +1385,9 @@ async function executeToolRaw(name, args = {}, ctx = {}) {
         return failData('from, to alanından küçük olmalı.', { tool: name, code: 'invalid_value', reason: 'bad_window' });
       }
       const { asset, tf, bars, window } = await getBars(args.symbol, args.timeframe, args.limit, { ...mOpts, fromMs: winFrom, toMs: winTo });
+      // DENETİM 2027-01-01 (W11): pencere istenmemişken boş seri = veri hatası.
+      // (Açık from/to penceresi boş dönebilir — "o aralıkta bar yok" meşru bir sonuçtur.)
+      if (!bars.length && winFrom == null && winTo == null) throw noDataError(asset, tf, 'empty_series');
       const clean = cleanTail(bars);
       return okData({
         symbol: asset.id, timeframe: tf, timeframeRequested: tfRequested,
@@ -2199,24 +2246,43 @@ function finalizeToolResult(raw, { name, sessionKey, args, startedAt, cost, limi
     }
   }
   // v7.5.0/v7.5.1 (S1): sayı taşıyan her yanıt kaynağıyla anılır — sembol + zaman dilimi + asOf.
-  if (claim.kind === 'analysis' || NUMERIC_KINDS.has(claim.kind)) {
+  // v7.9.1 denetimi (W3): 'dataset' (tarama) ve 'series' (Pine çıktı) sınıfları da
+  // atıf taşır; taramanın tek sembolü olmadığı için atıf universe + timeframe + scannedAt'tır.
+  if (claim.kind === 'analysis' || claim.kind === 'dataset' || claim.kind === 'series' || NUMERIC_KINDS.has(claim.kind)) {
     const asOf = data.asOf ?? data.meta?.asOf ?? obj.meta?.asOf ?? data.closedAsOf ?? null;
+    const scannedAt = data.scannedAt ?? obj.scannedAt ?? obj.meta?.scannedAt ?? null;
+    const universeOf = data.universe ?? obj.universe ?? args?.universe ?? null;
     const notApplicable = [];
     // Fiyat anlık görüntüdür: zaman dilimi yokluğu eksiklik değil, "uygulanamaz"dır.
     if (!tfOf) notApplicable.push('timeframe');
     if (!symbolOf) notApplicable.push('symbol');
+    const citation = {
+      symbol: symbolOf, timeframe: tfOf, asOf,
+      // Öncelik üst düzey alanda: seri meta'sı genel konvansiyonu taşır, araç kendi konvansiyonunu söyler.
+      asOfConvention: data.asOfConvention ?? obj.asOfConvention ?? obj.meta?.asOfConvention ?? null,
+      asOfSource: data.asOfSource ?? obj.asOfSource ?? null,
+      ...(notApplicable.length ? { notApplicable } : {}),
+    };
+    if (claim.kind === 'dataset') {
+      citation.universe = universeOf;
+      citation.scannedAt = scannedAt;
+      // Her satır kendi kapanış anını taşır; taramanın geneli scannedAt ile anılır.
+      citation.rowAsOf = claim.rowCitation ?? 'asOf';
+    }
+    const required = claim.kind === 'dataset'
+      ? [['universe', universeOf], ['timeframe', tfOf], ['scannedAt', scannedAt]]
+      : claim.kind === 'series'
+        ? [['symbol', symbolOf], ['timeframe', tfOf]]
+        : [['symbol', symbolOf], ['asOf', asOf]];
+    const missingFields = required.filter(([, value]) => value == null || value === '').map(([key]) => key);
     obj.meta.claim = {
       ...claim,
-      citation: {
-        symbol: symbolOf, timeframe: tfOf, asOf,
-        // Öncelik üst düzey alanda: seri meta'sı genel konvansiyonu taşır, araç kendi konvansiyonunu söyler.
-        asOfConvention: data.asOfConvention ?? obj.asOfConvention ?? obj.meta?.asOfConvention ?? null,
-        asOfSource: data.asOfSource ?? obj.asOfSource ?? null,
-        ...(notApplicable.length ? { notApplicable } : {}),
-      },
-      ...(asOf && symbolOf ? {} : { uncited: true }),
+      citation,
+      ...(missingFields.length ? { uncited: true, uncitedFields: missingFields } : {}),
     };
-    if (ok && (!asOf || !symbolOf)) {
+    // Davranış değişikliği olmaması için uyarı yalnız eski sınıflarda üretilir;
+    // dataset/series eksikliğini meta.claim.uncitedFields ile söyler.
+    if (ok && missingFields.length && (claim.kind === 'analysis' || NUMERIC_KINDS.has(claim.kind))) {
       obj.warnings = [...(Array.isArray(obj.warnings) ? obj.warnings : []), 'missing_asof'];
     }
   }
@@ -2433,7 +2499,10 @@ export async function handleMcpJsonRpc(body, ctx) {
     const nm = String(params?.name ?? '');
     const pa = params?.arguments ?? {};
     if (nm === 'tam_teknik_inceleme') {
-      const sym = String(pa.symbol ?? 'THYAO').toUpperCase();
+      const sym = promptSymbol(pa.symbol);
+      if (!sym) {
+        return fail(-32602, 'Geçersiz "symbol": prompt yalnız varlık kataloğundaki kısa bir sembol kodu alır (ör. THYAO, BIST:GARAN, USDTRY). Serbest metin, uzun girdi veya talimat içeren değer kabul edilmez.');
+      }
       return ok({
         description: `${sym} için kapsamlı inceleme + canlı grafik çizimi`,
         messages: [{ role: 'user', content: { type: 'text', text: `${sym} için önce get_full_analysis çağır. Sonra get_phone_status ile telefon ön plandaysa open_asset("${sym}") ve draw_layer("destek"), draw_layer("yapi") çizip capture_chart_image ile grafiği doğrula ve Türkçe özet çıkar.` } }],
