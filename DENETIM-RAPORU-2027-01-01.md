@@ -171,16 +171,18 @@ belgelerde aynı parmak izi yazıyor.
   “Son görülen imza” sorusunun yanıtı buydu: yedek dosyası yanıltıcı, gerçek ölçüt kurulu
   APK'nın imza bloğu. Eski yedek tarihsel kayıt olarak bırakıldı (silinmedi); güncel
   yedekleme gerektiğinde **yeni dosya olarak** eklenmeli, eskisi üzerine yazılmamalı.
-- Build 23 imzalı APK: koşu `53163093702` · artifact `borsam-v23-release-apk` **5,04 MB** ·
-  artifact özeti `sha256:a0a2e917f4b790fe693fa2166be1db40178ac278af0316dd9730161513a2f711`
-  (bu, artifact paketinin özetidir; APK'nın kendi sha256/md5'i Release'teki
-  `borsam-v23.apk.sha256md5.txt` asset'indedir) · imza kapısı **yeşil**.
+- Build 23 imzalı APK: koşu `53163785822` (15 adımın tamamı **yeşil**, imza kapısı dâhil) ·
+  GitHub Release `v7.9.1` asset `borsam-v23.apk` · **5.589.468 bayt** ·
+  sha256 `07d7ff417f39589e37f1e51304a050907f4889d2d9923cb4fad82c9bf6c1358e` · md5 `06b970d222f9403c5beb176b75ac2a60` · sidecar asset `borsam-v23.apk.sha256md5.txt`.
+  Repodaki kurulu-önceki `dagitim/v7.9.0/borsam-v22.apk` (6.195.001 bayt) de aynı
+  sertifikayı taşıyor → güncelleme yolu güvenli (doğrulandı).
 
 ### 9.5 Kalan dürüst sınır
-- CI, **Release var olduğu anda** etiketi yeniden koşarsa asset'i asar; ilk koşu Release'ten
-  önce bittiği için APK yalnızca **artifact** olarak duruyor. `v7.9.1` etiketi bu commit'e
-  taşınınca ikinci koşu `borsam-v23.apk` + sağlama dosyasını Release'e ekleyecek.
+- APK'nın **kendisi** bu oturumda doğrulanamadı: imza bloğu CI adımı + `borsam/tools/apk_imza_dogrula.py`
+  yeşil, fakat dosya bytes'ı sandbox'a alınamadığı için `versionCode 23` ve manifest burada
+  okunamadı; `borsam-v23.apk` cihaza kurulmadan "çalışıyor" sayılmamalı.
 - **Telefon doğrulaması bu oturumda yapılamadı** (cihaz/adb yok): kurulum, `versionCode 23`
   kabulü, güncelleme üstüne kurulum ve A3 rozet davranışı cihazda teyit bekliyor.
-- Drive'a APK yüklemesi APK bytes'ı workspace'e gelmeden yapılamaz; zip'ler yüklendi,
-  APK için Release bağlantısı Drive'a not dosyası olarak bırakıldı.
+- Drive'a APK yüklemesi, APK bytes'ı workspace'e gelmeden yapılamaz; kaynak + worker zip'leri
+  yüklendi (`borsam-v7.9.1-kaynak.zip`, `borsam-worker-7.9.1.zip`), APK için indirme
+  bağlantısı + sağlama toplamları Drive'da bir metin dosyası olarak duruyor.

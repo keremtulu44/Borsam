@@ -115,7 +115,7 @@ Her sürümde aşağıdaki üç dosya **hem GitHub Releases** etiketine **hem Go
 | `borsam-v<version>-kaynak.zip` | Release + `dagitim/v<version>/` | Drive dosyası |
 | `borsam-worker-<version>.zip` | Release + `dagitim/v<version>/` | Drive dosyası |
 
-**v7.9.1 APK (build 23, imzalı release):** GitHub Release `v7.9.1` asset `borsam-v23.apk` · koşu `apk-release.yml` (etiket tetiklemeli) · artifact `borsam-v23-release-apk` 5,04 MB · imza sertifikası v2+v3 = kalıcı kimlik `DC:FA:74:86:…:8C:D7` (CI kapısı + `borsam/tools/apk_imzala.py` yerine `borsam/tools/apk_imza_dogrula.py` ile bağımsız doğrulandı). Sağlama toplamları Release'teki `borsam-v23.apk.sha256md5.txt` asset'indedir.
+**v7.9.1 APK (build 23, imzalı release):** GitHub Release `v7.9.1` · asset `borsam-v23.apk` · 5.589.468 bayt · sha256 `07d7ff417f39589e37f1e51304a050907f4889d2d9923cb4fad82c9bf6c1358e` · md5 `06b970d222f9403c5beb176b75ac2a60` · koşu `apk-release.yml` (etiket tetiklemeli, 15 adım yeşil) · imza sertifikası v2+v3 = kalıcı kimlik `DC:FA:74:86:…:8C:D7` (`borsam/tools/apk_imza_dogrula.py` ile CI'da ve yerelde bağımsız doğrulandı). Sağlama toplamları Release'teki `borsam-v23.apk.sha256md5.txt` asset'inde de yazılıdır.
 
 **v7.5.0 APK:** `borsam-v13.apk` · 5.279.059 bayt · sha256 `e1acc3a8a0d3366fb6659054c95b5621f3b630520fdf9901837d06f507bbb0c8` · paket `tr.borsam.app` · versionCode 13 / versionName 13.0 · v1+v2+v3 imza doğrulandı.
 

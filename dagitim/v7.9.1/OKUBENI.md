@@ -20,3 +20,12 @@ cp /indirilen/borsam-v23.apk . && bash scripts/yayinla.sh --surumle
 ```
 GitHub Release asset yüklemesi bu ortamda `uploads.github.com` kapalı olduğu için
 denenir ama başarısız olabilir; asıl kopya **git içindeki bu klasördür**.
+
+## APK (build 23) — nerede ve nasıl doğrulanır
+- İndirme: https://github.com/keremtulu44/Borsam/releases/download/v7.9.1/borsam-v23.apk
+- Boyut: 5.589.468 bayt · sha256 `07d7ff417f39589e37f1e51304a050907f4889d2d9923cb4fad82c9bf6c1358e` · md5 `06b970d222f9403c5beb176b75ac2a60`
+- İmza sertifikası (v2+v3) SHA-256: `DC:FA:74:86:D2:91:70:17:AE:B5:52:D2:C3:70:BA:7A:65:A3:B0:D3:05:FA:7C:44:C6:5F:24:4D:21:5B:8C:D7` → kurulu build 17–22 ile aynı anahtar;
+  **kaldır/kur gerekmez**, `adb install -r` veya dosya yöneticisiyle güncelleme yeterlidir.
+- Bu klasörde APK yok: derleme GitHub Actions'ta yapıldı, APK dosyası bu çalışma
+  ortamının ağ izin listesinden indirilemiyor. İndirdikten sonra yerel doğrulama:
+  `python3 borsam/tools/apk_imza_dogrula.py borsam-v23.apk --beklenen DC:FA:74:86:D2:91:70:17:AE:B5:52:D2:C3:70:BA:7A:65:A3:B0:D3:05:FA:7C:44:C6:5F:24:4D:21:5B:8C:D7`

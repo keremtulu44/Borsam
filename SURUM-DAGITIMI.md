@@ -135,3 +135,19 @@ python3 regression.py --tag fix   # canlı uçta 0 FAIL hedefi
 - Sürüm kapısı notu: `scripts/yayinla.sh` APK'yı repo kökünde arar; APK bu sandbox'a
   indirilemez (artifact/asset CDN'leri `*.blob.core.windows.net`, `objects.githubusercontent.com`
   ağ izin listesi dışında) → paket zip'leri üretilir, APK+sağlama GitHub Release'te durur.
+
+### v7.9.1 Drive dosya kimlikleri (2027-01-01 yayını)
+`scripts/yayinla.sh` içindeki sabit ID'ler v7.5.0/v13 dosyalarına işaret ediyor ve bu
+yayında **üzerlerine yazılmadı** (geri alınamaz veri kaybı olmaması için sürümlü yeni
+dosyalar açıldı):
+
+| dosya | Drive ID |
+|---|---|
+| `borsam-v7.9.1-kaynak.zip` | `1WljK-VcBjIQgbfxF9JICar4owTP3hpbU` |
+| `borsam-worker-7.9.1.zip` | `1ZVorSVkziDR-SAYt1OmnkrBTxl-Tb7TI` |
+| `borsam-v23.apk-BAGLANTI-SHA256.md` | `13TDkczhPTHI3McR6xvJ9f01kdDpN9nEm` |
+
+Kalıcı karar bekliyor: ya script'teki ID'ler bu yeni dosyalara taşınır (bundan sonra
+"üzerine yaz" davranışı) ya da her sürüm sürümlü yeni dosya olarak kalır. İkincisi
+Drive'ın `keep_revision_forever`/revizyon geçmişiyle de uyumlu; öneri: **sürümlü dosya
++ klasörde bir `SONSURUM.md`**.
