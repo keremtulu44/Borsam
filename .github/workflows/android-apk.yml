@@ -16,6 +16,12 @@ on:
     paths:
       - 'borsam/**'
       - '.github/workflows/android-apk.yml'
+  # 2027-01-01: workflow_dispatch yetkisi olmayan (Actions write) token'larda
+  # imzalı release derlemesinin tek tekrarlanabilir yolu: GitHub Release yayını.
+  # Etiket yayınlandığında aynı iş akışı imzalı release APK üretir ve artifact'e
+  # koyar; imza anahtarı repoda (borsam/imza) — parmak izi kalıcı kimlikle aynı.
+  release:
+    types: [published]
 
 jobs:
   build:
@@ -67,7 +73,7 @@ jobs:
           npx cap sync android
 
       - name: İmza anahtarını hazırla (secret varsa secret, yoksa repodaki kopya)
-        if: ${{ inputs.release }}
+        if: ${{ inputs.release || github.event_name == 'release' }}
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
           KEYSTORE_PROPS_B64: ${{ secrets.KEYSTORE_PROPS_B64 }}
@@ -90,7 +96,7 @@ jobs:
         working-directory: borsam/android
         env:
           SURUM: ${{ inputs.surum || '23' }}
-          RELEASE_BUILD: ${{ inputs.release }}
+          RELEASE_BUILD: ${{ inputs.release || github.event_name == 'release' }}
         run: |
           chmod +x gradlew
           grep -E "compileSdkVersion|targetSdkVersion" variables.gradle

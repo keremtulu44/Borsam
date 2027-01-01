@@ -1,0 +1,174 @@
+name: APK Release (imzalı, etiket tetiklemeli)
+
+# 2027-01-01 · Neden ayrı bir iş akışı?
+# `workflow_dispatch` bu depoda kullanılabilen token'da 403 veriyor (Actions write
+# yetkisi yok) ve `release:` olayı iş akışı dosyasını VARSAYILAN DAL'dan okur — biz
+# yayın akışını bu dal'da tutuyoruz. Etiket (tag) push'u ise workflow'u ETİKETİN
+# GÖSTERDİĞİ COMMIT'TEN okur; bu yüzden `v*` etiketiyle imzalı release derlemesi
+# tekrarlanabilir biçimde üretilebilir. Sürüm kodu (versionCode) tek kaynaktan,
+# `src/lib/version.js → APP_BUILD` değerinden alınır.
+#
+# Kullanım:
+#   git tag v7.9.1 && git push origin v7.9.1
+# Çıktı:
+#   · artifact: borsam-v<APP_BUILD>-release.apk
+#   · Release varsa asset olarak eklenir (contents: write)
+#   · Job summary: APK imza sertifikasının SHA-256 parmak izi (kalıcı kimlik:
+#     DC:FA:74:86:D2:91:70:17:AE:B5:52:D2:C3:70:BA:7A:65:A3:B0:D3:05:FA:7C:44:C6:5F:24:4D:21:5B:8C:D7)
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release-apk:
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_SDK_ROOT: ${{ github.workspace }}/android-sdk
+      ANDROID_HOME: ${{ github.workspace }}/android-sdk
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Sürüm kodunu tek kaynaktan oku (APP_BUILD)
+        id: ver
+        run: |
+          SURUM="$(node -e "import('./src/lib/version.js').then(m=>process.stdout.write(String(m.APP_BUILD)))")"
+          VERS="$(node -e "import('./src/lib/version.js').then(m=>process.stdout.write(m.APP_VERSION))")"
+          echo "surum=${SURUM}" >> "$GITHUB_OUTPUT"
+          echo "vers=${VERS}" >> "$GITHUB_OUTPUT"
+          echo "Sürüm ${VERS} · versionCode ${SURUM} · etiket ${GITHUB_REF_NAME}"
+
+      - name: Android SDK (cmdline-tools) kur
+        run: |
+          mkdir -p "$ANDROID_SDK_ROOT/cmdline-tools"
+          cd /tmp
+          curl -sSL -o cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q cmdline-tools.zip -d "$ANDROID_SDK_ROOT/cmdline-tools"
+          mv "$ANDROID_SDK_ROOT/cmdline-tools/cmdline-tools" "$ANDROID_SDK_ROOT/cmdline-tools/latest"
+          echo "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+
+      - name: Lisans kabulü
+        continue-on-error: true
+        run: yes | sdkmanager --licenses > /dev/null 2>&1 || true
+
+      - name: Platform + build-tools kur
+        run: |
+          sdkmanager "platform-tools" >> sdk-install.log 2>&1 || true
+          { sdkmanager "platforms;android-37" || sdkmanager --channel=3 "platforms;android-37"; } >> sdk-install.log 2>&1 || true
+          { sdkmanager "build-tools;37.0.0" || sdkmanager --channel=3 "build-tools;37.0.0"; } >> sdk-install.log 2>&1 || true
+          { sdkmanager "platforms;android-36" "build-tools;36.0.0"; } >> sdk-install.log 2>&1 || true
+          sdkmanager --list_installed | grep -E "platforms|build-tools" || true
+
+      - name: Web derle + Capacitor sync
+        working-directory: borsam
+        run: |
+          npm ci
+          npm run build
+          npx cap sync android
+
+      - name: İmza anahtarını hazırla (secret varsa secret, yoksa repodaki kopya)
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PROPS_B64: ${{ secrets.KEYSTORE_PROPS_B64 }}
+        run: |
+          mkdir -p borsam/imza
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PROPS_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > borsam/imza/borsam.jks
+            printf '%s' "$KEYSTORE_PROPS_B64" | base64 -d > borsam/imza/imza.properties
+            echo "İmza anahtarı secret'lardan alındı."
+          else
+            echo "Secret yok; repodaki borsam/imza/ kopyası kullanılıyor."
+          fi
+          test -f borsam/imza/borsam.jks || { echo "::error::borsam/imza/borsam.jks eksik"; exit 1; }
+          test -f borsam/imza/imza.properties || { echo "::error::borsam/imza/imza.properties eksik"; exit 1; }
+          # CI kopyasında PKCS12 zorla (agp'nin JKS/PKCS12 algılamasına sigorta)
+          if ! grep -q "storeType = 'PKCS12'" borsam/android/app/build.gradle; then
+            sed -i "/^        borsam {/a\\\\            storeType = 'PKCS12'" borsam/android/app/build.gradle
+          fi
+          grep -A 3 "borsam {" borsam/android/app/build.gradle | head -n 6
+          keytool -list -v -keystore borsam/imza/borsam.jks \
+            -storepass "$(sed -n 's/^parola=//p' borsam/imza/imza.properties)" \
+            -alias borsam | grep -E "Alias|Valid|SHA256|Signature Algorithm" || true
+
+      - name: Gradle imzalı release derle
+        working-directory: borsam/android
+        env:
+          SURUM: ${{ steps.ver.outputs.surum }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/gradle-release.log"
+
+      - name: İmzayı doğrula + özetle (kalıcı kimlik kontrolü)
+        run: |
+          APK="borsam/android/app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK" || { echo "::error::APK üretilmedi"; exit 1; }
+          echo "APK: $(du -h "$APK" | cut -f1) · $(sha256sum "$APK" | cut -d' ' -f1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          SIGNER="$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | head -n1 || true)"
+          FP=""
+          if [ -n "$SIGNER" ]; then
+            "$SIGNER" verify --print-certs "$APK" | tee verify.txt || true
+            FP="$(grep -m1 'SHA-256 digest' verify.txt | sed 's/.*: //' || true)"
+          fi
+          if [ -z "$FP" ]; then
+            # v1 (JAR) imzası varsa sertifikayı oradan oku
+            unzip -p "$APK" 'META-INF/*.RSA' > /tmp/sig.pkcs7 2>/dev/null || true
+            if [ -s /tmp/sig.pkcs7 ]; then
+              openssl pkcs7 -inform DER -in /tmp/sig.pkcs7 -print_certs -noout 2>/dev/null \
+                | openssl x509 -noout -fingerprint -sha256 | sed 's/^.*Fingerprint=//' > /tmp/fp.txt || true
+              FP="$(cat /tmp/fp.txt 2>/dev/null || true)"
+            fi
+          fi
+          EXPECT="DC:FA:74:86:D2:91:70:17:AE:B5:52:D2:C3:70:BA:7A:65:A3:B0:D3:05:FA:7C:44:C6:5F:24:4D:21:5B:8C:D7"
+          echo "" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- APK imza sertifikası SHA-256: \`${FP:-okunamadı}\`" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- Kalıcı kimlik (build 17/18+): \`${EXPECT}\`" | tee -a "$GITHUB_STEP_SUMMARY"
+          NORM="$(printf '%s' "${FP:-}" | tr 'a-f' 'A-F')"
+          if [ "$NORM" = "$EXPECT" ]; then
+            echo "✅ İmza kimliği EŞLEŞİYOR — kurulu sürümün üzerine güncelleme yapılabilir." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::İmza kimliği beklenenle eşleşmiyor: ${FP:-okunamadı}" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+      - name: APK artifact yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: borsam-v${{ steps.ver.outputs.surum }}-release-apk
+          path: borsam/android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+
+      - name: Release varsa asset olarak ekle
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SURUM: ${{ steps.ver.outputs.surum }}
+          VERS: ${{ steps.ver.outputs.vers }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            cp borsam/android/app/build/outputs/apk/release/app-release.apk "borsam-v${SURUM}.apk"
+            gh release upload "${GITHUB_REF_NAME}" "borsam-v${SURUM}.apk" --clobber
+            echo "Asset eklendi: borsam-v${SURUM}.apk (${GITHUB_REF_NAME})"
+          else
+            echo "Release ${GITHUB_REF_NAME} henüz yok; artifact indirilebilir durumda."
+          fi
+
+      - name: Gradle logunu hata durumunda yükle
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-release-log
+          path: gradle-release.log
+          if-no-files-found: ignore
