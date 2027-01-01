@@ -9,7 +9,7 @@ name: APK Release (imzalı, etiket tetiklemeli)
 # `src/lib/version.js → APP_BUILD` değerinden alınır.
 #
 # Kullanım:
-#   git tag v7.9.1 && git push origin v7.9.1
+#   git tag v7.9.2 && git push origin v7.9.2
 # Çıktı:
 #   · artifact: borsam-v<APP_BUILD>-release.apk
 #   · Release varsa asset olarak eklenir (contents: write)

@@ -2,11 +2,19 @@ name = "borsam"
 main = "src/index.js"
 compatibility_date = "2026-04-01"
 
+# workers.dev is the default public route. Keep version/preview URLs explicit so
+# `wrangler preview` does not return a deployment with no active URL.
+workers_dev = true
+preview_urls = true
+
 # Branch preview builds use wrangler preview; production settings stay at top level.
 [previews]
 
 [observability]
 enabled = true
+# The phone bridge currently authenticates with ?token=...; never put that
+# credential in Cloudflare request/observability logs.
+redact_query_string = true
 
 # SQLite-backed Durable Object (Workers Free planda desteklenir, WebSocket Hibernation ile uyku maliyeti yok)
 [[durable_objects.bindings]]
@@ -25,8 +33,10 @@ new_sqlite_classes = ["PhoneRelay"]
 #                       Tanımlı değilse /api/tv/candles 503 tv_not_configured döner ve
 #                       istemci zinciri Yahoo'ya düşer. /api/tv/quote her durumda çalışır.
 
-# Previews do not inherit production bindings. Give each preview its own
-# Durable Object namespace while keeping the same class and binding name.
+# Previews do not inherit production bindings. Keep the same class/binding name
+# but deliberately omit script_name: Wrangler then provisions an isolated
+# preview Durable Object namespace instead of sharing production state. The v1
+# migration above is applied to each preview by `wrangler preview`.
 [[previews.durable_objects.bindings]]
 name = "PHONE_RELAY"
 class_name = "PhoneRelay"

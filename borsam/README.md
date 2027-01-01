@@ -1,4 +1,4 @@
-# Borsam v7.9.1 (Build 23 / versionCode 23)
+# Borsam v7.9.2 (Build 24 / versionCode 24)
 
 BIST hisseleri, altın/gümüş ve döviz için grafik + çizim + yapay zekâ + hibrit MCP köprüsü asistanı.
 Kişisel kullanım için Android uygulaması (Capacitor).

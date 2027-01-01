@@ -84,7 +84,11 @@ export function toBars(json, tf) {
     const time = bucket(s * 1000, tf), p = map.get(time);
     if (!p) map.set(time, { time, open: o, high: Math.max(o, h, l, c), low: Math.min(o, h, l, c), close: c, volume: v ?? 0 });
     else {
-      p.high = Math.max(p.high, h, c); p.low = Math.min(p.low, l, c); p.close = c;
+      // Aynı dilime düşen sonraki mumun açılışı/düşüğu önceki aralığın dışına
+      // çıkabilir; yalnızca close'u değil tüm OHLC uçlarını birleştir.
+      p.high = Math.max(p.high, o, h, l, c);
+      p.low = Math.min(p.low, o, h, l, c);
+      p.close = c;
       p.volume += v ?? 0; // haftalık/aylıkta bugünkü işlem ayrı satır gelir
     }
   });
@@ -196,6 +200,13 @@ function rememberQuote(id, q) {
   while (quoteCache.size > 512) quoteCache.delete(quoteCache.keys().next().value);
 }
 const sliceLimit = (data, limit) => (limit && data.length > limit ? data.slice(-limit) : data);
+const cachedForRange = (key, range = {}) => {
+  const cached = barsCache.get(key);
+  if (!cached?.length) return [];
+  const filtered = cached.filter((b) => (range.from == null || b.time >= range.from)
+    && (range.to == null || b.time <= range.to));
+  return sliceLimit(filtered, range.limit);
+};
 
 /** Varlığın TradingView sembolü (bilinmiyorsa null → TV adımı atlanır). */
 const tvSymbolOf = (a) => {
@@ -260,24 +271,23 @@ export class MarketProvider {
         try {
           const r = await restCandles(chainCfg, asset.id, tf, range.limit ?? 500);
           if (r.notModified) {
-            const c = barsCache.get(cacheKey);
-            if (c?.length) return sliceLimit(c, range.limit);
+            const c = cachedForRange(cacheKey, range);
+            if (c.length) return c;
           } else if (r.bars?.length) {
             rememberBars(cacheKey, r.bars);
-            return r.bars;
+            return sliceLimit(r.bars, range.limit);
           }
         } catch { /* sıradaki halka */ }
         try {
           const tv = await new TvProvider().getBars(asset.code, tf, range);
-          if (tv?.length) { rememberBars(cacheKey, tv); return tv; }
+          if (tv?.length) { rememberBars(cacheKey, tv); return sliceLimit(tv, range.limit); }
         } catch { /* sıradaki halka */ }
       }
       try {
         const y = await this.#yahooBars(asset, tf, range);
         if (y?.length) { rememberBars(cacheKey, y); return y; }
       } catch { /* önbelleğe düş */ }
-      const c = barsCache.get(cacheKey);
-      return c?.length ? sliceLimit(c, range.limit) : [];
+      return cachedForRange(cacheKey, range);
     });
   }
 
@@ -418,8 +428,13 @@ export async function quoteAsset(assetOrId) {
     } catch { /* sıradaki halka */ }
     try {
       const q = await yahooQuoteAsset(a);
-      if (q?.price != null) rememberQuote(a.id, q);
-      return q;
+      if (q?.price != null) {
+        rememberQuote(a.id, q);
+        return q;
+      }
+      // Boş/çöp Yahoo yanıtı da bir hata değildir ama "son iyi kota" yerine
+      // null fiyat dönmemeli; önceki başarılı kota kullanılmalı.
+      return quoteCache.get(a.id) ?? q ?? { price: null, change: null };
     } catch {
       return quoteCache.get(a.id) ?? { price: null, change: null };
     }

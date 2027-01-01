@@ -38,12 +38,16 @@ rm -f "$CIKTI"/*.zip "$CIKTI"/SHA256SUMS.txt "$CIKTI"/OKUBENI.md 2>/dev/null || 
 KAYNAK="borsam-v${VER}-kaynak.zip"
 WORKER="borsam-worker-${VER}.zip"
 
-zip -qr "$CIKTI/$KAYNAK" src test borsam/src borsam/test borsam/tools \
+# A Worker archive must be self-contained: src/lib/agent.js and src/relay-do.js
+# import ../shared/*, while src/index.js also needs the root Wrangler config.
+# The source archive includes the same runtime files plus the root test/config
+# entry points so it can be extracted and checked without the original checkout.
+zip -qr "$CIKTI/$KAYNAK" src test shared scripts borsam/src borsam/test borsam/tools \
   borsam/index.html borsam/vite.config.js borsam/package.json borsam/package-lock.json \
   borsam/capacitor.config.json borsam/android/app/src/main/AndroidManifest.xml \
-  README.md SURUM-DAGITIMI.md \
+  package.json package-lock.json wrangler.toml README.md SURUM-DAGITIMI.md \
   -x "*/node_modules/*" "*/artifacts/*" "*/www/*"
-zip -qr "$CIKTI/$WORKER" src package.json package-lock.json wrangler.toml README.md
+zip -qr "$CIKTI/$WORKER" src shared package.json package-lock.json wrangler.toml README.md
 
 # --- 3. APK ---
 APK="$KOK/borsam-v${BUILD}.apk"
@@ -115,28 +119,35 @@ else
   echo "     Yayınlamak için: bash scripts/yayinla.sh --surumle"
 fi
 
-# --- 7. GitHub Release (etiket + notlar; asset denemesi opsiyonel) ---
-if gh auth status >/dev/null 2>&1; then
-  if gh release view "$ETIKET" >/dev/null 2>&1; then
-    gh release edit "$ETIKET" --notes-file "$NOTLAR" >/dev/null && echo "Release: ${ETIKET} notları güncellendi."
-  else
-    gh release create "$ETIKET" --target "$(git rev-parse --abbrev-ref HEAD)" \
-      --title "Borsam ${VER} (build ${BUILD})" --notes-file "$NOTLAR" >/dev/null \
-      && echo "Release: ${ETIKET} oluşturuldu."
-  fi
-  if [[ $ASSET_DENE -eq 1 ]]; then
-    echo "Asset yüklemesi deneniyor (uploads.github.com gerekir)…"
-    gh release upload "$ETIKET" "$CIKTI"/*.zip "$CIKTI"/SHA256SUMS.txt --clobber \
-      && echo "Asset: yüklendi." \
-      || echo "Asset: yüklenemedi (ağ kısıtı). Depo içindeki dagitim/${ETIKET} kopyası geçerlidir."
-    if [[ "$APK_DURUM" == "var" ]]; then
-      gh release upload "$ETIKET" "$CIKTI/borsam-v${BUILD}.apk" --clobber >/dev/null 2>&1 \
-        && echo "Asset: APK yüklendi." || echo "Asset: APK yüklenemedi (ağ kısıtı)."
+# --- 7. GitHub Release (yalnız açık yayın isteğinde) ---
+# Varsayılan --cihaz-yok koşusu yalnız yerel artefakt üretir. Aksi hâlde gh
+# oturumu olsa bile release/tag oluşturmak beklenmedik bir yan etkidir.
+# --surumle mevcut yayın akışını korur; --asset-dene de açık asset isteğidir.
+if [[ $SURUMLE -eq 1 || $ASSET_DENE -eq 1 ]]; then
+  if gh auth status >/dev/null 2>&1; then
+    if gh release view "$ETIKET" >/dev/null 2>&1; then
+      gh release edit "$ETIKET" --notes-file "$NOTLAR" >/dev/null && echo "Release: ${ETIKET} notları güncellendi."
+    else
+      gh release create "$ETIKET" --target "$(git rev-parse --abbrev-ref HEAD)" \
+        --title "Borsam ${VER} (build ${BUILD})" --notes-file "$NOTLAR" >/dev/null \
+        && echo "Release: ${ETIKET} oluşturuldu."
     fi
+    if [[ $ASSET_DENE -eq 1 ]]; then
+      echo "Asset yüklemesi deneniyor (uploads.github.com gerekir)…"
+      gh release upload "$ETIKET" "$CIKTI"/*.zip "$CIKTI"/SHA256SUMS.txt --clobber \
+        && echo "Asset: yüklendi." \
+        || echo "Asset: yüklenemedi (ağ kısıtı). Depo içindeki dagitim/${ETIKET} kopyası geçerlidir."
+      if [[ "$APK_DURUM" == "var" ]]; then
+        gh release upload "$ETIKET" "$CIKTI/borsam-v${BUILD}.apk" --clobber >/dev/null 2>&1 \
+          && echo "Asset: APK yüklendi." || echo "Asset: APK yüklenemedi (ağ kısıtı)."
+      fi
+    fi
+    echo "GitHub: https://github.com/keremtulu44/Borsam/releases/tag/${ETIKET}"
+  else
+    echo "UYARI: gh oturumu yok; release adımı atlandı." >&2
   fi
-  echo "GitHub: https://github.com/keremtulu44/Borsam/releases/tag/${ETIKET}"
 else
-  echo "UYARI: gh oturumu yok; release adımı atlandı." >&2
+  echo "GitHub Release: atlandı (yalnız --surumle veya --asset-dene ile çalıştırılır)."
 fi
 
 # --- 8. Drive yönergesi ---

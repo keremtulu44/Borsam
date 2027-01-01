@@ -132,6 +132,7 @@ Kesinlikle uydurma fiyat rakamı yazma; sadece görüntüden gördüğünü net 
 
 const DRAFT_SYSTEM = `Sen kıdemli bir teknik analiz uzmanısın. Sana verilen doğrulanmış teknik verileri (BAĞLAM) inceleyerek ÇELİŞKİLERİ ve GÜÇLÜ/ZAYIF sinyalleri tespit et.
 Özet/pazarlama dili kullanma; doğrudan sayısal bulgulara dayanan yoğun, profesyonel bir ön rapor çıkar:
+- BAĞLAM.hamOzeti / hamDashboard varsa Ham native çıktısını ayrıca belirt; mevcut teknik skorla karıştırma veya yeni puan türetme.
 - Trend ve çoklu zaman dilimi uyumu / çelişkisi
 - Kritik destek/direnç bölgeleri (fiyata % uzaklıklarıyla)
 - Momentum (RSI/MACD), hacim, Bollinger rejimi, ATR riski
@@ -155,7 +156,7 @@ verildi.
 ${tone}
 Kurallar:
 1. Çelişkileri mutlaka açıkça belirt (ör. görselde direnç sıkışması varken RSI aşırı alımda, ya da haftalık yukarı ama saatlik kırıldı).
-2. Sadece BAĞLAM / HABER içindeki sayıları kullan; asla rakam uydurma.
+2. Sadece BAĞLAM / HABER içindeki sayıları kullan; asla rakam uydurma. BAĞLAM.hamOzeti / hamDashboard varsa Ham native çıktısını ayrıca belirt; mevcut teknik skorla karıştırma veya yeni puan türetme.
 3. Yanıtını 5 başlıkta yapılandır:
    - **Net Görüş & Skor**
    - **Trend & Çoklu Zaman Uyumu**

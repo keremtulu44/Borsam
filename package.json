@@ -1,13 +1,14 @@
 {
   "name": "borsam-mcp-worker",
-  "version": "7.9.1",
+  "version": "7.9.2",
   "private": true,
   "type": "module",
-  "description": "Borsam v7.7.0 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object Telefon Relay + REST + AI Kullanım Kılavuzu)",
+  "description": "Borsam v7.9.2 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object Telefon Relay + REST + AI Kullanım Kılavuzu)",
   "scripts": {
     "dev": "wrangler dev",
     "build": "npm test",
     "deploy": "wrangler deploy",
+    "cf:check": "node --test test/cloudflare-config.test.mjs && wrangler deploy --dry-run --outdir .wrangler/check",
     "test": "node --test test/*.test.mjs"
   },
   "devDependencies": {
