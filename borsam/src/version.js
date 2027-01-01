@@ -1,8 +1,9 @@
 // Borsam Android/Web istemci sürüm sabitleri (P3).
-export const APP_VERSION = '7.9.2';
-export const APP_BUILD = 24;
+export const APP_VERSION = '7.9.3';
+export const APP_BUILD = 25;
 export const SCHEMA_VERSION = '2026-12-26.v7';
 export const RELEASE_NOTES = {
+  v793: 'Buton ve açılış kararlılığı: native zamanlayıcılar doğru alıcıyla çağrılır; AI fırsat, indikatör ve bulut alarm hata yolları toast ile bildirilir; yakalanmamış promise reddi oluşmaz.',
   v792: 'Relay hibernation/tombstone düzeltmesi, veri ve scorecard onarımları ile Ham skor wiring’i. Telefon bağlantısı askıya alındığında pending komutlar korunur; güncel web varlıkları build 24 APK’sına taşınır.',
   v791: 'Denetim sürümü (2027-01-01): ÇİZİM KAYDI sürekliliği — yazılamayan kayıt kirli sayılıp yeniden denenir (500 ms debounce / 3 sn maxWait / 15 sn interval), sayfa gizlenirken ve kapanırken anında yazılır; araç çubuğunda “kaydedildi / kaydediliyor… / kaydedilemedi” rozeti var. DEPOLAMA hataları (kota dolu, bozuk kayıt) artık sessiz değil, kullanıcı uyarılıyor. Worker ile birlikte: boş veri “analiz yok” yerine data_unavailable; alarm kuralları uygulama ve bulutta tek kaynak; bütçe kayan pencere; prompt/argüman ve batch doğrulamaları.',
   v790: 'Tam kontrol + görsel kontrol: ajan varlık/zaman dilimi/görünümü KENDİSİ değiştirir (open_asset ve set_viewport gezinme komutudur, onay kartı açmaz); Tam Kontrol izin profilinde çizim/silme/indikatör/replay mutasyonları da onay beklemeden uygulanır. Görsel kontrol: kontrast AA düzeltmeleri (koyu --down, açık tema CTA), mor gölge kalıntıları temizlendi, grafik analiz paleti matlaştırıldı, dokunma hedefleri 40/44 px, 10.5 px yazı tabanı, seçim çubuğu taşma/katman düzeltmesi.',

@@ -1,6 +1,11 @@
-# Borsam v7.9.2 (Build 24 / versionCode 24)
+# Borsam v7.9.3 (Build 25 / versionCode 25)
 
 BIST hisseleri, altın/gümüş ve döviz için grafik + çizim + yapay zekâ + hibrit MCP köprüsü asistanı.
+
+## v7.9.3 (Build 25 / versionCode 25)
+- Native açılış/otomatik kayıt zamanlayıcılarının tarayıcı alıcısı düzeltildi.
+- Ayarlar, navigasyon, tema, dinamik seçenek ve alarm kontrollerinin gerçek state değişimleri regresyon testleriyle kilitlendi.
+- AI fırsat kartı, indikatör ve bulut alarm async hataları toast ile bildirilir; yakalanmamış promise reddi oluşmaz.
 Kişisel kullanım için Android uygulaması (Capacitor).
 
 ## v7.7.0 (Build 20 / versionCode 20)

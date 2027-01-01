@@ -1,11 +1,12 @@
 // Borsam MCP Worker & Android App sürüm / şema / derleme meta verisi (P3).
-export const APP_VERSION = '7.9.2';
-export const WORKER_VERSION = '7.9.2';
-export const APP_BUILD = 24;
+export const APP_VERSION = '7.9.3';
+export const WORKER_VERSION = '7.9.3';
+export const APP_BUILD = 25;
 export const SCHEMA_VERSION = '2026-12-26.v7';
 export const MIN_COMPAT_APP_VERSION = '7.0';
 
 export const RELEASE_NOTES = {
+  v793: 'Buton ve açılış kararlılığı düzeltmesi: native zamanlayıcılar doğru tarayıcı alıcısıyla çağrılır; AI fırsat, indikatör ve bulut alarm hata yolları kullanıcıya toast ile bildirir, yakalanmamış promise reddi oluşmaz.',
   v792: 'Relay hibernation ve tombstone temizliği: askıya alınan telefon bağlantılarında pending komutların sahipliği korunur, hydrate sonrasında eski kayıtlar yeniden uygulanmaz; veri/asset/scorecard onarımları ve Ham skor wiring’i aynı sürümde.',
   v791: 'Denetim sürümü (2027-01-01): çizim kaydı sürekliliği — yazılamayan kayıt artık kirli sayılıp yeniden denenir (500 ms debounce / 3 sn maxWait / 15 sn interval), sayfa gizlenirken ve kapanırken anında flush, grafik araç çubuğunda "kaydedildi / kaydediliyor… / kaydedilemedi" rozeti. Depolama hataları (kota, dairesel veri) sessiz değil: kullanıcı uyarılır. Worker tarafı: bütçe kayan pencere, boş veri artık data_unavailable (sessiz "ok:true" yok), prompt argümanı doğrulaması, batch tavanı, TV uçları guard altında, alarm kuralları paylaşılı tek kaynakta (2027-01-01.a1), relay soket sahipliği, hata zarflarında iç mesaj sızması yok.',
   v79: 'Tam kontrol: open_asset/set_viewport gezinme komutu sayılır (onay kartı açmaz, tüm profillerde geçer); Tam Kontrol (full) profili mutating komutları onay beklemeden uygular. requiresApproval() shared sözleşmede; çizim/silme yalnız readonly ve chart_alert profillerinde onaya düşer.',
@@ -25,8 +26,21 @@ export const RELEASE_NOTES = {
 
 export const CHANGELOG = [
   {
-    version: '7.9.2',
+    version: '7.9.3',
     build: APP_BUILD,
+    schemaVersion: SCHEMA_VERSION,
+    date: '2027-01-01',
+    summary: 'Buton etkileşimi, açılış zamanlayıcısı ve async ağ hatası bildirimi düzeltmeleri ile build 25 imzalı APK.',
+    changes: [
+      'AÇILIŞ VE KAYIT: Native setInterval/setTimeout/clear fonksiyonları globalThis alıcısıyla bağlandı; Chromium Illegal invocation hatası ve açılış/debounce kesintisi giderildi.',
+      'ETKİLEŞİM: Ayarlar, navigasyon, tema, dinamik seçenek ve alarm kontrolleri için gerçek tıklama/state regresyon testleri eklendi; başarılı akışlar korundu.',
+      'HATA BİLDİRİMİ: AI fırsat kartı, indikatörler ve bulut alarm “Görüldü işaretle” async yollarındaki hatalar toast ile kullanıcıya bildirilir; yakalanmamış promise reddi oluşmaz.',
+      'DOĞRULAMA: Uygulama ve kök testleri + web derlemesi başarılı; imzalı APK build 25 olarak etiket-tetiklemeli CI ile üretilir.',
+    ],
+  },
+  {
+    version: '7.9.2',
+    build: 24,
     schemaVersion: SCHEMA_VERSION,
     date: '2027-01-01',
     summary: 'Relay hibernation/tombstone düzeltmesi, veri-asset-scorecard onarımları ve Ham skor wiring’i; build 24 imzalı APK yayını.',

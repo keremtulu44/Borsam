@@ -1,8 +1,14 @@
-# Borsam v7.9.2 / Build 24 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
+# Borsam v7.9.3 / Build 25 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
 
-Bu klasör, **Borsam v7.9.2** (build 24, şema `2026-12-26.v7`) için **7/24 çalışan bulut MCP sunucusu + telefon WebSocket köprüsüdür**. Sürümün ana hedefi: **güçlü bir ajana güvenli, öngörülebilir ve manipülasyonsuz bir araç yüzeyi** vermek (ajan sözleşmesi + bütçe/tekrar/döngü korumaları) ve **Ajan Konsolu** ile telefonda şeffaf denetim.
+Bu klasör, **Borsam v7.9.3** (build 25, şema `2026-12-26.v7`) için **7/24 çalışan bulut MCP sunucusu + telefon WebSocket köprüsüdür**. Sürümün ana hedefi: **güçlü bir ajana güvenli, öngörülebilir ve manipülasyonsuz bir araç yüzeyi** vermek (ajan sözleşmesi + bütçe/tekrar/döngü korumaları) ve **Ajan Konsolu** ile telefonda şeffaf denetim.
 
 > **Dağıtım kuralı (yeni sistem):** Her sürümün çıktısı **iki yerde birden** durur — **GitHub Releases** (APK + kaynak zip + worker zip, sha256 listesiyle) ve **Google Drive** (aynı dosyalar). Drive tek başına yeterli sayılmaz; GitHub'da sürüm etiketi + asset yoksa sürüm "yayınlanmış" kabul edilmez.
+
+## 01.01.2027 · v7.9.3 / build 25 — buton ve açılış kararlılığı
+
+- Native açılış ve otomatik kayıt zamanlayıcıları doğru tarayıcı alıcısıyla çağrılır; Chromium `Illegal invocation` hatası giderilir.
+- Ayarlar, navigasyon, tema, dinamik seçenek ve alarm kontrollerinin gerçek tıklamayla state değiştirdiği regresyon testleriyle kilitlenir.
+- AI fırsat kartı, indikatör ve bulut alarm async hataları toast ile kullanıcıya bildirilir; yakalanmamış promise reddi oluşmaz.
 
 ## 01.01.2027 Denetim Turu → v7.9.1 / build 23 olarak yayınlandı
 

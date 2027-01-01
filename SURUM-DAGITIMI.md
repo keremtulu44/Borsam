@@ -9,8 +9,8 @@ Tek kaynak: `src/lib/version.js` (worker) + `borsam/src/version.js` (uygulama) +
 
 | Alan | Şu anki değer |
 |---|---|
-| Sürüm | `7.9.2` |
-| Build (versionCode) | `24` |
+| Sürüm | `7.9.3` |
+| Build (versionCode) | `25` |
 | Şema | `2026-12-26.v7` |
 | Ajan sözleşmesi | `2026-12-27.1` (`/contract.json`, `shared/approval-contract.js`) |
 | Skor profili | `full-v2` (legacy `full-v1`) |
@@ -130,6 +130,12 @@ Worker arşivi `src/` + `shared/` + kök `package*.json` + `wrangler.toml` içer
 `shared/approval-contract.js` ve `shared/alert-contract.js` Worker importları için zorunludur.
 `scripts/yayinla.sh --cihaz-yok` varsayılan olarak yalnız yerel paket üretir; GitHub Release
 yalnız `--surumle` veya açık `--asset-dene` ile çalıştırılır.
+## 2027-01-01 · v7.9.3 (build 25) — buton ve açılış kararlılığı
+
+- `v7.9.3` etiketi push'uyla `.github/workflows/apk-release.yml` imzalı `assembleRelease` çalıştırır; `APK SHA-256`, MD5 ve kalıcı imza parmak izi kontrol edilir.
+- Bu sürümde native zamanlayıcı alıcısı, buton state değişimleri ve async hata toast'ları düzeltilmiştir.
+- Önceki `v7.9.2` / build 24 etiketi ve release asset'i üzerine yazılmaz.
+
 ## 2027-01-01 · v7.9.1 (build 23) imzalı release — gerçek yol
 
 - Bu oturumun token'ı `workflow_dispatch`'e izin vermiyor (HTTP 403, Actions write yok) ve
