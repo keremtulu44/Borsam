@@ -86,7 +86,7 @@ test('UI/UX Pro Max: iki tema da bütün yüzey/metin/semantik token’larını 
   const spacing = ['--sp-1', '--sp-2', '--sp-3', '--sp-4', '--sp-5', '--sp-6']
     .map((k) => parseFloat(token(root, k.slice(2))));
   assert.deepEqual(spacing, [4, 8, 12, 16, 20, 24], 'spacing 4px ritminde değil');
-  assert.equal(token(root, 'radius'), '10px');
+  assert.equal(token(root, 'radius'), '8px');
   assert.equal(token(root, 'border'), 'var(--line)');
   assert.equal(token(root, 'gold'), 'var(--accent)');
 });
@@ -122,8 +122,8 @@ test('UI/UX Pro Max: her iki temada metin ve rozetler WCAG AA (≥4.5:1)', () =>
 });
 
 test('UI/UX Pro Max: tipografi hiyerarşisi ve sayısal hizalama', () => {
-  assert.match(CSS, /--font-ui:\s*ui-sans-serif/);
-  assert.ok(CSS.includes('--font-num:'), 'monospace metrik yazı tipi yok');
+  assert.match(CSS, /--font-ui:\s*"IBM Plex Sans"/);
+  assert.match(CSS, /--font-num:\s*"IBM Plex Mono"/);
   const small = [...CSS.matchAll(/font-size:\s*([\d.]+)px/g)].map((m) => Number(m[1])).filter((v) => v < 10.5);
   assert.deepEqual(small, [], `10.5px altı yazı: ${small.join(', ')}`);
   for (const sel of ['#t-price', '#t-chg', '.wrow-num', '.chg-pill', '.pc-price', '.market-stat strong']) {
@@ -142,7 +142,8 @@ test('Impeccable: jenerik AI süsleri, mor/neon palet ve dağınık sabit renkle
   assert.ok(!HTML.includes('✦') && !MAIN.includes('✦ Analiz'), 'jenerik parıltı simgesi kaldı');
   assert.ok(!HTML.includes('Ne analiz edelim?'), 'jenerik karşılama metni kaldı');
   assert.ok(!/bnav-ai-orb[^{]*\{[^}]*border-radius:\s*50%/.test(CSS), 'eski yükseltilmiş yuvarlak orb kalmış');
-  assert.ok(CSS.includes('border-left: 2px solid var(--accent)'), 'enstrüman vurgu dili yok');
+  assert.ok(!CSS.includes('border-left: 2px solid var(--accent)'), 'tek kenar vurgu çubuğu geri geldi');
+  assert.ok(CSS.includes('border: 1px solid var(--accent-line)'), 'enstrüman vurgu dili yok');
   assert.ok(CSS.includes('dialog::before'), 'alt pencere tutamacı yok');
   // Dekoratif gradyan yalnız CTA ve sparkline alan dolgusunda
   const gradients = [...CSS.matchAll(/(?:repeating-)?linear-gradient\([^;]+?\)(?=,|;|\s)/g)].map((m) => m[0]);
@@ -177,8 +178,9 @@ test('Data Visualization: sparkline çizim animasyonu, uç noktası ve alan dolg
   assert.match(MAIN, /pl\.setAttribute\('class', 'spark-line'\)/, 'sparkline çizim sınıfı yok');
   assert.match(CSS, /@keyframes sparkDraw/);
   assert.match(CSS, /\.spark-stop-top[^}]*stop-opacity:\s*0\.22/);
-  assert.match(CSS, /@keyframes ringIn/);
-  assert.match(MAIN, /class="ring-in"/);
+  assert.match(MAIN, /spark-ref/, 'sparkline başlangıç referans çizgisi yok');
+  assert.match(MAIN, /className: 'sc-gauge'/);
+  assert.match(CSS, /\.sc-gauge i[^}]*transition:\s*width/);
 });
 
 test('Data Visualization: yakınsak skor bandı, MTF yön kodlaması, mesafe etiketi', () => {
@@ -193,7 +195,7 @@ test('Data Visualization: yakınsak skor bandı, MTF yön kodlaması, mesafe eti
    5) BETTER MOTION — amaçlı, ölçülü, erişilebilir hareket
    ========================================================================== */
 test('Better Motion: amaçlı geçişler var, süreler ölçülü, reduced-motion tümünü kapatıyor', () => {
-  for (const name of ['viewIn', 'rowIn', 'sparkDraw', 'ringIn', 'quoteUp', 'quoteDown', 'indicatorIn', 'msgIn', 'skelPulse']) {
+  for (const name of ['viewIn', 'rowIn', 'sparkDraw', 'quoteUp', 'quoteDown', 'indicatorIn', 'msgIn', 'skelPulse']) {
     assert.match(CSS, new RegExp(`@keyframes ${name}`), `eksik animasyon: ${name}`);
   }
   assert.match(MAIN, /function flashQuote\(/, 'canlı fiyat geri bildirimi yok');
@@ -288,7 +290,8 @@ test('DOM: zengin veri kartları gerçek skor/MTF değerlerini işliyor', async 
   assert.equal(fills.length, 2);
   assert.match(fills[0].getAttribute('style'), /left:\s*50%;\s*width:\s*30%/);
   assert.match(fills[1].getAttribute('style'), /left:\s*37\.5%;\s*width:\s*12\.5%/);
-  assert.equal(sc.querySelector('.sc-ring .ring-in')?.getAttribute('class'), 'ring-in');
+  assert.match(sc.querySelector('.sc-gauge i').getAttribute('style'), /width:\s*74%/);
+  assert.equal(sc.querySelector('.sc-score .sc-val').textContent, '74');
 
   const mtf = app.ui.renderMtfCard([
     { dilim: '1S', yon: 'yukarı', rsi: 61 },
@@ -302,9 +305,9 @@ test('DOM: zengin veri kartları gerçek skor/MTF değerlerini işliyor', async 
 test('DOM: analiz konsolu ve fiyat flaşı gerçek davranıyor', () => {
   const host = document.createElement('div');
   app.ui.renderWelcomeInto(host);
-  assert.match(host.textContent, /Analiz Konsolu/);
+  assert.match(host.textContent, /Teknik değerlendirme/);
   assert.equal(host.querySelectorAll('.qcard').length, 4);
-  assert.deepEqual([...host.querySelectorAll('.q-num')].map((x) => x.textContent), ['01', '02', '03', '04']);
+  assert.equal(host.querySelectorAll('.q-num').length, 0, 'dekoratif komut numarası geri geldi');
 
   const price = document.createElement('span');
   document.body.append(price);
@@ -328,7 +331,7 @@ test('DOM: görünüm geçişleri, tema ve ayarlar akışı bozulmadı', () => {
   const expected = first === 'dark' ? 'light' : 'dark';
   document.getElementById('btn-theme').click();
   assert.equal(document.documentElement.dataset.theme, expected);
-  assert.equal(document.querySelector('meta[name=theme-color]').content, expected === 'dark' ? '#0b0d11' : '#f4f1eb');
+  assert.equal(document.querySelector('meta[name=theme-color]').content, expected === 'dark' ? '#0b0d11' : '#f2eee6');
   document.getElementById('btn-theme').click();
   assert.equal(document.documentElement.dataset.theme, first);
   document.getElementById('btn-hub-settings').click();

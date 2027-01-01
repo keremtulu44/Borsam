@@ -169,16 +169,22 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const paintTheme = () => {
   document.documentElement.dataset.theme = settings.theme;
-  document.querySelector('meta[name=theme-color]').content = settings.theme === 'dark' ? '#0b0d11' : '#f4f1eb';
+  document.querySelector('meta[name=theme-color]').content = settings.theme === 'dark' ? '#0b0d11' : '#f2eee6';
   if (isApp) SystemBars.setStyle({ style: settings.theme === 'dark' ? 'DARK' : 'LIGHT' });
 };
 paintTheme();
 
 function applyTheme(theme) {
   if (!['dark', 'light'].includes(theme)) throw new Error('Desteklenen tema: dark veya light.');
+  // Better Motion: tema değişiminde tüm renk geçişleri aynı anda ateşlenirse
+  // arayüz bulanık bir ara renge bulaşır. Geçişi bir kareliğine kapat.
+  const root = document.documentElement;
+  root.classList.add('theme-switching');
   settings.theme = theme;
   save('settings', settings);
   paintTheme();
+  void root.offsetWidth;
+  requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove('theme-switching')));
   if (ws) ws.setTheme(theme);
   return theme;
 }
@@ -1629,25 +1635,42 @@ function makeSparkSvg(bs) {
   area.setAttribute('points', `${d} ${W - PAD},${H} ${PAD},${H}`);
   area.setAttribute('fill', `url(#${gid})`);
   area.setAttribute('stroke', 'none');
+  // İlk kapanış referans çizgisi: eğimin başlangıç fiyatına göre mi
+  // yukarı/aşağı olduğunu renkten bağımsız okutun.
+  const first = d.split(' ')[0]?.split(',');
+  const ref = document.createElementNS(SVG_NS, 'line');
+  if (first?.length === 2) {
+    ref.setAttribute('x1', String(PAD)); ref.setAttribute('x2', String(W - PAD));
+    ref.setAttribute('y1', first[1]); ref.setAttribute('y2', first[1]);
+    ref.setAttribute('class', 'spark-ref');
+    ref.setAttribute('stroke', 'currentColor'); ref.setAttribute('stroke-opacity', '0.32');
+    ref.setAttribute('stroke-width', '1'); ref.setAttribute('stroke-dasharray', '2 3');
+    ref.setAttribute('vector-effect', 'non-scaling-stroke');
+  }
   const pl = document.createElementNS(SVG_NS, 'polyline');
   pl.setAttribute('points', d);
   pl.setAttribute('class', 'spark-line');
   pl.setAttribute('pathLength', '1');
   pl.setAttribute('fill', 'none');
   pl.setAttribute('stroke', 'currentColor');
-  pl.setAttribute('stroke-width', '1.5');
+  pl.setAttribute('stroke-width', '1.6');
   pl.setAttribute('stroke-linejoin', 'round');
   pl.setAttribute('stroke-linecap', 'round');
   pl.setAttribute('vector-effect', 'non-scaling-stroke');
   // Son kapanış noktası: grafiğin "şu an nerede olduğunu" tek bakışta verir.
   const last = d.split(' ').at(-1)?.split(',');
   const dot = document.createElementNS(SVG_NS, 'circle');
+  const halo = document.createElementNS(SVG_NS, 'circle');
   if (last?.length === 2) {
+    halo.setAttribute('cx', last[0]); halo.setAttribute('cy', last[1]);
+    halo.setAttribute('r', '2.8'); halo.setAttribute('fill', 'none');
+    halo.setAttribute('stroke', 'currentColor'); halo.setAttribute('stroke-opacity', '0.3');
+    halo.setAttribute('stroke-width', '1'); halo.setAttribute('vector-effect', 'non-scaling-stroke');
     dot.setAttribute('cx', last[0]); dot.setAttribute('cy', last[1]);
-    dot.setAttribute('r', '1.8'); dot.setAttribute('fill', 'currentColor');
+    dot.setAttribute('r', '1.6'); dot.setAttribute('fill', 'currentColor');
     dot.setAttribute('stroke', 'none');
   }
-  s.append(defs, area, pl, dot);
+  s.append(defs, area, ...(first?.length === 2 ? [ref] : []), pl, halo, dot);
   return s;
 }
 
@@ -1774,8 +1797,8 @@ function renderPulse() {
     },
     el('span', { className: 'pc-top' },
       el('span', { className: 'pc-name', textContent: TAPE_SHORT[a?.code] ?? a?.code ?? id }),
-      spark),
-    pEl, cEl);
+      cEl),
+    pEl, spark);
     pulseEls.set(id, { card, price: pEl, chg: cEl, spark });
     // Ek ağ isteği yapılmaz: takip listesinin doldurduğu sparkCache yeniden kullanılır.
     const cached = sparkCache.get(id);
@@ -1798,28 +1821,40 @@ function paintPulseSparks() {
   }
 }
 
-// "Son Grafik" kartı da yalnız varlık değişince yeniden kurulur.
-let resumeState = { key: '', strong: null };
+// "Açık Grafik" plakası da yalnız varlık değişince yeniden kurulur;
+// fiyat/değişim metinleri yerinde güncellenir (DOM yeniden kurulmaz).
+let resumeState = { key: '', strong: null, price: null, chg: null };
 function renderResumeCard() {
   const slot = $('home-resume-slot');
   const lastId = recent[0] ?? activeAssetId;
   const a = findAsset(lastId);
-  if (!a) { slot.replaceChildren(); resumeState = { key: '', strong: null }; return; }
+  if (!a) { slot.replaceChildren(); resumeState = { key: '', strong: null, price: null, chg: null }; return; }
   const q = tapeQuotes.get(a.id);
-  const label = `${shortCode(a)}${q?.price != null ? ` · ${fmtPrice(q.price, a)}` : ''}`;
+  const paintQuote = (priceEl, chgEl) => {
+    if (priceEl) priceEl.textContent = q?.price != null ? fmtPrice(q.price, a) : '—';
+    if (chgEl) {
+      const down = q?.change != null && q.change < 0;
+      chgEl.textContent = q?.change != null ? pct(q.change) : '';
+      chgEl.className = `resume-chg ${q?.change != null ? (down ? 'down' : 'up') : ''}`;
+    }
+  };
   if (resumeState.key === a.id && resumeState.strong?.isConnected) {
-    resumeState.strong.textContent = label;
+    paintQuote(resumeState.price, resumeState.chg);
     return;
   }
-  const strongEl = el('strong', { textContent: label });
+  const strongEl = el('strong', { textContent: shortCode(a) });
+  const priceEl = el('span', { className: 'resume-price' });
+  const chgEl = el('span', { className: 'resume-chg' });
+  paintQuote(priceEl, chgEl);
   slot.replaceChildren(el('div', { className: 'resume-card' },
     el('button', {
       type: 'button',
       className: 'resume-main',
       onclick: () => openAsset(a.id, { switchToChart: true }).catch((e) => showToast('Hata', e.message)),
     },
-    el('span', { className: 'resume-kicker', textContent: 'Son Grafik' }),
-    strongEl),
+    el('span', { className: 'resume-kicker', textContent: 'Açık Grafik' }),
+    strongEl,
+    el('span', { className: 'resume-quote' }, priceEl, chgEl)),
     el('div', { className: 'resume-acts' },
       el('button', {
         type: 'button',
@@ -1838,7 +1873,7 @@ function renderResumeCard() {
           submit(`${a.code} grafik analizi ve çizim`);
         },
       }))));
-  resumeState = { key: a.id, strong: strongEl };
+  resumeState = { key: a.id, strong: strongEl, price: priceEl, chg: chgEl };
 }
 
 function renderHome() {
@@ -2721,12 +2756,15 @@ let points = { key: '', list: [] };
 // ---------- Zengin Kart Üreticileri ----------
 function renderScorecardCard(sc, title) {
   const wrap = el('div', { className: 'msg card-msg' });
-  const R = 26, C = 2 * Math.PI * R, offset = C * (1 - sc.score / 100);
   const strokeColor = sc.tone === 'up' ? 'var(--up)' : sc.tone === 'down' ? 'var(--down)' : 'var(--accent)';
-  const ring = el('div', { className: 'sc-ring' });
-  ring.innerHTML = `<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="${R}" stroke="var(--surface-3)" fill="none"/><circle class="ring-in" cx="32" cy="32" r="${R}" stroke="${strokeColor}" fill="none" stroke-linecap="round" stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}" style="--ring-circ:${C.toFixed(1)};--ring-offset:${offset.toFixed(1)}"/></svg><span class="sc-val ${sc.tone}">${sc.score}</span>`;
-  // Skor sayacı: halka çizilirken sayı 0'dan hedefe çıkar (hareket azaltmada atlanır).
-  const valEl = ring.querySelector('.sc-val');
+  const scorePlate = el('div', { className: 'sc-score' },
+    el('span', { className: `sc-val ${sc.tone}`, textContent: String(sc.score) }),
+    el('small', { textContent: '/100' }));
+  // Skor sayacı: cetvel dolarken sayı 0'dan hedefe çıkar (hareket azaltmada atlanır).
+  const valEl = scorePlate.querySelector('.sc-val');
+  const gauge = el('div', { className: 'sc-gauge', 'aria-hidden': 'true' },
+    el('i', { style: `width:${Math.max(0, Math.min(100, sc.score ?? 0))}%;background:${strokeColor}` }),
+    el('b', { className: 'tick t40' }), el('b', { className: 'tick t65' }));
   if (valEl && !calm && sc.score > 0) {
     const target = sc.score, t0 = performance.now(), dur = 700;
     valEl.textContent = '0';
@@ -2753,7 +2791,8 @@ function renderScorecardCard(sc, title) {
   }));
   wrap.append(
     el('div', { className: 'card-kicker', textContent: `Teknik Skor · ${title}` }),
-    el('div', { className: 'sc-head' }, ring, el('div', { className: 'sc-info' }, el('strong', { textContent: sc.label }), el('small', { textContent: 'Geçmiş mumlardan 0–100 arası bileşik görünüm.' }))),
+    el('div', { className: 'sc-head' }, scorePlate, el('div', { className: 'sc-info' }, el('strong', { textContent: sc.label }), el('small', { textContent: 'Geçmiş mumlardan 0–100 arası bileşik görünüm.' }))),
+    gauge,
     rows,
   );
   return wrap;
@@ -3024,14 +3063,11 @@ function md(text) {
 
 function renderWelcomeInto(container) {
   const sc = loaded.bars.length >= 5 && loaded.key.startsWith(`${assetId()}|`) ? scorecard(loaded.bars) : null;
-  const ctxPill = `${ticker()} · ${TF[tf()]}${sc ? ` · ${sc.score}` : ''}`;
-  let seq = 0;
+  const ctxPill = `${ticker()} · ${TF[tf()]}${sc ? ` · Skor ${sc.score}` : ''}`;
   const card = (t, s, q, cls = '') => el('button', { type: 'button', className: `qcard ${cls}`, onclick: () => submit(q) },
-    el('span', { className: 'q-num', textContent: String(++seq).padStart(2, '0') }),
     el('strong', { textContent: t }), el('small', { textContent: s }));
   const links = [['Teknik skor', 'Teknik skorumu göster'], ['Destek & direnç', 'Destek ve direnç çiz'], ['Altın vs Gümüş', 'Altın ve gümüşü karşılaştır']];
   const w = el('div', { className: 'welcome minimal' },
-    el('div', { className: 'eyebrow', textContent: 'Analiz Konsolu' }),
     el('div', { className: 'welcome-top' }, el('h3', { textContent: 'Teknik değerlendirme' }), el('span', { className: 'w-ctx', textContent: ctxPill })),
     el('p', { textContent: 'Seçili varlık için teknik skor, çoklu zaman dilimi ve grafik çizimi için bir komut seç veya yaz.' }),
     el('div', { className: 'quick-grid' },

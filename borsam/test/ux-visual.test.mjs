@@ -80,13 +80,14 @@ test('ana ekran nabız kartları yerinde güncelleniyor (DOM yeniden kurulmuyor)
   assert.match(fn, /paintPulseCard\(/, 'renderPulse yerinde boyamıyor');
 });
 
-test('sparkline alan dolgusu ve skor halkası animasyonu tanımlı', () => {
+test('sparkline alan dolgusu ve skor cetveli animasyonu tanımlı', () => {
   const main = read('../src/main.js');
   const css = read('../src/styles.css');
   assert.match(main, /createElementNS\(SVG_NS, 'polygon'\)/, 'sparkline alan dolgusu yok');
   assert.match(css, /\.spark-stop-top[^}]*stop-color:\s*currentColor/, 'gradyan durağı rengi bağlı değil');
-  assert.match(main, /class="ring-in"/, 'skor halkası animasyon sınıfı yok');
-  assert.match(css, /@keyframes ringIn/, 'ringIn animasyonu yok');
+  assert.match(main, /className: 'sc-gauge'/, 'skor cetveli sınıfı yok');
+  assert.ok(!main.includes('class="ring-in"'), 'dekoratif skor halkası geri geldi');
+  assert.match(css, /\.sc-gauge i[^}]*transition:\s*width/, 'skor cetveli geçişi yok');
 });
 
 test('toast kuyruğu sıralı ve sayaçlı; #toast dokunuşu yine engellemiyor', () => {
@@ -227,7 +228,7 @@ test('palet: asistan/odak rengi çelik mavisi, odak halkası marka altını', ()
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(ai.slice(i, i + 2), 16));
   assert.ok(b > r + 24 && b > g, `--ai çelik mavisi değil (${ai})`);
   assert.match(css, /:focus-visible \{\s*outline: 2px solid var\(--accent\)/, 'odak halkası marka renginde değil');
-  assert.match(css, /--font-ui:\s*ui-sans-serif/, 'ortak yazı tipi yığını yok');
+  assert.match(css, /--font-ui:\s*"IBM Plex Sans"/, 'ortak yazı tipi yığını yok');
 });
 
 test('açık tema zemini sıcak kâğıt tonunda ve altın AA korunuyor', () => {
