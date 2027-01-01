@@ -123,3 +123,15 @@ Bu ortamda Cloudflare kimliği yok; yayın sonrası deploy kullanıcı tarafınd
 npx wrangler deploy            # MCP_TOKEN / READONLY_TOKEN secret olarak tanımlı olmalı
 python3 regression.py --tag fix   # canlı uçta 0 FAIL hedefi
 ```
+## 2027-01-01 · v7.9.1 (build 23) imzalı release — gerçek yol
+
+- Bu oturumun token'ı `workflow_dispatch`'e izin vermiyor (HTTP 403, Actions write yok) ve
+  `release: published` olayı iş akışı dosyasını **varsayılan daldan** (`main`) okur; yayın
+  akışı bu dal'da olduğu için orada yoktur.
+- Kurulan yol: **`v*` etiketi push'la** → `.github/workflows/apk-release.yml`:
+  `versionCode` = `src/lib/version.js → APP_BUILD`, `assembleRelease` (repodaki `borsam/imza`),
+  **imza kimliği doğrulaması** (`borsam/tools/apk_imza_dogrula.py`; uyuşmazsa koşu kırmızı),
+  artifact + Release asset (`borsam-v<build>.apk`, `borsam-v<build>.apk.sha256md5.txt`).
+- Sürüm kapısı notu: `scripts/yayinla.sh` APK'yı repo kökünde arar; APK bu sandbox'a
+  indirilemez (artifact/asset CDN'leri `*.blob.core.windows.net`, `objects.githubusercontent.com`
+  ağ izin listesi dışında) → paket zip'leri üretilir, APK+sağlama GitHub Release'te durur.

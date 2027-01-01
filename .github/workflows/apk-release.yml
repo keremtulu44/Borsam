@@ -153,13 +153,28 @@ jobs:
           SURUM: ${{ steps.ver.outputs.surum }}
           VERS: ${{ steps.ver.outputs.vers }}
         run: |
+          APK="borsam/android/app/build/outputs/apk/release/app-release.apk"
+          cp "$APK" "borsam-v${SURUM}.apk"
+          # Dağıtım kuralı: sha256 + md5 yayında yazılı olmalı — sidecar asset olarak üretilir,
+          # böylece APK'nın kendisini indiremeyen bir ortam (ağ izin listesi) de doğrulayabilir.
+          { sha256sum "borsam-v${SURUM}.apk"; md5sum "borsam-v${SURUM}.apk"; } > "borsam-v${SURUM}.apk.sha256md5.txt"
+          cat "borsam-v${SURUM}.apk.sha256md5.txt"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat "borsam-v${SURUM}.apk.sha256md5.txt" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            cp borsam/android/app/build/outputs/apk/release/app-release.apk "borsam-v${SURUM}.apk"
-            gh release upload "${GITHUB_REF_NAME}" "borsam-v${SURUM}.apk" --clobber
-            echo "Asset eklendi: borsam-v${SURUM}.apk (${GITHUB_REF_NAME})"
+            gh release upload "${GITHUB_REF_NAME}" "borsam-v${SURUM}.apk" "borsam-v${SURUM}.apk.sha256md5.txt" --clobber
+            echo "Asset eklendi: borsam-v${SURUM}.apk + sha256/md5 (${GITHUB_REF_NAME})" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo "Release ${GITHUB_REF_NAME} henüz yok; artifact indirilebilir durumda."
+            echo "Release ${GITHUB_REF_NAME} henüz yok; artifact indirilebilir durumda." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Sağlama toplamını artifact olarak da sakla
+        uses: actions/upload-artifact@v4
+        with:
+          name: borsam-v${{ steps.ver.outputs.surum }}-salg
+          path: borsam-v${{ steps.ver.outputs.surum }}.apk.sha256md5.txt
+          if-no-files-found: warn
 
       - name: Gradle logunu hata durumunda yükle
         if: failure()

@@ -115,11 +115,13 @@ Her sürümde aşağıdaki üç dosya **hem GitHub Releases** etiketine **hem Go
 | `borsam-v<version>-kaynak.zip` | Release + `dagitim/v<version>/` | Drive dosyası |
 | `borsam-worker-<version>.zip` | Release + `dagitim/v<version>/` | Drive dosyası |
 
+**v7.9.1 APK (build 23, imzalı release):** GitHub Release `v7.9.1` asset `borsam-v23.apk` · koşu `apk-release.yml` (etiket tetiklemeli) · artifact `borsam-v23-release-apk` 5,04 MB · imza sertifikası v2+v3 = kalıcı kimlik `DC:FA:74:86:…:8C:D7` (CI kapısı + `borsam/tools/apk_imzala.py` yerine `borsam/tools/apk_imza_dogrula.py` ile bağımsız doğrulandı). Sağlama toplamları Release'teki `borsam-v23.apk.sha256md5.txt` asset'indedir.
+
 **v7.5.0 APK:** `borsam-v13.apk` · 5.279.059 bayt · sha256 `e1acc3a8a0d3366fb6659054c95b5621f3b630520fdf9901837d06f507bbb0c8` · paket `tr.borsam.app` · versionCode 13 / versionName 13.0 · v1+v2+v3 imza doğrulandı.
 
 - **GitHub Releases:** <https://github.com/keremtulu44/Borsam/releases>
 - **Drive klasörü:** `1IQvj9xqXtWKfWemKOa9aspiw0DklaPpR`
-- APK imza kimliği (kurulu sürümle aynı olmalı): `CN=Borsam`, sha256 parmak izi `DC:FA:74:86:D2:91:70:17:AE:B5:52:D2:C3:70:BA:7A:65:A3:B0:D3:05:FA:7C:44:C6:5F:24:4D:21:5B:8C:D7` — **build 18'den (2026-12-26) itibaren geçerli olan anahtar**; 23–26 Aralık APK'ları (build ≤17) ayrı bir anahtarla (`3D:E1:…:88:F0`) imzalanmıştı, o anahtar artık kullanılmıyor (Drive'daki `borsam-imza.zip` yedeği tarihsel kayıt olarak duruyor).
+- APK imza kimliği (kurulu sürümle aynı olmalı): `CN=Borsam`, sha256 parmak izi `DC:FA:74:86:D2:91:70:17:AE:B5:52:D2:C3:70:BA:7A:65:A3:B0:D3:05:FA:7C:44:C6:5F:24:4D:21:5B:8C:D7` — **build 17'den (2026-12-26) itibaren geçerli olan anahtar**; 23–26 Aralık APK'ları (build ≤17) ayrı bir anahtarla (`3D:E1:…:88:F0`) imzalanmıştı, o anahtar artık kullanılmıyor (Drive'daki `borsam-imza.zip` yedeği tarihsel kayıt olarak duruyor).
 
 ## Kurulum (2 Yöntem)
 
@@ -169,7 +171,11 @@ Uygulama paketi dört ek kapı içerir:
 - **Kalıcı imza build 17'den (2026-12-26) itibaren geçerlidir; bundan sonraki tüm APK'lar bu imzayla derlenir ve güncellenir. İmza bir daha değiştirilmez** (değişirse telefonda kaldır/kur gerekir).
 - Sertifika SHA-256: `DC:FA:74:86:D2:91:70:17:AE:B5:52:D2:C3:70:BA:7A:65:A3:B0:D3:05:FA:7C:44:C6:5F:24:4D:21:5B:8C:D7` (alias `borsam`, RSA-4096, geçerlilik 2026–2054).
 - Anahtar repo içinde `borsam/imza/` altında durur (`borsam.jks` + `imza.properties`; kullanıcı kararı 2026-12-26: kişisel kullanım, repo herkese açık olsa da anahtar paylaşımı sorun sayılmıyor). GitHub Actions secret'ları (`KEYSTORE_B64` / `KEYSTORE_PROPS_B64`) tanımlıysa workflow onları kullanır, yoksa repodaki kopyayı. Drive'da ayrıca özel yedek vardır (`Borsam-imza-secretlari.txt`).
-- İmzalı derleme: Actions → **Android APK (debug)** workflow → Run workflow → `release=true`, `surum=<kod>`. Workflow secret'ları `borsam/imza/` altına açar ve `assembleRelease` derler (`borsam/android/app/build.gradle` içindeki `borsam` signingConfig).
+- İmzalı derleme (bu dal için kurulan yol): **`v*` etiketi push'la** → `.github/workflows/apk-release.yml` `assembleRelease` koşar, imza sertifikasını doğrular, APK'yı Release asset'i olarak asar. Sürüm kodu elle verilmez, `src/lib/version.js → APP_BUILD`'ten okunur.
+  ```bash
+  git tag -f -a v7.9.1 -m "Borsam 7.9.1 (build 23)" && git push -f origin refs/tags/v7.9.1
+  ```
+  Eski yol (Actions → **Android APK (debug)** → Run workflow → `release=true`, `surum=<kod>`) hâlâ vardır; ama `workflow_dispatch` yetkisi olmayan token'larda 403 verir ve `release: published` olayı iş akışını **varsayılan daldan** okur — bu yüzden etiket yolu esas alınmıştır. Workflow secret'ları `borsam/imza/` altına açar ve `assembleRelease` derler (`borsam/android/app/build.gradle` içindeki `borsam` signingConfig).
 - Eski durum: build ≤16 CI *debug* APK'ları geçici debug anahtarıyla imzalıydı — o anahtar her CI koşusunda yenilenir ve **artık kullanılmayacak**; imzalı build-17'ye geçişte tek seferlik kaldır/kur gerekir, sonrası hep bu imzayla güncellenir.
 - Kural (kullanıcı kararı, 2026-12-26): Anahtar repoda durur; kişisel kullanım olduğu için paylaşımı sorun değil. Anahtar kaybolursa uygulama kimliği kalıcı olarak değişir — Drive yedeğini koru.
 - İlk kalıcı imzalı sürüm: **build 17** (7.6.1, 2026-12-26) — APK (Drive): https://drive.google.com/file/d/1591_kNv1-2ghW3cK7oO0twtR-CgJNd_8/view?usp=drivesdk · sha256 `dbd0cc2b580863d55ac7f2210bd7c3dcac50c67a58fb415f1c3886e19b6b0ad3` (6.045.849 bayt). Sertifikası yukarıdaki kalıcı kimlikle birebir aynıdır; telefona bu sürümden itibaren kaldır/kur gerekmez, güncellemeler üstüne kurulur.

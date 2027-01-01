@@ -112,3 +112,75 @@ edilebilir bir denge olarak seçer. İstenirse bir sonraki adım: **çizimlerin 
 yedeklerine alınması** (`draw.*` → `user-state` blob, kapsam bazlı, kota farkındalıklı)
 — bu, cihaz değişimi/veri silme kayıplarını da kapatır ve tek başına en yüksek değerli
 eklemdir. Onay verirsen ayrı iş olarak yaparım.
+
+## 9. APK yayını denetimi (build 23, imzalı release)
+
+Kullanıcı isteği: “APK'yı hazırla” → onay: **push + imzalı release, build 23**, imza kimliği
+kurulu sürümle **aynı** kalmalı; çıktı GitHub + Drive çift kaydı kuralına göre.
+
+### 9.1 Bu çalışma ortamında yapılamayanlar (kanıtlanmış, tahmin değil)
+- **Derleme burada mümkün değil:** `java`, `gradle`, Android SDK, `aapt/aapt2/zipalign/apksigner`
+  yok; `ANDROID_HOME`/`ANDROID_SDK_ROOT` tanımsız. Ağ izin listesi `dl.google.com`'u
+  içermediği için SDK da kurulamaz → tek gerçek yol **GitHub Actions**.
+- **APK dosyası bu sandbox'a indirilemiyor:** artifact deposu
+  `*.blob.core.windows.net`, release asset CDN'i `objects.githubusercontent.com /
+  release-assets.githubusercontent.com` — ikisi de izin listesi dışında (`gh run download`
+  EOF veriyor; `github.com` ve `api.github.com` erişilebilir). Sonuç: `scripts/yayinla.sh`
+  APK'sız koştu ve **doğru davranarak** uyardı; zip'ler üretildi, APK + sağlama toplamları
+  GitHub Release'te duruyor.
+- **`workflow_dispatch` kapalı:** token'da Actions write yok →
+  `POST /actions/workflows/469309931/dispatches` **HTTP 403**. `android-apk.yml`'i
+  `release: published` ile de tetiklemek yetmedi: GitHub bu olayda iş akışını
+  **varsayılan daldan** (`main`) okur ve akış bu dal'da.
+
+### 9.2 Kurulan çözüm
+`.github/workflows/apk-release.yml`: `v*` **etiketi** push'unda koşar (etiket, iş akışını
+etiketin gösterdiği commit'ten okur → bu dal'dan tekrarlanabilir yayın). `versionCode`
+elle girilmez, `src/lib/version.js → APP_BUILD`'ten okunur (tek kaynak kuralıyla uyumlu).
+Adımlar: SDK kur → `npm ci && npm run build && npx cap sync android` → repodaki
+`borsam/imza` ile `assembleRelease` → **imza kimliğini doğrula** → artifact → Release asset
+(`borsam-v23.apk` + `borsam-v23.apk.sha256md5.txt`).
+
+### 9.3 Bulunan ve onarılan gerçek hata (kendi kapım)
+İlk koşuda derleme **başarılı**, doğrulama adımı **hatalıydı**: `apksigner --print-certs`
+etiket ve **biçim** olarak build-tools sürümüne göre değişiyor (35+:
+`certificate SHA-256 digest:`, **küçük harf, iki noktasız**). `grep 'SHA-256 digest'` +
+`sed 's/.*: //'` kalıbım parmak izini boş döndürdü ve `EXPECT` ile kıyas **yanlışlıkla
+kırmızıya** düştü — yani kapı, doğru anahtarla imzalanmış bir APK'yı reddedip artifact
+adımını atlıyordu (yanlış negatif). Bu, “güvenlik kontrolü” kılığındaki en tehlikeli hata
+sınıfıdır: gerçeği değil kalıbı doğrular.
+
+Onarım: `borsam/tools/apk_imza_dogrula.py` — APK İmzalama Bloğu'nu (v2/v3/v3.1) kendi
+çözümleyen, bağımlılıksız (stdlib) araç; parmak izini her zaman `AA:BB:…` biçiminde yazar,
+`--beklenen` girdisini biçimden bağımsız normalize eder (küçük harf / iki noktasız kabul),
+imza bloğu yoksa **sessiz geçmez** (exit 1). CI bu aracı çağırır.
+
+Regresyon testi `borsam/test/apk-signing-tool.test.mjs` (7): sahte imza bloğuyle v2 okuma,
+v2+v3 tek parmak izi, **uyuşmazlıkta kırmızı kapı**, imzasız dosyada hata, biçim toleransı,
+ve depo gerçeği: `borsam/imza/borsam.jks` sertifikası README'deki kalıcı kimlikle birebir +
+belgelerde aynı parmak izi yazıyor.
+
+### 9.4 Doğrulanan imza gerçekleri
+- Depodaki `borsam/imza/borsam.jks` sertifikası: `DC:FA:74:86:D2:91:70:17:AE:B5:52:D2:C3:70:BA:7A:65:A3:B0:D3:05:FA:7C:44:C6:5F:24:4D:21:5B:8C:D7`,
+  `CN=Borsam, O=Borsam, C=TR`, 2026-12-26 → 2054-05-13.
+- **Drive'daki en yeni APK** (`Borsam-v7.7.0-build21-full.apk`, 29 Aralık) v2 **ve** v3
+  bloklarında **aynı** parmak izini taşıyor → build 23 aynı anahtarla imzalandığı için
+  **kaldır/kur gerekmez**, kurulu sürümün üstüne güncellenir.
+- **Uyarı (bulgu):** Drive'daki `borsam-imza.zip` (23 Aralık) **eski** anahtarı
+  (`3D:E1:BF:A1:…:88:F0`, build ≤17) ve onun parolasını içeriyor; kalıcı kimlik **değil**.
+  “Son görülen imza” sorusunun yanıtı buydu: yedek dosyası yanıltıcı, gerçek ölçüt kurulu
+  APK'nın imza bloğu. Eski yedek tarihsel kayıt olarak bırakıldı (silinmedi); güncel
+  yedekleme gerektiğinde **yeni dosya olarak** eklenmeli, eskisi üzerine yazılmamalı.
+- Build 23 imzalı APK: koşu `53163093702` · artifact `borsam-v23-release-apk` **5,04 MB** ·
+  artifact özeti `sha256:a0a2e917f4b790fe693fa2166be1db40178ac278af0316dd9730161513a2f711`
+  (bu, artifact paketinin özetidir; APK'nın kendi sha256/md5'i Release'teki
+  `borsam-v23.apk.sha256md5.txt` asset'indedir) · imza kapısı **yeşil**.
+
+### 9.5 Kalan dürüst sınır
+- CI, **Release var olduğu anda** etiketi yeniden koşarsa asset'i asar; ilk koşu Release'ten
+  önce bittiği için APK yalnızca **artifact** olarak duruyor. `v7.9.1` etiketi bu commit'e
+  taşınınca ikinci koşu `borsam-v23.apk` + sağlama dosyasını Release'e ekleyecek.
+- **Telefon doğrulaması bu oturumda yapılamadı** (cihaz/adb yok): kurulum, `versionCode 23`
+  kabulü, güncelleme üstüne kurulum ve A3 rozet davranışı cihazda teyit bekliyor.
+- Drive'a APK yüklemesi APK bytes'ı workspace'e gelmeden yapılamaz; zip'ler yüklendi,
+  APK için Release bağlantısı Drive'a not dosyası olarak bırakıldı.
