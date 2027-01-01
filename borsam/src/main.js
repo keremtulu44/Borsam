@@ -38,6 +38,7 @@ import { duplicateSpec } from './drawing-edit.js';
 import { VelaDrawingAdapter } from './drawing-runtime.js';
 import { canonicalAssetId, canonicalScopeKey, storageScopeKey as toStorageScopeKey } from './asset-scope.js';
 import { classifyOperation, stableStringify } from '../../shared/approval-contract.js';
+import { createAutoSave } from './autosave.js';
 import { $, el, load, loadList, save as saveStorage, setStorageFailureListener, STORAGE_REASONS,
   sleep, num, pct, spanPrice, TF, TAPE, TAPE_SHORT, shortCode, svg, ICONS, avIcon } from './ui-helpers.js';
 
@@ -647,15 +648,96 @@ function restoreScope(scope, { migrateFrom = null } = {}) {
   finally { drawingPersistenceDepth = previousDepth; }
 }
 
-const keep = () => {
+/** A3 · mbar kayıt rozeti: ● kaydedildi / ○ bekliyor / ! kaydedilemedi. */
+let saveStateTimer = null;
+function paintSaveState(state = {}) {
+  const node = $('save-state');
+  if (!node) return;
+  const dirty = Boolean(state.dirty);
+  const failed = Number(state.consecutiveFailures) > 0;
+  const st = failed ? 'failed' : dirty ? 'pending' : 'saved';
+  node.dataset.state = st;
+  const at = state.lastSavedAt ? new Date(state.lastSavedAt) : null;
+  const hhmm = at ? `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}` : '';
+  node.textContent = failed ? 'kaydedilemedi' : dirty ? 'kaydediliyor…' : (hhmm ? `kaydetti ${hhmm}` : 'kaydedildi');
+  node.title = failed
+    ? 'Çizimler yerel depolamaya yazılamıyor (depolama dolu olabilir). Eski çizimleri silin veya bulut yedeğini kullanın.'
+    : dirty
+      ? 'Yazım bekliyor — kapsam/transaction nedeniyle ertelendi, otomatik yeniden denenecek.'
+      : `Çizimler bu cihazda saklandı${hhmm ? ` · son kayıt ${hhmm}` : ''}`;
+  if (st === 'saved') {
+    clearTimeout(saveStateTimer);
+    saveStateTimer = setTimeout(() => { const n = $('save-state'); if (n && n.dataset.state === 'saved') n.textContent = 'kaydedildi'; }, 8_000);
+    saveStateTimer?.unref?.();
+  }
+}
+
+/**
+ * Aktif kapsamın çizimlerini yerel depolamaya yazar.
+ * DENETİM 2027-01-01 (A3): eskiden `keep()` bekçiye takılınca hiçbir şey yapmadan
+ * çıkıyordu — o pencerede gelen çizim olayı BİR DAHA DENENMİYORDU (kullanıcı çizimi
+ * ekranda görür, kaydı yoktur). Artık bekçi sebebiyle yazılamayan kayıt "kirli"
+ * sayılır ve autosave zamanlayıcısı koşul sağlanınca yeniden dener.
+ * Dönen: { written, skip?, ok?, reason? }
+ */
+const collectDrawingState = () => {
   // Transaction/preview sırasında Vela event'leri kalıcı state yazamaz. Commit/rollback
   // yalnızca DrawingTransactionManager.persist callback'ini çağırır.
-  if (drawingPersistenceDepth > 0 || !hasChart() || !auto || assetId() !== currentChartAsset) return;
-  if (loadedScope !== storeKey()) return;
-  const storageScope = storageScopeKey();
-  save(`draw.${storageScope}`, chart().drawings.toJSON());
-  save(`auto.${storageScope}`, auto.owned);
-  save(`drawmeta.${storageScope}`, drawingMetadata ?? {});
+  if (!hasChart() || !auto) return { ok: false, skip: 'chart' };
+  if (drawingPersistenceDepth > 0) return { ok: false, skip: 'depth' };
+  if (assetId() !== currentChartAsset) return { ok: false, skip: 'asset' };
+  if (loadedScope !== storeKey()) return { ok: false, skip: 'scope' };
+  return {
+    ok: true,
+    payload: {
+      scope: storageScopeKey(),
+      drawings: chart().drawings.toJSON(),
+      owned: auto.owned,
+      metadata: drawingMetadata ?? {},
+    },
+  };
+};
+
+const writeDrawingState = ({ scope, drawings, owned, metadata } = {}) => {
+  const a = save(`draw.${scope}`, drawings);
+  const b = save(`auto.${scope}`, owned);
+  const c = save(`drawmeta.${scope}`, metadata ?? {});
+  const ok = a.ok !== false && b.ok !== false && c.ok !== false;
+  return ok
+    ? { ok: true, written: true, scope }
+    : { ok: false, written: false, reason: (a.ok === false && a.reason) || (b.ok === false && b.reason) || c.reason || 'write_failed' };
+};
+
+/** Hemen yaz: bekçi takılırsa { written:false, skip } döner (kirli kalır). */
+const persistDrawings = () => {
+  const taken = collectDrawingState();
+  if (!taken.ok) return { written: false, skip: taken.skip };
+  const r = writeDrawingState(taken.payload);
+  return { ...r, written: Boolean(r.ok) };
+};
+
+// A3: kayıt sürekliliği. Kirli kalan yazım periyodik olarak + sayfa gizlenirken /
+// kapanırken (Android WebView öldürülmeden önce) yeniden denenir.
+const drawingAutosave = createAutoSave({
+  now: () => Date.now(),
+  collect: collectDrawingState,
+  write: writeDrawingState,
+  intervalMs: 15_000,
+  debounceMs: 500,
+  maxWaitMs: 3_000,
+  onStatus: (state) => paintSaveState(state),
+  onError: ({ reason }) => {
+    // A1 depolama dinleyicisi zaten toast basıyor; burada yalnız log + rozet.
+    if (reason === 'quota') console.warn('çizimler kaydedilemedi: depolama kotası dolu');
+  },
+  logger: (where, error) => console.warn('autosave', where, error),
+});
+
+const keep = () => {
+  const r = persistDrawings();
+  if (r.written) drawingAutosave.settle({ origin: 'event' });
+  else drawingAutosave.mark();
+  return r;
 };
 
 // ---------- Ortak drawing runtime (snapshot → apply → verify → commit/rollback) ----------
@@ -994,9 +1076,12 @@ function ensureDrawingRuntime() {
       // Transaction event gate'i kapalıyken tek yetkili yazma budur.
       // Mantıksal scope canonical; fiziksel kayıt anahtarı eski biçimini korur.
       const storageScope = storageScopeKey(scopeKey);
-      saveStorage(`draw.${storageScope}`, document);
-      saveStorage(`auto.${storageScope}`, owned);
-      saveStorage(`drawmeta.${storageScope}`, metadata);
+      const r1 = saveStorage(`draw.${storageScope}`, document);
+      const r2 = saveStorage(`auto.${storageScope}`, owned);
+      const r3 = saveStorage(`drawmeta.${storageScope}`, metadata);
+      // A3: transaction yazdıysa kirli sayma; yazamadıysa autosave devralır.
+      if (r1.ok !== false && r2.ok !== false && r3.ok !== false) drawingAutosave.settle({ origin: 'transaction' });
+      else drawingAutosave.mark();
     },
   });
   drawingPreview = new DrawingPreview({
@@ -1692,6 +1777,8 @@ function paintBistStatus() {
   txt.textContent = st.label;
 }
 paintBistStatus();
+drawingAutosave.start();
+drawingAutosave.attachLifecycle({ document, window });
 setInterval(() => { if (!document.hidden) paintBistStatus(); }, 60_000);
 
 $('btn-theme').onclick = () => {
@@ -5723,6 +5810,11 @@ if (!isApp) {
     submit,
     bars,
     auto: () => auto,
+    // A3: kayıt sürekliliği durumu (rozet + yeniden deneme).
+    saveState: () => drawingAutosave.status(),
+    flushSave: (origin = 'manual') => drawingAutosave.flush(origin),
+    markUnsaved: () => drawingAutosave.mark(),
+    settleSave: (origin = 'external') => drawingAutosave.settle({ origin }),
     tapeQuotes,
     settings,
     showDraw,
