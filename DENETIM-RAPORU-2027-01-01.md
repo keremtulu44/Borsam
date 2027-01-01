@@ -173,7 +173,7 @@ belgelerde aynı parmak izi yazıyor.
   yedekleme gerektiğinde **yeni dosya olarak** eklenmeli, eskisi üzerine yazılmamalı.
 - Build 23 imzalı APK: koşu `53163785822` (15 adımın tamamı **yeşil**, imza kapısı dâhil) ·
   GitHub Release `v7.9.1` asset `borsam-v23.apk` · **5.589.468 bayt** ·
-  sha256 `07d7ff417f39589e37f1e51304a050907f4889d2d9923cb4fad82c9bf6c1358e` · md5 `06b970d222f9403c5beb176b75ac2a60` · sidecar asset `borsam-v23.apk.sha256md5.txt`.
+  sha256 `c8cccd73c5c56040edda0758b8b59c682c54a6dfdb451e021961755ba5172814` · md5 `0b315dbb69a8285b1cc3bc3ad98b8dc5` · sidecar asset `borsam-v23.apk.sha256md5.txt`.
   Repodaki kurulu-önceki `dagitim/v7.9.0/borsam-v22.apk` (6.195.001 bayt) de aynı
   sertifikayı taşıyor → güncelleme yolu güvenli (doğrulandı).
 
@@ -205,7 +205,12 @@ Kalıcı kapı (`test/doc-identity.test.mjs`, 2 yeni test):
    7.4.0=12, 7.2.0=10, 7.1.0=9). Böylece bir sonraki bump geçmişi tekrar mevcut build'e
    kilitleyemez.
 
-Bu onarım **yayımlanmış APK'nın içinded**i (asset changelog'u taşıyor) → `v7.9.1` etiketi
-düzeltme commit'ine taşınıp imzalı derleme **yeniden** koştu; Release asset'i `--clobber`
-ile güncellendi, sha256/md5 belgelerde yeni değerlerle yenilendi. Aynı `versionCode 23`,
-aynı imza anahtarı.
+Bu onarım **yayımlanmış APK'nın içindeydi** (Release asset'i changelog'u taşıyor) →
+`v7.9.1` etiketi düzeltme commit'ine taşındı, imzalı derleme yeniden koştu (koşu
+`53164735063`, 15 adım yeşil) ve Release asset'i `--clobber` ile güncellendi.
+Aynı `versionCode 23`, aynı imza anahtarı; bayt farklılığı yalnız changelog verisinden:
+
+- güncel asset: `borsam-v23.apk` · 5.589.468 bayt
+- sha256 `c8cccd73c5c56040edda0758b8b59c682c54a6dfdb451e021961755ba5172814`
+- md5 `0b315dbb69a8285b1cc3bc3ad98b8dc5`
+- ilk (bayat) yayının toplamları `07d7ff41…`/`06b970d2…` idi; belgelerde güncel değerler var.
