@@ -3,7 +3,7 @@
 // Korumalı (Bearer Token): POST /mcp, /api/*, WSS /ws/phone
 import { PhoneRelay } from './relay-do.js';
 import { handleMcpJsonRpc, runTool, MCP_TOOLS } from './mcp.js';
-import { AGENT_LIMITS, CONTRACT_VERSION, agentContract } from './lib/agent.js';
+import { AGENT_LIMITS, CONTRACT_VERSION, agentContract, errorContract, planToolCall, recordToolCall } from './lib/agent.js';
 import { buildLlmsTxt, buildLlmsFull, buildGuideHtml, buildOpenApi, buildSkillMd } from './guide.js';
 import { findAsset, ONS_GRAM } from './lib/assets.js';
 import { bistStatus } from './lib/market-status.js';
@@ -26,6 +26,22 @@ const withCors = (res) => {
 };
 
 const json = (data, status = 200) => withCors(Response.json(data, { status }));
+
+/**
+ * DENETİM 2027-01-01 (W10): `decodeURIComponent` bozuk percent-kodlamada
+ * URIError fırlatır (ör. /api/candles/%E0%A4%A) ve istek 500 + iç hata
+ * mesajıyla dönüyordu. Güvenli çözüm: ham değeri olduğu gibi bırak.
+ */
+const decodePath = (raw) => {
+  try { return decodeURIComponent(String(raw ?? '')); } catch { return String(raw ?? ''); }
+};
+/** ETag değerleri kullanıcı girdisi içerir: başlık tek satırlık bir ByteString olmalı. */
+const etagToken = (value) => String(value ?? '')
+  .normalize('NFKD')
+  .replace(/[^A-Za-z0-9._:-]/g, '')
+  .slice(0, 64);
+/** Batch isteği tavanı: tek HTTP isteğiyle sınırsız araç çağrısı amplifikasyonunu keser (W5). */
+const MAX_BATCH_ITEMS = 16;
 
 /** Sabit uzunlukta SHA-256 özetleri üzerinde sabit zamanlı karşılaştırma (uzunluk sızıntısı yok). */
 async function timingSafeEqual(a, b) {
@@ -141,6 +157,50 @@ async function tvScanQuote(asset) {
     open: row[2] ?? null, high: row[3] ?? null, low: row[4] ?? null, volume: row[5] ?? null,
     source: 'tradingview', asOf: new Date().toISOString(),
   };
+}
+
+/**
+ * DENETİM 2027-01-01 (W6): /api/tv/* uçları runTool dışındaydı — bütçe, döngü
+ * koruması ve oturum defteri dışında kaldıkları için aynı token ile sınırsız
+ * dış sağlayıcı isteği attırılabiliyordu. Uçlar artık aynı defter planından
+ * geçer: birim okuma bütçesinden düşer, tekrarlanan hata döngüsü kesilir ve
+ * çağrı get_session_digest günlüğünde görünür.
+ */
+async function tvGuarded(ctx, kind, args, handler) {
+  const startedAt = Date.now();
+  const plan = planToolCall({ sessionKey: ctx?.sessionId || 'local', tool: kind, args, reusable: false, now: startedAt });
+  if (plan.action === 'budget') {
+    return json({
+      ok: false,
+      error: `Dakikalık ${plan.bucket} bütçesi aşıldı (${plan.usedRounded}/${plan.limit} birim).`,
+      data: null, code: 'budget_exceeded', warnings: [],
+      retryAfterMs: plan.retryAfterMs,
+      errorInfo: errorContract('budget_exceeded', { retryAfterMs: plan.retryAfterMs }),
+      meta: { tool: kind },
+    }, 429);
+  }
+  if (plan.action === 'loop') {
+    return json({
+      ok: false, error: 'Ajan döngüsü tespit edildi: aynı hatalı TV isteği tekrarlandı.',
+      data: null, code: 'agent_loop_detected', warnings: [], stopRepeat: true,
+      errorInfo: errorContract('agent_loop_detected', { retryAfterMs: plan.retryAfterMs, attempts: plan.attempts }),
+      meta: { tool: kind },
+    }, 429);
+  }
+  const res = await handler();
+  let ok = res.status < 400;
+  let code = null;
+  try {
+    const body = await res.clone().json();
+    ok = body?.ok !== false;
+    code = body?.code ?? body?.errorInfo?.code ?? null;
+  } catch { /* 304/boş gövde: durum kodu yeterli */ }
+  recordToolCall({
+    sessionKey: ctx?.sessionId || 'local', tool: kind, args,
+    startedAt, endedAt: Date.now(), ok, code, cost: plan.cost ?? 2,
+    symbol: args?.asset ?? null,
+  });
+  return res;
 }
 
 async function tvQuoteRoute(assetId) {
@@ -296,8 +356,8 @@ export default {
     // ---------- Telefon WebSocket Köprüsü (yalnız tam MCP_TOKEN) ----------
     if (p === '/ws/phone') {
       const role = await authRole(request, env, true);
-      if (role !== 'full') return json({ error: 'Yetkisiz telefon bağlantısı. MCP_TOKEN gerekir.' }, 401);
-      if (!relayStub) return json({ error: 'Telefon Relay Durable Object yapılandırılmamış.' }, 503);
+      if (role !== 'full') return json({ ok: false, code: 'unauthorized', error: 'Yetkisiz telefon bağlantısı. MCP_TOKEN gerekir.' }, 401);
+      if (!relayStub) return json({ ok: false, code: 'relay_not_configured', error: 'Telefon Relay Durable Object yapılandırılmamış.' }, 503);
       return relayStub.fetch(request);
     }
 
@@ -322,11 +382,22 @@ export default {
 
     // MCP Streamable HTTP (JSON-RPC 2.0, tekil + batch istekler)
     if (p === '/mcp') {
-      if (request.method !== 'POST') return json({ error: 'POST bekleniyor (Streamable HTTP JSON-RPC).' }, 405);
+      if (request.method !== 'POST') return json({ ok: false, code: 'method_not_allowed', error: 'POST bekleniyor (Streamable HTTP JSON-RPC).' }, 405);
       let body;
       try { body = await request.json(); } catch { return json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'JSON parse hatası.' } }, 400); }
       if (Array.isArray(body)) {
         if (!body.length) return json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Boş batch isteği.' } }, 400);
+        // W5: batch uzunluğu sınırsızdı — tek istekle binlerce araç çağrısı
+        // (bütçe sayacı hariç CPU/bellek amplifikasyonu) üretilebiliyordu.
+        const maxBatch = Number(env?.MCP_MAX_BATCH) > 0 ? Number(env.MCP_MAX_BATCH) : MAX_BATCH_ITEMS;
+        if (body.length > maxBatch) {
+          return json({
+            jsonrpc: '2.0', id: null,
+            error: { code: -32600, message: `Batch isteği en fazla ${maxBatch} unsur içerebilir (gelen: ${body.length}).` },
+            ok: false,
+            errorInfo: { ...errorContract('invalid_value'), stopRepeat: true, maxBatch, received: body.length },
+          }, 413);
+        }
         const results = (await Promise.all(body.map((item) => handleMcpJsonRpc(item, ctx)))).filter((r) => r !== null);
         if (!results.length) return withSession(withCors(new Response(null, { status: 202 })), sessionId);
         return withSession(json(results), sessionId);
@@ -354,32 +425,34 @@ export default {
       };
       if (p === '/api/status') return restTool('get_market_status', {});
       if (p === '/api/search') return restTool('search_assets', { query: url.searchParams.get('q') || '', limit: url.searchParams.get('limit') || 20 });
-      if (p.startsWith('/api/quote/')) return restTool('get_quote', { symbol: decodeURIComponent(p.slice('/api/quote/'.length)) });
+      if (p.startsWith('/api/quote/')) return restTool('get_quote', { symbol: decodePath(p.slice('/api/quote/'.length)) });
       if (p.startsWith('/api/candles/')) {
         // ETag'li mumlar (v7.7, P2-13): seri değişmediyse 304 → gövde/bütçe tasarrufu.
-        const symbol = decodeURIComponent(p.slice('/api/candles/'.length));
+        const symbol = decodePath(p.slice('/api/candles/'.length));
         const tf = url.searchParams.get('tf') || 'D';
-        const limit = Number(url.searchParams.get('limit') || 80);
+        const rawLimit = Number(url.searchParams.get('limit'));
+        const limit = Number.isFinite(rawLimit) ? rawLimit : 80;
         const r = await runTool('get_candles', { symbol, timeframe: tf, limit }, ctx);
         let envObj = {};
         try { envObj = JSON.parse(r.content?.[0]?.text || '{}'); } catch { /* boş zarf */ }
         if (r.isError) return json(envObj, 400);
         const candles = envObj.data?.candles ?? envObj.candles ?? [];
-        const etag = `W/"c-${symbol}-${tf}-${limit}-${candles.at(-1)?.time ?? 0}-${candles.length}"`;
+        // W6: sembol/TF ham girdi; kontrol karakteri başlığı bozup 500 üretebiliyordu.
+        const etag = `W/"c-${etagToken(symbol)}-${etagToken(tf)}-${limit}-${Number(candles.at(-1)?.time) || 0}-${candles.length}"`;
         if ((request.headers.get('If-None-Match') || '') === etag) {
           return withCors(new Response(null, { status: 304, headers: { ETag: etag } }));
         }
         return withEtag(json(envObj, 200), etag);
       }
       if (p.startsWith('/api/analyze/')) {
-        const code = decodeURIComponent(p.slice('/api/analyze/'.length));
+        // W6: eskiden burada ham JSON.parse vardı; bozuk araç yanıtı 500 + iç mesaj
+        // üretiyordu. restTool aynı işi 502 invalid_tool_response ile yapıyor.
+        const code = decodePath(p.slice('/api/analyze/'.length));
         const tf = url.searchParams.get('tf') || 'D';
-        const res = await runTool('get_full_analysis', { symbol: code, timeframe: tf }, ctx);
-        const txt = res.content?.[0]?.text || '{}';
-        return json(JSON.parse(txt), res.isError ? 400 : 200);
+        return restTool('get_full_analysis', { symbol: code, timeframe: tf });
       }
       if (p.startsWith('/api/scan/')) {
-        const univ = decodeURIComponent(p.slice('/api/scan/'.length));
+        const univ = decodePath(p.slice('/api/scan/'.length));
         const args = {
           universe: univ,
           preset: url.searchParams.get('preset') || 'all',
@@ -397,21 +470,25 @@ export default {
         return restTool('scan_bist', args);
       }
       // TV beslemesi (v7.7): kota her rolde, mumlar env.TV_CHARTDATA_URL ile.
+      // v7.9.1 (W6): iki uç da defter planından geçer (bütçe + döngü + denetim izi).
       if (p.startsWith('/api/tv/quote/')) {
-        return tvQuoteRoute(decodeURIComponent(p.slice('/api/tv/quote/'.length)));
+        const assetId = decodePath(p.slice('/api/tv/quote/'.length));
+        return tvGuarded(ctx, 'tv_quote', { asset: assetId }, () => tvQuoteRoute(assetId));
       }
       if (p.startsWith('/api/tv/candles/')) {
-        return tvCandlesRoute(request, env, decodeURIComponent(p.slice('/api/tv/candles/'.length)), url);
+        const assetId = decodePath(p.slice('/api/tv/candles/'.length));
+        return tvGuarded(ctx, 'tv_candles', { asset: assetId, tf: url.searchParams.get('tf') || 'D' },
+          () => tvCandlesRoute(request, env, assetId, url));
       }
       // Kullanıcı durumu yedeği (v7.7, P2-11): okuma her rolde, yazma yalnız tam token.
       if (p === '/api/user-state') {
-        if (!relayStub) return json({ error: 'Telefon Relay Durable Object yapılandırılmamış.' }, 503);
+        if (!relayStub) return json({ ok: false, code: 'relay_not_configured', error: 'Telefon Relay Durable Object yapılandırılmamış.' }, 503);
         if (request.method === 'GET') {
           const r = await relayStub.fetch('https://relay.internal/internal/user-state');
           return json(await r.json().catch(() => ({ ok: false, error: 'Durum okunamadı.' })), r.ok ? 200 : 502);
         }
         if (request.method === 'PUT') {
-          if (role !== 'full') return json({ error: 'Kullanıcı durumu yalnızca tam yetkili MCP_TOKEN ile yazılabilir.' }, 403);
+          if (role !== 'full') return json({ ok: false, code: 'forbidden', error: 'Kullanıcı durumu yalnızca tam yetkili MCP_TOKEN ile yazılabilir.' }, 403);
           const body = await request.json().catch(() => null);
           const blobError = userBlobError(body?.blob);
           if (blobError) return json({ ok: false, error: blobError }, 400);
@@ -421,7 +498,7 @@ export default {
           });
           return json(await r.json().catch(() => ({ ok: false, error: 'Durum kaydedilemedi.' })), r.ok ? 200 : 502);
         }
-        return json({ error: 'GET veya PUT bekleniyor.' }, 405);
+        return json({ ok: false, code: 'method_not_allowed', error: 'GET veya PUT bekleniyor.' }, 405);
       }
       // Kaçırılmış alarmlar (v7.7, P2-12): olay listesi her rolde, onay yalnız tam token.
       if (p === '/api/alarms/events') {
@@ -430,9 +507,9 @@ export default {
         return json(await r.json().catch(() => ({ ok: true, events: [] })));
       }
       if (p === '/api/alarms/ack') {
-        if (request.method !== 'POST') return json({ error: 'POST bekleniyor.' }, 405);
-        if (role !== 'full') return json({ error: 'Alarm onayı tam token ister.' }, 403);
-        if (!relayStub) return json({ error: 'Telefon Relay Durable Object yapılandırılmamış.' }, 503);
+        if (request.method !== 'POST') return json({ ok: false, code: 'method_not_allowed', error: 'POST bekleniyor.' }, 405);
+        if (role !== 'full') return json({ ok: false, code: 'forbidden', error: 'Alarm onayı tam token ister.' }, 403);
+        if (!relayStub) return json({ ok: false, code: 'relay_not_configured', error: 'Telefon Relay Durable Object yapılandırılmamış.' }, 503);
         const r = await relayStub.fetch('https://relay.internal/internal/alarm-events/ack', { method: 'POST', body: '{}' });
         return json(await r.json().catch(() => ({ ok: false } )), r.ok ? 200 : 502);
       }
@@ -461,9 +538,19 @@ export default {
         // keyfi uzattırmasına izin verilmez.
         return restTool(body.method, params);
       }
-      return json({ error: 'Uç nokta bulunamadı.', guide: `${origin}/guide` }, 404);
+      return json({ ok: false, code: 'unknown_endpoint', error: 'Uç nokta bulunamadı.', guide: `${origin}/guide` }, 404);
     } catch (e) {
-      return json({ error: e.message || String(e) }, 500);
+      // W6: iç hata metni (message) istemciye aynen yazılmıyordu; stack/URL
+      // sızıntısı riski yerine sabit kod + jenerik mesaj. Ayrıntı yalnız konsolda.
+      const detail = String(e?.message || e || 'unknown_error');
+      console.warn('[borsam] rest hatası:', url.pathname, detail);
+      return json({
+        ok: false,
+        code: 'internal_error',
+        error: 'İstek işlenemedi. parametreleri kontrol edin; aynı istekte ısrar etmeyin.',
+        errorInfo: errorContract('internal_error'),
+        guide: `${origin}/guide`,
+      }, 500);
     }
   },
 };
