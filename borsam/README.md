@@ -1,4 +1,4 @@
-# Borsam v7.7.0 (Build 20 / versionCode 20)
+# Borsam v7.9.0 (Build 22 / versionCode 22)
 
 BIST hisseleri, altın/gümüş ve döviz için grafik + çizim + yapay zekâ + hibrit MCP köprüsü asistanı.
 Kişisel kullanım için Android uygulaması (Capacitor).
@@ -8,6 +8,36 @@ Kişisel kullanım için Android uygulaması (Capacitor).
 - **Bulut radar:** `scan_bist` presetleri, zaman dilimi ve filtreler Worker ile aynı eşikleri kullanır; yerel ve bulut önbellekleri ayrı tutulur.
 - **Bulut yedek:** İzleme listesi, alarmlar, son varlıklar, görünüm ayarları ve Pine kütüphanesi token/anahtar olmadan Worker'da saklanır; kaçırılmış alarmlar listelenir.
 - **MCP köprüsü:** Native foreground-service köprüsü tembel yüklenir; tarayıcı/Node testlerinde native referansı hatasına yol açmaz.
+
+## 01.01.2027 Denetim Turu (uygulama katmanı)
+
+Kök `DENETIM-RAPORU-2027-01-01.md` ile birlikte okunur. Uygulamada bulunan ve kapatılanlar:
+
+- **A1 · Sessiz depolama kaybı (kritik-kullanıcı etkisi):** `ui-helpers.save()` her hatayı
+  `catch {}` ile yutuyordu. Capacitor WebView kotası dolduğunda (~10 MB; uzun çizim
+  geçmişi, çok varlık) çizimler **kaydedilmeden** sessizce düşüyor, kullanıcı
+  "kaydoldu" sanıyordu. Artık `save()` `{ok, reason}` döner (`quota | serialize |
+  unavailable`), hata sınıflandırılır (`QuotaExceededError`, `NS_ERROR_DOM_QUOTA_REACHED`,
+  code 22/1014) ve `setStorageFailureListener` üzerinden tek seferde (60 sn cooldown)
+  **“Kaydedilemedi”** uyarısı + Ayarlar eylemi gösterilir; sayaç `manage_indicators`
+  teşhisinde `storage` alanıyla ajana da görünür. Dairesel veri (JSON.stringify hatası)
+  de aynı yoldan raporlanır.
+- **A2 · Bozuk kayıt çökmesi:** `alerts/recent/pine/agentIndicators/agentPine/drawingTemplates`
+  anahtarlarında dizi bekleniyor, bozuk/uyumsuz kayıt (nesne, sayı, yarım JSON)
+  TypeError üretiyordu. Yeni `loadList()` biçim doğrulamasıyla boş diziye düşürür.
+- **Alarm kuralları tek kaynakta (W8):** `src/alerts.js` artık `shared/alert-contract.js`
+  import eder (protokol `2027-01-01.a1`); bulut taraması (`relay-do.js → sweepAlarms`)
+  aynı değerlendiriciyi kullanır. Tanınmayan koşul **tetiklenmez ve silinmez**
+  (`invalid` olarak raporlanır). Kilit: `test/alert-parity.test.mjs`.
+- **Doğrulanan (değişiklik gerekmedi):** asistan onay akışı fail-closed (süresi dolmuş
+  proposal `proposal_expired`, yanlış kapsam `scope_mismatch`, eşzamanlı çift onay
+  `proposal_inflight`, alt işlem hatası `operation_failed`, 12 eylem tavanı
+  `too_many_actions`); `migrateWatch` ve sohbet metni `esc()` ile korunuyor; çizim
+  transaction/rollback yolu kapsam ve history olaylarını kontrol ediyor
+  (`rollback_scope_unsafe`, `rollback_history_unsafe`, `rollback_untracked_mutation`).
+- **Test kapısı:** kök `npm test` → **172 pass / 0 fail** (yeni: `agent-ledger`,
+  `protocol-surface`, `alert-contract`, `doc-identity`), uygulama `npm test` →
+  **337 koşu / 335 pass / 2 canvas skip**, `vite build` ✓.
 
 ## Çizim düzenleme v2 + görsel kimlik (29.12.2026)
 - **Seçim artık grafiği kapatmıyor:** Tek dokunuş yalnız nesneyi seçer; seçili nesnenin üzerinde yüzen **işlem çubuğu** (stil · kopyala · kilit · göster/gizle · öne · arkaya · sil) açılır. Stil paneli çift dokunuş / kalem düğmesi ile açılır.

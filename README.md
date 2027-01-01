@@ -1,10 +1,28 @@
-# Borsam v7.7.0 / Build 20 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
+# Borsam v7.9.0 / Build 22 Hibrit MCP Sunucusu (Cloudflare Workers + SQLite Durable Object)
 
-Bu klasör, **Borsam v7.7.0** (build 20, şema `2026-12-26.v7`) için **7/24 çalışan bulut MCP sunucusu + telefon WebSocket köprüsüdür**. Sürümün ana hedefi: **güçlü bir ajana güvenli, öngörülebilir ve manipülasyonsuz bir araç yüzeyi** vermek (ajan sözleşmesi + bütçe/tekrar/döngü korumaları) ve **Ajan Konsolu** ile telefonda şeffaf denetim.
+Bu klasör, **Borsam v7.9.0** (build 22, şema `2026-12-26.v7`) için **7/24 çalışan bulut MCP sunucusu + telefon WebSocket köprüsüdür**. Sürümün ana hedefi: **güçlü bir ajana güvenli, öngörülebilir ve manipülasyonsuz bir araç yüzeyi** vermek (ajan sözleşmesi + bütçe/tekrar/döngü korumaları) ve **Ajan Konsolu** ile telefonda şeffaf denetim.
 
 > **Dağıtım kuralı (yeni sistem):** Her sürümün çıktısı **iki yerde birden** durur — **GitHub Releases** (APK + kaynak zip + worker zip, sha256 listesiyle) ve **Google Drive** (aynı dosyalar). Drive tek başına yeterli sayılmaz; GitHub'da sürüm etiketi + asset yoksa sürüm "yayınlanmış" kabul edilmez.
 
-## 27.12.2026 v7.7.0 Sürümü (mevcut kimlik)
+## 01.01.2027 Denetim Turu (v7.9.0 üzerinde, kimlik değişmedi)
+
+Kod + protokol + doküman denetimi. Ayrıntı ve ölçümler: **`DENETIM-RAPORU-2027-01-01.md`**.
+
+- **W1 bütçe:** Dakikalık bütçe gerçekten **kayan pencere**ye çevrildi. Sabit pencerede sınırın iki tarafında tam limit yeniden harcanabiliyordu (ölçülen: 61 sn'de 360 birim = 2× limit); artık kapanan dakikanın sarkan payı devralınır ve `meta.budget.carriedUsed` ile görünür.
+- **W2 zaman dilimi:** Defter anahtarı (`timeframeKey`) paylaşılı `normalizeTimeframe`'e bağlandı. Eski kopya `1h → 1` üretip **1 dakikalık dilimle çarpışıyordu** — S6 TF izolasyonu, `analysis_seen`/`drawsByTf`/`frameSeen` kayıtları yanlış anahtara yazılıyordu.
+- **W3 iddia sınıfları:** 40 araçtan 19'u generic `meta` sınıfına düşüyordu (`scan_bist` "skor diyemem" diyor ama skor dönüyordu). Yeni sınıflar: `dataset` (tarama → universe+timeframe+scannedAt atfı), `mutation_record` (çizim silme/gezinme/alarm/takip), `series` (Pine çıktısı); tanımsız araç **fail-closed `unclassified`** döner ve `test/agent-ledger.test.mjs` her aracı beyaz listede tutar.
+- **W4 prompt enjeksiyonu:** `prompts/get` argümanı doğrulanmıyordu — 27 KB rastgele metin ve enjekte ifade ajanın talimat kanalına aynen geçiyordu. Artık yalnız katalogdaki kısa sembol kodları kabul edilir (-32602).
+- **W5 batch:** Tek JSON-RPC batch isteği 16 unsurla sınırlı (`MCP_MAX_BATCH` ile yükseltilebilir); önceden sınırsızdı.
+- **W6 REST:** `/api/tv/*` uçları bütçe + döngü + denetim izine bağlandı (429 + `budget_exceeded`); `/api/analyze` ortak `restTool` zarfına geçti; ETag başlığı karakter setine kavuştu; 500 yanıtları iç hata metnini sızdırmıyor; 401/403/404/405/413 zarfları `ok:false` + `code` taşıyor.
+- **W7 önbellek:** Dedupe önbelleğine bayt tavanı (220 KB/zarf) + 5 dk TTL geldi; devasa zarflar önbelleğe alınmaz ve `get_session_digest → cache` ile `suggestions` içinde raporlanır.
+- **W8 alarm kuralları:** Yeni `shared/alert-contract.js` (protokol `2027-01-01.a1`) — uygulama (`borsam/src/alerts.js`) ve Worker (`relay-do.js → sweepAlarms`) aynı değerlendiriciyi kullanır. Eski Worker heuristiği (`above` olmayan = `below`) yedeğe karışan bir koşulu ters yönde tetikleyip kullanıcı alarmını silebiliyordu; kota çekmeleri 4'lü havuza alındı.
+- **W9 relay:** Attachment'ı okunamayan bir soket kapanınca sahipliği **bilinen** bekleyen komutlar iptal edilmiyor (sahte "bağlantı kapandı" → 504 yerine komut sahibi sokette bekliyor).
+- **W10:** Bozuk percent-kodlama (`/api/candles/%E0%A4%A`) `URIError` ile 500 üretmiyor.
+- **Doküman senkronu:** README/borsam README başlıkları `v7.9.0 / build 22`, `SURUM-DAGITIMI.md` kimlik tablosu, `AJAN-PROMPTU*.md` "40 araç" + sözleşme `2026-12-27.1`. Bu eşleşme `test/doc-identity.test.mjs` ile kilitli — sürüm yükseltirken doküman unutulursa test kırılır.
+- **Doğrulanıp dokunulmayanlar:** Sohbet metni `esc()` ile kaçırılıyor (innerHTML XSS yok), `eval`/`new Function` yok, uzak sunucuda WSS zorunlu, token yedeği iki katmanda da reddediliyor, imzalama kimliği kalıcı.
+- **Test kapısı:** kök `npm test` → **156 pass / 0 fail**, uygulama `npm test` → **328 koşu / 326 pass / 2 skip** (canvas). Yeni: `test/agent-ledger.test.mjs`, `test/protocol-surface.test.mjs`, `test/doc-identity.test.mjs`.
+
+## 27.12.2026 v7.7.0 Sürümü
 
 - **Veri zinciri:** Uygulama mum/kota isteklerinde Worker REST → TradingView beslemesi → Yahoo → son iyi önbellek sırasını kullanır; ETag ile değişmeyen seriler 304 döner.
 - **Analiz ve tarama:** `get_full_analysis`, skor kartı, destek/direnç ve `scan_bist` ortak 220 barlık temiz seri ve `full-v2` skor profilini kullanır. Tarama zaman dilimi, preset eşikleri ve filtre sınırları yanıtta açıklanır.
@@ -40,7 +58,7 @@ Bu klasör, **Borsam v7.7.0** (build 20, şema `2026-12-26.v7`) için **7/24 ça
 - **GUI-05 (yeni kanıt kuralı):** aynı kare ikinci kez alınırsa `meta.evidence.redundant:true` + `newEvidence:false` + `redundant_frame` uyarısı; önbellekten gelen tekrar da aynı denetimden geçer. "Aynı kareyi tekrar aldım, teyit ettim" yanılsaması biter.
 - **GUI-06 (zaman dilimi izolasyonu, S6):** çizimler **sembol + zaman dilimine özeldir**. Uygulama deposu `sembol#TF` anahtarıyla ayrılır (`restoreScope`), TF değişince önceki TF'nin çizimleri kaydedilir ve yeni TF'nin kendi kümesi yüklenir; eski sürümün sembol-bazlı kayıtları tek seferlik taşınır. Worker tarafında `meta.evidence.scope {symbol,timeframe,isolated:true}`, `evidence.tfScope`, `get_session_digest.drawingsByTf` ve `frameSeen`/`analysisSeen` kayıtları TF'ye göre tutulur — 15dk çizimi günlük grafik için kanıt sayılmaz.
 - **GUI-07 (analiz önkoşulu):** aynı sembol+TF için oturumda analiz çağrısı yapılmadan çizim yapılırsa `analysis_before_draw` uyarısı + `suggestedNext` (`get_support_resistance`) döner; çizim **engellenmez**, yönlendirilir.
-- **SKILL-01 (`/skill.md`):** dışarıdaki bir ajan tek HTTP isteğiyle skill paketini alır: ne zaman kullanılır / kullanılmaz, bağlantı, güven protokolü (S1–S6), 3 tarif, 29 araç grubu, limitler ve çıktı sözleşmesi. Yeni yetki vermez; `/contract.json` ile aynı protokol sürümünü taşır (`2026-12-25.t1`).
+- **SKILL-01 (`/skill.md`):** dışarıdaki bir ajan tek HTTP isteğiyle skill paketini alır: ne zaman kullanılır / kullanılmaz, bağlantı, güven protokolü (S1–S6), 3 tarif, 40 araç grubu, limitler ve çıktı sözleşmesi. Yeni yetki vermez; `/contract.json` ile aynı protokol sürümünü taşır (`2026-12-25.t1`).
 - **Test kapısı:** kök `npm test` → **88/88** (`test/v75.test.mjs`: AGENT-C1…C24). Uygulama `borsam npm test` → **115 test (113 pass + 2 skip)** (`test/v75.test.mjs`: AJAN-UI-1…7 + AJAN-PKG-1/2).
 
 ## 25.12.2026 v7.4.0 Sürümü (Sessiz Varsayılan Yok + Çizimde Piksel/Kontrast Doğrulaması)

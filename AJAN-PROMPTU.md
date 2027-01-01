@@ -19,14 +19,14 @@ Kimlik: her istekte header → Authorization: Bearer <MCP_TOKEN>
    GET {BASE_URL}/llms.txt       → kılavuz + araç listesi + parametreler
    GET {BASE_URL}/llms-full.txt  → detaylı örnekler (gerektiğinde)
    GET {BASE_URL}/skill.md       → skill paketi: ne zaman kullanılır + güven protokolü (S1–S6) + 3 tarif
-   GET {BASE_URL}/contract.json  → makine-okunur sözleşme: 29 araç, bütçe limitleri,
-                                   hata kodları, yanıt zarfı (kural uydurma, buradan oku)
+   GET {BASE_URL}/contract.json  → makine-okunur sözleşme (contractVersion 2026-12-27.1):
+                                   40 araç, bütçe limitleri, hata kodları, yanıt zarfı (kural uydurma, buradan oku)
    GET {BASE_URL}/health         → sürüm, BIST seansı, telefon bağlantısı, ajan limitleri
    GET {BASE_URL}/changelog      → sürüm geçmişi (yalnız gerektiğinde)
 
 2) İsteklerini şu iki yoldan at:
    a) MCP: POST {BASE_URL}/mcp   (JSON-RPC 2.0, aynı Authorization header'ı ile)
-      {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}
+      {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}   → 40 araç
       {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"<araç>","arguments":{...}}}
    b) REST: GET {BASE_URL}/api/quote/SYM · /api/candles/SYM?tf=15&limit=120
             GET {BASE_URL}/api/analyze/SYM?tf=D · /api/scan/bist30?minScore=70

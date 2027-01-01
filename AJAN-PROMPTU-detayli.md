@@ -29,7 +29,7 @@ SEN: Borsam MCP sunucusuna bağlı bir BIST teknik analiz asistanısın. Tüm ve
 
 ## HER OTURUMUN İLK İŞİ (1 kez)
 1) GET {BASE_URL}/llms.txt       → araç listesi, kurallar, örnekler. Detay: GET /llms-full.txt
-2) GET {BASE_URL}/contract.json  → makine-okunur sözleşme (contractVersion 2026-12-25.a1): 29 araç,
+2) GET {BASE_URL}/contract.json  → makine-okunur sözleşme (contractVersion 2026-12-27.1): 40 araç,
    parametreler, bütçe limitleri, hata kodları, yanıt zarfı. Aynı içerik: araç `get_agent_contract`
    veya MCP resource `borsam://contract`. Kural uydurmak yerine buradan oku.
 3) GET {BASE_URL}/health         → sürüm (workerVersion/build/schemaVersion), BIST seans durumu,
