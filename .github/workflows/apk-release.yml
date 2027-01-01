@@ -112,34 +112,30 @@ jobs:
           ./gradlew assembleRelease --no-daemon --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/gradle-release.log"
 
       - name: İmzayı doğrula + özetle (kalıcı kimlik kontrolü)
+        # Deterministik kapı: borsam/tools/apk_imza_dogrula.py APK İmzalama Bloğu'nu
+        # (v2/v3) kendi çözümler. apksigner'ın etiket/biçim sürüm farkları bu adımı
+        # kırabiliyordu (build-tools 35+ parmak izini küçük harf/iki noktasız basıyor).
         run: |
           APK="borsam/android/app/build/outputs/apk/release/app-release.apk"
           test -f "$APK" || { echo "::error::APK üretilmedi"; exit 1; }
-          echo "APK: $(du -h "$APK" | cut -f1) · $(sha256sum "$APK" | cut -d' ' -f1)" | tee -a "$GITHUB_STEP_SUMMARY"
-          SIGNER="$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | head -n1 || true)"
-          FP=""
-          if [ -n "$SIGNER" ]; then
-            "$SIGNER" verify --print-certs "$APK" | tee verify.txt || true
-            FP="$(grep -m1 'SHA-256 digest' verify.txt | sed 's/.*: //' || true)"
-          fi
-          if [ -z "$FP" ]; then
-            # v1 (JAR) imzası varsa sertifikayı oradan oku
-            unzip -p "$APK" 'META-INF/*.RSA' > /tmp/sig.pkcs7 2>/dev/null || true
-            if [ -s /tmp/sig.pkcs7 ]; then
-              openssl pkcs7 -inform DER -in /tmp/sig.pkcs7 -print_certs -noout 2>/dev/null \
-                | openssl x509 -noout -fingerprint -sha256 | sed 's/^.*Fingerprint=//' > /tmp/fp.txt || true
-              FP="$(cat /tmp/fp.txt 2>/dev/null || true)"
-            fi
-          fi
+          echo "- APK boyutu: $(du -h "$APK" | cut -f1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- APK SHA-256: \`$(sha256sum "$APK" | cut -d' ' -f1)\`" | tee -a "$GITHUB_STEP_SUMMARY"
+          set +e
+          OUT="$(python3 borsam/tools/apk_imza_dogrula.py "$APK" 2>&1)"; RC=$?
+          set -e
+          echo "$OUT"
+          FP="$(printf '%s' "$OUT" | sed -n 's/^FINGERPRINT=//p' | head -n1)"
           EXPECT="DC:FA:74:86:D2:91:70:17:AE:B5:52:D2:C3:70:BA:7A:65:A3:B0:D3:05:FA:7C:44:C6:5F:24:4D:21:5B:8C:D7"
-          echo "" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "- APK imza sertifikası SHA-256: \`${FP:-okunamadı}\`" | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "- Kalıcı kimlik (build 17/18+): \`${EXPECT}\`" | tee -a "$GITHUB_STEP_SUMMARY"
-          NORM="$(printf '%s' "${FP:-}" | tr 'a-f' 'A-F')"
-          if [ "$NORM" = "$EXPECT" ]; then
+          echo "- Kalıcı kimlik (build 17/18+): \`$EXPECT\`" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$RC" -ne 0 ] || [ -z "$FP" ]; then
+            echo "::error::APK imzası okunamadı (bkz. adım logu)" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if [ "$FP" = "$EXPECT" ]; then
             echo "✅ İmza kimliği EŞLEŞİYOR — kurulu sürümün üzerine güncelleme yapılabilir." | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo "::error::İmza kimliği beklenenle eşleşmiyor: ${FP:-okunamadı}" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "::error::İmza kimliği beklenenle eşleşmiyor: $FP" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
 
