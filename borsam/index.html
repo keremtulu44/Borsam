@@ -13,7 +13,7 @@
 <!-- ==================== ÜST BAR: HUB (Ana / Piyasalar / AI) ==================== -->
 <header id="hub-top">
   <div class="hub-brand">
-    <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4.5 17.5V13M9.5 17.5V10M14.5 17.5V12.5M19.5 17.5V6.5"/><path d="M3.5 17.5h17"/></svg></span>
+    <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 4v16M8 4h7.2a4 4 0 0 1 0 8H8m0 0h8.2a4 4 0 0 1 0 8H8"/><path d="M4.5 4h3.5M4.5 12h3.5M4.5 20h3.5"/></svg></span>
     <span class="hub-brand-txt">
       <strong>Borsam</strong>
       <span id="bist-pill" class="bist-pill"><i class="bist-dot"></i><span id="bist-pill-txt">BIST</span></span>
@@ -36,19 +36,36 @@
       <kbd aria-hidden="true">/</kbd>
     </button>
 
-    <div class="hub-sect">
-      <h2>Piyasa Nabzı</h2>
-      <span id="hub-updated" class="hub-meta">~15 dk gecikmeli</span>
+    <div id="home-hero" class="hero" hidden>
+      <button type="button" class="hero-main" id="hero-open" aria-label="BIST 100 grafiğini aç">
+        <span class="hero-head"><span class="hero-name" id="hero-name">BIST 100</span><span class="hero-chg" id="hero-chg"></span></span>
+        <span class="hero-price num" id="hero-price">—</span>
+        <span class="hero-spark" id="hero-spark" aria-hidden="true"></span>
+      </button>
+      <div class="hero-ruler" aria-hidden="true">
+        <div class="hero-track"><i class="hero-open-tick" id="hero-open-tick"></i><i class="hero-needle" id="hero-needle"></i></div>
+        <div class="hero-ruler-labels"><span id="hero-lo">—</span><span id="hero-open-lbl">Açılış</span><span id="hero-hi">—</span></div>
+      </div>
     </div>
-    <div id="home-pulse" class="pulse-row" aria-label="Piyasa özeti kartları"></div>
 
-    <div id="home-resume-slot"></div>
+    <div class="home-cols">
+      <div class="home-main">
+        <div class="hub-sect">
+          <h2>Piyasa Nabzı</h2>
+          <span id="hub-updated" class="hub-meta">~15 dk gecikmeli</span>
+        </div>
+        <div id="home-pulse" class="pulse-row" aria-label="Piyasa özeti kartları"></div>
 
-    <div class="hub-sect">
-      <h2>Takip Listem <span id="home-watch-count" class="s-badge">0</span></h2>
-      <button type="button" id="home-see-all" class="link-btn">Tümü →</button>
+        <div id="home-resume-slot"></div>
+      </div>
+      <div class="home-side">
+        <div class="hub-sect">
+          <h2>Takip Listem <span id="home-watch-count" class="s-badge">0</span></h2>
+          <button type="button" id="home-see-all" class="link-btn">Tümü →</button>
+        </div>
+        <div id="home-watch" class="watch-list"></div>
+      </div>
     </div>
-    <div id="home-watch" class="watch-list"></div>
 
     <footer class="hub-foot">Fiyatlar Yahoo Finance üzerinden gecikmeli gelir. Yatırım tavsiyesi değildir. · Grafik motoru: Vela™ (LuxAlgo)</footer>
   </div>
@@ -131,6 +148,7 @@
       <button type="button" class="icon" id="btn-settings" aria-label="Ayarlar"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
     </div>
   </header>
+  <div id="t-ohlc" class="t-ohlc" aria-label="Seçili zaman diliminin son mumu" hidden></div>
   <nav id="tape" aria-label="Piyasalar şeridi"></nav>
   <nav id="mbar" aria-label="Grafik hızlı araçları">
     <div class="mbar-tfs" role="group" aria-label="Zaman dilimi">

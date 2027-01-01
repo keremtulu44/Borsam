@@ -7,11 +7,11 @@ import { createDrawing, deserializeDrawing, drawingTypes } from '@luxalgo/vela';
 // Etiket/ikon tabloları ayrı ve Vela'sız modülde; stil paneli de aynı tabloyu
 // kullanabilsin diye buradan yeniden dışa verilir (mevcut import yolları bozulmaz).
 import {
-  GROUP_ORDER, PLACEMENT_HINTS, groupLabel, toolIconPath, toolLabel,
+  GROUP_ORDER, PLACEMENT_HINTS, TOOL_HINTS, groupLabel, toolIconPath, toolLabel,
 } from './drawing-icons.js';
 
 export {
-  GROUP_ICON_PATHS, GROUP_ORDER, PLACEMENT_HINTS, TOOL_ICON_PATHS, TOUCH_GROUP_LABELS,
+  GROUP_ICON_PATHS, GROUP_ORDER, PLACEMENT_HINTS, TOOL_ANCHORS, TOOL_HINTS, TOOL_ICON_PATHS, TOUCH_GROUP_LABELS,
   TYPE_LABELS, groupLabel, toolIconPath, toolLabel,
 } from './drawing-icons.js';
 
@@ -56,7 +56,7 @@ export function touchDrawingCatalog() {
       placement,
       min,
       max,
-      hint: PLACEMENT_HINTS[placement] ?? PLACEMENT_HINTS.click,
+      hint: TOOL_HINTS[String(meta.type)] ?? PLACEMENT_HINTS[placement] ?? PLACEMENT_HINTS.click,
       icon: toolIconPath(meta.type, group),
     };
   }).sort((a, b) => {

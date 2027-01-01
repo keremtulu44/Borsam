@@ -66,6 +66,7 @@ async function loadVela() {
         TOUCH_GROUP_LABELS: touch.TOUCH_GROUP_LABELS,
         touchDrawingCatalog: touch.touchDrawingCatalog,
         touchToolHint: touch.touchToolHint,
+        TOOL_ANCHORS: touch.TOOL_ANCHORS,
       };
       return vela;
     })().catch((error) => { velaLoading = null; throw error; });
@@ -1663,6 +1664,7 @@ function makeSparkSvg(bs) {
   const halo = document.createElementNS(SVG_NS, 'circle');
   if (last?.length === 2) {
     halo.setAttribute('cx', last[0]); halo.setAttribute('cy', last[1]);
+    halo.setAttribute('class', 'spark-halo');
     halo.setAttribute('r', '2.8'); halo.setAttribute('fill', 'none');
     halo.setAttribute('stroke', 'currentColor'); halo.setAttribute('stroke-opacity', '0.3');
     halo.setAttribute('stroke-width', '1'); halo.setAttribute('vector-effect', 'non-scaling-stroke');
@@ -1674,9 +1676,64 @@ function makeSparkSvg(bs) {
   return s;
 }
 
+// Mum-şerit: takip satırlarında düz çizgi yerine gövde+fitil+hacim üçlüsü.
+// Son N barın OHLC'si konumla, yön gövde rengiyle ve hacim boyuyla okunur.
+function makeCandleSparkSvg(bs) {
+  if (!bs?.length) return null;
+  const bars = bs.slice(-26);
+  const W = 68, H = 26, VOL_H = 6;
+  const lows = bars.map((b) => b.low), highs = bars.map((b) => b.high);
+  let min = Math.min(...lows), max = Math.max(...highs);
+  if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) { min = Math.min(...bars.map((b) => b.close)); max = Math.max(...bars.map((b) => b.close)); }
+  if (max <= min) return null;
+  const PRICE_H = H - VOL_H - 2;
+  const y = (v) => 2 + (1 - (v - min) / (max - min)) * PRICE_H;
+  const vmax = Math.max(1, ...bars.map((b) => Number(b.volume) || 0));
+  const slot = W / bars.length;
+  const bodyW = Math.max(1.4, slot * 0.58);
+  const svgEl = document.createElementNS(SVG_NS, 'svg');
+  svgEl.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svgEl.setAttribute('preserveAspectRatio', 'none');
+  svgEl.setAttribute('class', 'spark-svg candle-spark');
+  svgEl.setAttribute('aria-hidden', 'true');
+  bars.forEach((b, i) => {
+    const cx = slot * i + slot / 2;
+    const up = b.close >= b.open;
+    const cls = up ? 'c-up' : 'c-down';
+    const wick = document.createElementNS(SVG_NS, 'line');
+    wick.setAttribute('x1', String(cx)); wick.setAttribute('x2', String(cx));
+    wick.setAttribute('y1', String(y(b.high))); wick.setAttribute('y2', String(y(b.low)));
+    wick.setAttribute('class', cls);
+    wick.setAttribute('stroke-width', '1');
+    wick.setAttribute('vector-effect', 'non-scaling-stroke');
+    svgEl.append(wick);
+    const body = document.createElementNS(SVG_NS, 'rect');
+    const yTop = y(Math.max(b.open, b.close)), yBot = y(Math.min(b.open, b.close));
+    body.setAttribute('x', String(cx - bodyW / 2));
+    body.setAttribute('y', String(yTop));
+    body.setAttribute('width', String(bodyW));
+    body.setAttribute('height', String(Math.max(1, yBot - yTop)));
+    body.setAttribute('class', cls);
+    body.setAttribute('vector-effect', 'non-scaling-stroke');
+    svgEl.append(body);
+    if (b.volume) {
+      const vol = document.createElementNS(SVG_NS, 'rect');
+      const vh = Math.max(1, (Number(b.volume) / vmax) * VOL_H);
+      vol.setAttribute('x', String(cx - bodyW / 2));
+      vol.setAttribute('y', String(H - vh));
+      vol.setAttribute('width', String(bodyW));
+      vol.setAttribute('height', String(vh));
+      vol.setAttribute('class', `${cls} c-vol`);
+      vol.setAttribute('vector-effect', 'non-scaling-stroke');
+      svgEl.append(vol);
+    }
+  });
+  return svgEl;
+}
+
 function makeWatchRow(a, { live = true } = {}) {
-  const priceEl = el('strong', { textContent: '…' });
-  const chgEl = el('span', { className: 'chg-pill', textContent: '–' });
+  const priceEl = el('strong', { className: 'pending', textContent: '…' });
+  const chgEl = el('span', { className: 'chg-pill pending', textContent: '–' });
   const spark = el('span', { className: 'wrow-spark' });
   const starBtn = el('button', {
     type: 'button',
@@ -1711,6 +1768,7 @@ function makeWatchRow(a, { live = true } = {}) {
     const next = Number(q.price);
     if (Number.isFinite(prev) && prev !== next) flashQuote(priceEl, next, prev);
     priceEl.dataset.raw = String(q.price);
+    priceEl.classList.remove('pending');
     priceEl.textContent = fmtPrice(q.price, a);
     if (q.change != null) {
       chgEl.textContent = pct(q.change);
@@ -1719,15 +1777,15 @@ function makeWatchRow(a, { live = true } = {}) {
   };
   if (tapeQuotes.has(a.id)) paintRow(tapeQuotes.get(a.id));
   if (live) {
-    quoteAsset(a.id).then((q) => { tapeQuotes.set(a.id, q); paintRow(q); }).catch(() => { if (priceEl.textContent === '…') priceEl.textContent = '–'; });
+    quoteAsset(a.id).then((q) => { tapeQuotes.set(a.id, q); paintRow(q); }).catch(() => { if (priceEl.textContent === '…') { priceEl.textContent = '–'; priceEl.classList.remove('pending'); } });
     const cached = sparkCache.get(a.id);
     if (cached && Date.now() - cached.at < 300_000) {
-      const s = makeSparkSvg(cached.bars);
+      const s = makeCandleSparkSvg(cached.bars);
       if (s) spark.replaceChildren(s);
     } else {
       barsOf(a.id, 'D', 30).then((bs) => {
         sparkCache.set(a.id, { at: Date.now(), bars: bs });
-        const s = makeSparkSvg(bs);
+        const s = makeCandleSparkSvg(bs);
         if (s) spark.replaceChildren(s);
       }).catch(() => {});
     }
@@ -1876,7 +1934,66 @@ function renderResumeCard() {
   resumeState = { key: a.id, strong: strongEl, price: priceEl, chg: chgEl };
 }
 
+// ---------- Günün Cetveli (ana ekran hero) ----------
+// BIST 100 tek baskın odak: dev fiyat + büyütülmüş eğri + gün aralığı cetveli.
+// Cetvel son günlük barın düşük/açılış/yüksek değerlerini kullanır; iğne
+// güncel fiyatı aralıktaki konumuna yerleştirir (renkten bağımsız okuma).
+const HERO_ID = TAPE[0];
+let heroSparkKey = '';
+async function paintHero() {
+  const box = $('home-hero');
+  if (!box) return;
+  const a = findAsset(HERO_ID);
+  if (!a) return;
+  const q = tapeQuotes.get(HERO_ID);
+  const priceEl = $('hero-price'), chgEl = $('hero-chg');
+  priceEl.classList.toggle('pending', q?.price == null);
+  $('hero-name').textContent = a.name;
+  if (q?.price != null) {
+    const prev = Number(priceEl.dataset.raw), next = Number(q.price);
+    if (Number.isFinite(prev) && prev !== next) flashQuote(priceEl, next, prev);
+    priceEl.dataset.raw = String(q.price);
+    priceEl.textContent = fmtPrice(q.price, a);
+    priceEl.classList.remove('pending');
+  }
+  if (q?.change != null) {
+    chgEl.textContent = pct(q.change);
+    chgEl.className = `hero-chg ${q.change < 0 ? 'down' : 'up'}`;
+  }
+  box.hidden = false;
+  let cached = sparkCache.get(HERO_ID);
+  if (!cached || Date.now() - cached.at >= 300_000) {
+    try {
+      const bs = await barsOf(HERO_ID, 'D', 60);
+      sparkCache.set(HERO_ID, { at: Date.now(), bars: bs });
+      cached = sparkCache.get(HERO_ID);
+    } catch { /* sessiz */ }
+  }
+  const bs = cached?.bars;
+  box.classList.toggle('no-data', !bs?.length);
+  if (!bs?.length) return;
+  const last = bs.at(-1);
+  const key = `${bs.length}:${last.close}:${last.high}:${last.low}`;
+  if (key !== heroSparkKey) {
+    heroSparkKey = key;
+    const svgEl = makeSparkSvg(bs);
+    if (svgEl) $('hero-spark').replaceChildren(svgEl);
+  }
+  if (last.high > last.low) {
+    const px = q?.price != null && q.price >= last.low && q.price <= last.high ? q.price : last.close;
+    const pos = (v) => `${Math.max(0, Math.min(100, ((v - last.low) / (last.high - last.low)) * 100))}%`;
+    $('hero-needle').style.left = pos(px);
+    const tick = $('hero-open-tick');
+    tick.style.left = pos(last.open);
+    $('hero-open-lbl').style.left = pos(last.open);
+    $('hero-lo').textContent = fmtPrice(last.low, a);
+    $('hero-hi').textContent = fmtPrice(last.high, a);
+  }
+}
+$('hero-open').onclick = () => openAsset(HERO_ID, { switchToChart: true }).catch((e) => showToast('Hata', e.message));
+
 function renderHome() {
+  paintHero().catch(() => {});
   renderPulse();
   renderResumeCard();
   $('home-watch-count').textContent = String(watch.length);
@@ -1935,19 +2052,39 @@ function renderBreadth(rows) {
     b.tavan ? `${b.tavan} tavan` : '',
     b.taban ? `${b.taban} taban` : '',
   ].filter(Boolean).join(' · ') || `${b.flat} yatay`;
+  const totalN = Math.max(1, b.total);
+  const upP = (b.up / totalN) * 100, flatP = (b.flat / totalN) * 100, downP = (b.down / totalN) * 100;
+  const arcSvg = document.createElementNS(SVG_NS, 'svg');
+  arcSvg.setAttribute('viewBox', '0 0 200 110');
+  arcSvg.setAttribute('class', 'breadth-arc');
+  arcSvg.setAttribute('aria-hidden', 'true');
+  const arcSeg = (start, len, cls) => {
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', 'M18 102 A82 82 0 0 1 182 102');
+    path.setAttribute('pathLength', '100');
+    path.setAttribute('class', cls);
+    path.setAttribute('stroke-dasharray', `${Math.max(0, len).toFixed(1)} ${(100 - Math.max(0, len)).toFixed(1)}`);
+    path.setAttribute('stroke-dashoffset', String(-start));
+    return path;
+  };
+  arcSvg.append(
+    arcSeg(0, upP, 'b-up'),
+    arcSeg(upP, flatP, 'b-flat'),
+    arcSeg(upP + flatP, downP, 'b-down'));
   wrap.replaceChildren(
     el('div', { className: 'breadth-labels' },
       el('span', { className: 'up', textContent: `↑ ${b.up} · ${pctOf(b.up)}` }),
       el('span', { className: 'hub-meta', textContent: extra }),
       el('span', { className: 'down', textContent: `↓ ${b.down} · ${pctOf(b.down)}` })),
-    el('div', { className: 'breadth-bar' },
-      el('i', { className: 'b-up', style: `width:${pctOf(b.up)}` }),
-      el('i', { className: 'b-flat', style: `width:${pctOf(b.flat)}` }),
-      el('i', { className: 'b-down', style: `width:${pctOf(b.down)}` })));
+    el('div', { className: 'breadth-arc-wrap' },
+      arcSvg,
+      el('div', { className: 'breadth-arc-num' },
+        el('strong', { textContent: pctOf(b.up) }),
+        el('span', { textContent: 'yükselen' }))) );
   wrap.hidden = false;
 }
 
-function makeRadarRow(r) {
+function makeRadarRow(r, pctile = null) {
   const a = findAsset(r.id);
   const chgCls = r.gunluk == null ? '' : r.gunluk < 0 ? 'down' : 'up';
   // Etiket yığını yerine yalnızca istisna durumları rozetlenir;
@@ -1959,10 +2096,15 @@ function makeRadarRow(r) {
   if (r.sikisma) tags.push(el('span', { className: 'rtag ai', textContent: 'Sıkışma' }));
 
   const scoreTone = r.skor == null ? 'mid' : r.skor >= 65 ? 'up' : r.skor <= 40 ? 'down' : 'mid';
-  const score = el('div', { className: `radar-score ${scoreTone}` },
+  const score = el('div', { className: `radar-score ${scoreTone}`, ...(pctile != null ? { title: `Skor sıralama yüzdesi: %${Math.round(pctile)}` } : {}) },
     el('span', { className: 'radar-score-val', textContent: r.skor != null ? String(r.skor) : '–' }),
     el('span', { className: 'radar-score-track' },
-      el('i', { style: `width:${Math.max(0, Math.min(100, r.skor ?? 0))}%;background:var(--${scoreTone === 'up' ? 'up' : scoreTone === 'down' ? 'down' : 'accent'})` })));
+      el('i', { style: `width:${Math.max(0, Math.min(100, r.skor ?? 0))}%;background:var(--${scoreTone === 'up' ? 'up' : scoreTone === 'down' ? 'down' : 'accent'})` })),
+    el('span', { className: 'radar-ruler', 'aria-hidden': 'true' },
+      el('b', { className: 'rr-tick', style: 'left:25%' }),
+      el('b', { className: 'rr-tick', style: 'left:50%' }),
+      el('b', { className: 'rr-tick', style: 'left:75%' }),
+      pctile != null ? el('b', { className: 'rr-needle', style: `left:${pctile.toFixed(1)}%` }) : null));
 
   const rsiTone = r.rsi14 == null ? '' : r.rsi14 < 35 ? 'up' : r.rsi14 > 70 ? 'down' : '';
   const rsiMetric = el('div', { className: 'rmetric', title: '14 günlük göreli güç endeksi' },
@@ -2174,7 +2316,14 @@ function renderMarkets() {
     box.replaceChildren(...(errorNotice ? [errorNotice] : []), el('p', { className: 'note', style: 'text-align:center;padding:24px 8px', textContent: 'Bu filtreye uyan hisse bulunamadı. Filtreleri gevşetebilir veya sıfırlayabilirsin.' }));
     return;
   }
-  box.replaceChildren(...(errorNotice ? [errorNotice] : []), ...filtered.map(makeRadarRow));
+  const scorePool = filtered.map((x) => x.skor).filter((v) => v != null).sort((a, b) => a - b);
+  const pctOfScore = (v) => {
+    if (v == null || !scorePool.length) return null;
+    const less = scorePool.filter((x) => x < v).length;
+    const eq = scorePool.filter((x) => x === v).length;
+    return ((less + eq / 2) / scorePool.length) * 100;
+  };
+  box.replaceChildren(...(errorNotice ? [errorNotice] : []), ...filtered.map((r) => makeRadarRow(r, pctOfScore(r.skor))));
 }
 
 $('markets-search').oninput = renderMarkets;
@@ -2431,7 +2580,7 @@ async function header() {
   $('btn-star').setAttribute('aria-pressed', String(watch.includes(id)));
   $('btn-star').setAttribute('aria-label', watch.includes(id) ? 'Takip listesinden çıkar' : 'Takip listesine ekle');
   if (day.key === id && Date.now() - day.at < 25_000) return;
-  if (day.key !== id) { $('t-price').textContent = ''; $('t-chg').textContent = ''; $('t-score').hidden = true; }
+  if (day.key !== id) { $('t-price').textContent = ''; $('t-chg').textContent = ''; $('t-score').hidden = true; const so = $('t-ohlc'); if (so) so.hidden = true; }
   day = { key: id, at: Date.now() };
   try {
     const q = await quoteAsset(id);
@@ -2440,12 +2589,26 @@ async function header() {
   } catch { /* sessiz */ }
   refreshHeaderScore();
 }
+// Son mum özeti şeridi: Vela legend'ının üstüne binmeden chrome'da yaşar.
+function paintOhlcStrip(id) {
+  const strip = $('t-ohlc');
+  if (!strip) return;
+  const bs = bars();
+  if (!bs?.length) { strip.hidden = true; return; }
+  const b = bs.at(-1);
+  const a = findAsset(id);
+  const vol = b.volume ? (b.volume >= 1e6 ? `${num(b.volume / 1e6, 1)}M` : b.volume >= 1e3 ? `${num(b.volume / 1e3, 1)}B` : String(Math.round(b.volume))) : '–';
+  const cell = (k, full, v) => `<span title="${full}">${k} <b>${v}</b></span>`;
+  strip.innerHTML = cell('A', 'Açılış', fmtPrice(b.open, a)) + cell('Y', 'Yüksek', fmtPrice(b.high, a)) + cell('D', 'Düşük', fmtPrice(b.low, a)) + cell('K', 'Kapanış', fmtPrice(b.close, a)) + cell('Hac', 'Hacim', vol);
+  strip.hidden = false;
+}
 async function refreshHeaderScore() {
   if (!hasChart()) return;
   const id = assetId();
   try {
     await ready();
     if (assetId() !== id) return;
+    paintOhlcStrip(id);
     const sc = scorecard(bars());
     const pill = $('t-score');
     if (!sc) { pill.hidden = true; return; }
@@ -2556,6 +2719,7 @@ async function refreshTape() {
   if (meta) meta.textContent = `Güncellendi ${stamp} · ~15 dk gecikmeli`;
   if (currentView === 'home') { renderPulse(); renderResumeCard(); }
   paintPulseSparks();
+  if (currentView === 'home') paintHero().catch(() => {});
 
   try {
     const curr = Object.fromEntries(TAPE.map((id) => [id, tapeQuotes.get(id) ?? {}]));
@@ -2764,7 +2928,7 @@ function renderScorecardCard(sc, title) {
   const valEl = scorePlate.querySelector('.sc-val');
   const gauge = el('div', { className: 'sc-gauge', 'aria-hidden': 'true' },
     el('i', { style: `width:${Math.max(0, Math.min(100, sc.score ?? 0))}%;background:${strokeColor}` }),
-    el('b', { className: 'tick t40' }), el('b', { className: 'tick t65' }));
+    el('b', { className: 'needle', style: `left:${Math.max(0, Math.min(100, sc.score ?? 0))}%` }));
   if (valEl && !calm && sc.score > 0) {
     const target = sc.score, t0 = performance.now(), dur = 700;
     valEl.textContent = '0';
@@ -2776,17 +2940,30 @@ function renderScorecardCard(sc, title) {
     };
     requestAnimationFrame(tick);
   }
-  const rows = el('div', { className: 'sc-rows' }, ...sc.parts.map((p) => {
-    const max = p.max || 20;
+  // Katkı şelalesi: her bileşen, kümülatif toplamın üzerine basamak ekler;
+  // sıfır ekseni ortak ölçekte sabitlenir (konum+uzunluk kodlaması).
+  const segs = [];
+  let cum = 0;
+  for (const p of sc.parts) {
+    const pts = p.pts ?? 0;
+    segs.push({ p, from: cum, to: cum + pts });
+    cum += pts;
+  }
+  const domMin = Math.min(0, ...segs.map((x) => Math.min(x.from, x.to)));
+  const domMax = Math.max(0, ...segs.map((x) => Math.max(x.from, x.to)));
+  const domSpan = Math.max(1, domMax - domMin);
+  const x = (v) => ((v - domMin) / domSpan) * 100;
+  const zeroPct = x(0);
+  const rows = el('div', { className: 'sc-rows' }, ...segs.map(({ p, from, to }) => {
     const missing = p.pts == null;
-    const half = missing ? 0 : Math.max(2, Math.min(50, (Math.abs(p.pts) / max) * 50));
+    const lo = Math.min(from, to), hi = Math.max(from, to);
+    const left = x(lo), width = Math.max(missing ? 0 : 1.2, x(hi) - x(lo));
     const barColor = p.pts > 0 ? 'var(--up)' : p.pts < 0 ? 'var(--down)' : 'var(--accent)';
-    const left = p.pts < 0 ? 50 - half : 50;
     return el('div', { className: 'sc-row' },
       el('div', { className: 'sc-row-top' },
         el('span', { textContent: p.label }),
         el('span', { className: p.pts > 0 ? 'up' : p.pts < 0 ? 'down' : '', textContent: missing ? '–' : `${p.pts > 0 ? '+' : p.pts < 0 ? '−' : ''}${Math.abs(p.pts)}` })),
-      el('div', { className: 'sc-track' }, el('div', { className: `sc-fill from-zero${p.pts < 0 ? ' negative' : ''}`, style: `left:${left}%;width:${half}%;background:${barColor}` })),
+      el('div', { className: 'sc-track', style: `--zero:${zeroPct}%;--bank:${x(50)}%` }, el('div', { className: 'sc-fill from-zero', style: `left:${left.toFixed(1)}%;width:${width.toFixed(1)}%;background:${barColor}` })),
       el('div', { className: 'sc-row-note', textContent: p.note }));
   }));
   wrap.append(
@@ -3063,12 +3240,24 @@ function md(text) {
 
 function renderWelcomeInto(container) {
   const sc = loaded.bars.length >= 5 && loaded.key.startsWith(`${assetId()}|`) ? scorecard(loaded.bars) : null;
-  const ctxPill = `${ticker()} · ${TF[tf()]}${sc ? ` · Skor ${sc.score}` : ''}`;
   const card = (t, s, q, cls = '') => el('button', { type: 'button', className: `qcard ${cls}`, onclick: () => submit(q) },
     el('strong', { textContent: t }), el('small', { textContent: s }));
   const links = [['Teknik skor', 'Teknik skorumu göster'], ['Destek & direnç', 'Destek ve direnç çiz'], ['Altın vs Gümüş', 'Altın ve gümüşü karşılaştır']];
+  // Poster: büyük varlık kodu + dev skor rakamı; komut listesi bunun altında akar.
+  const poster = el('div', { className: 'ai-poster' },
+    el('div', { className: 'ai-poster-main' },
+      el('span', { className: 'ai-poster-title', textContent: 'Teknik değerlendirme' }),
+      el('strong', { className: 'ai-poster-code', textContent: ticker() }),
+      el('span', { className: 'ai-poster-tf', textContent: `${TF[tf()]} · ${asset()?.name ?? ''}` })),
+    sc
+      ? el('div', { className: 'ai-poster-score' },
+          el('span', { className: `ai-poster-num ${sc.tone}`, textContent: String(sc.score) }),
+          el('small', { textContent: `Skor · ${sc.label}` }))
+      : el('div', { className: 'ai-poster-score empty' },
+          el('span', { className: 'ai-poster-num', textContent: '—' }),
+          el('small', { textContent: 'Skor için veri bekleniyor' })));
   const w = el('div', { className: 'welcome minimal' },
-    el('div', { className: 'welcome-top' }, el('h3', { textContent: 'Teknik değerlendirme' }), el('span', { className: 'w-ctx', textContent: ctxPill })),
+    poster,
     el('p', { textContent: 'Seçili varlık için teknik skor, çoklu zaman dilimi ve grafik çizimi için bir komut seç veya yaz.' }),
     el('div', { className: 'quick-grid' },
       card('Grafik analizi', 'Görsel + MTF + canlı çizim', `${ticker()} grafik analizi`, 'ai'),
@@ -3077,6 +3266,24 @@ function renderWelcomeInto(container) {
       card('Güncel haber', 'KAP, bilanço & katalizör', `${ticker()} son haberler ve etkileri`)),
     el('div', { className: 'quick-links' }, ...links.map(([lbl, q]) => el('button', { type: 'button', className: 'qlink', textContent: lbl, onclick: () => submit(q) }))));
   container.replaceChildren(w);
+  // Poster skoru: grafik barları henüz yüklüyse sessizce doldur (DOM yeniden kurulmaz).
+  if (!sc) {
+    const aid = assetId();
+    barsOf(aid, 'D', 200).then((bs) => {
+      if (assetId() !== aid || !w.isConnected || !bs?.length || bs.length < 5) return;
+      const s2 = scorecard(bs);
+      if (!s2) return;
+      const scoreEl = w.querySelector('.ai-poster-score');
+      const numEl = w.querySelector('.ai-poster-num');
+      const smallEl = w.querySelector('.ai-poster-score small');
+      if (scoreEl && numEl && smallEl) {
+        scoreEl.classList.remove('empty');
+        numEl.textContent = String(s2.score);
+        numEl.className = `ai-poster-num ${s2.tone}`;
+        smallEl.textContent = `Skor · ${s2.label}`;
+      }
+    }).catch(() => {});
+  }
 }
 
 let welcomed = false;
@@ -3562,7 +3769,7 @@ async function showDraw() {
   smart.onclick = () => { sheet.close(); submit('Bu grafiğe özel çiz'); };
   body.push(smart);
 
-  const selectMode = el('button', { type: 'button', className: 'row lead touch-mode-row' },
+  const selectMode = el('button', { type: 'button', className: 'row lead touch-mode-row plain' },
     avIcon(ICONS.line),
     el('span', { className: 'grow' }, el('strong', { textContent: 'Seç · sürükle · büyüt' }), el('small', { textContent: 'Manuel ve AI çizimleri aynı dokunmatik katmanda düzenlenir' })),
     svg(ICONS.chevron));
@@ -3587,8 +3794,15 @@ async function showDraw() {
     const items = catalog.filter((tool) => (group.value === 'all' || tool.group === group.value)
       && (!query || `${tool.label} ${tool.type} ${tool.groupLabel}`.toLocaleLowerCase('tr').includes(query)));
     grid.replaceChildren(...items.map((tool) => {
+      const iconEl = svg(tool.icon ?? ICONS.line);
+      for (const [ax, ay] of vela.TOOL_ANCHORS?.[tool.type] ?? []) {
+        const dot = document.createElementNS(SVG_NS, 'circle');
+        dot.setAttribute('cx', String(ax)); dot.setAttribute('cy', String(ay));
+        dot.setAttribute('r', '1.7'); dot.setAttribute('class', 'tool-anchor');
+        iconEl.append(dot);
+      }
       const button = el('button', { type: 'button', className: 'touch-tool' },
-        el('span', { className: 'touch-tool-icon', ariaHidden: 'true' }, svg(tool.icon ?? ICONS.line)),
+        el('span', { className: 'touch-tool-icon', ariaHidden: 'true' }, iconEl),
         el('span', { className: 'touch-tool-copy' }, el('strong', { textContent: tool.label }), el('small', { textContent: vela.touchToolHint(tool) })));
       button.dataset.tool = tool.type;
       button.title = `${tool.label} · ${tool.groupLabel}`;

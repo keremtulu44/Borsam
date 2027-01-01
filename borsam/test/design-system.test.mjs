@@ -188,7 +188,7 @@ test('Data Visualization: yakınsak skor bandı, MTF yön kodlaması, mesafe eti
   assert.match(CSS, /\.sc-track::after/, 'sıfır eksen çizgisi yok');
   assert.match(MAIN, /className: `mtf-cell \$\{cls\}`/, 'MTF hücresi yön kodlaması taşımıyor');
   assert.match(MAIN, /Fiyata uzaklık/, 'destek/direnç mesafe bilgisi yok');
-  assert.match(CSS, /\.breadth-bar i[^}]*transition:\s*width/);
+  assert.match(CSS, /\.breadth-arc path[^}]*transition:[^}]*stroke-dasharray/, 'genişlik yayı geçişi yok');
 });
 
 /* ==========================================================================
@@ -270,7 +270,8 @@ test('DOM: piyasa özeti gerçek dakika/genişlik verisinden oran üretiyor', ()
   const breadth = document.getElementById('scan-breadth');
   app.ui.renderBreadth(rows);
   assert.equal(breadth.hidden, false);
-  const widths = [...breadth.querySelectorAll('.breadth-bar i')].map((i) => parseFloat(i.style.width));
+  const widths = [...breadth.querySelectorAll('.breadth-arc path')].map((path) => parseFloat(path.getAttribute('stroke-dasharray')));
+  assert.equal(widths.length, 3, 'genişlik yayının üç segmenti yok');
   assert.ok(Math.abs(widths.reduce((a, b) => a + b, 0) - 100) < 0.3, 'genişlik yüzdeleri 100 olmalı');
   assert.match(breadth.textContent, /60%/);
 });
@@ -288,8 +289,9 @@ test('DOM: zengin veri kartları gerçek skor/MTF değerlerini işliyor', async 
   assert.equal(sc.querySelector('.sc-val').textContent, '74');
   const fills = sc.querySelectorAll('.sc-fill');
   assert.equal(fills.length, 2);
-  assert.match(fills[0].getAttribute('style'), /left:\s*50%;\s*width:\s*30%/);
-  assert.match(fills[1].getAttribute('style'), /left:\s*37\.5%;\s*width:\s*12\.5%/);
+  // Şelale: Trend +12 ekseni 0→12 doldurur; Momentum −5, 12'den 7'ye basamaklanır.
+  assert.match(fills[0].getAttribute('style'), /left:\s*0\.0%;\s*width:\s*100\.0%/);
+  assert.match(fills[1].getAttribute('style'), /left:\s*58\.3%;\s*width:\s*41\.7%/);
   assert.match(sc.querySelector('.sc-gauge i').getAttribute('style'), /width:\s*74%/);
   assert.equal(sc.querySelector('.sc-score .sc-val').textContent, '74');
 
