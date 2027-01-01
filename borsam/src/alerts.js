@@ -1,50 +1,36 @@
 // Yerel fiyat alarmları (TradingView/Midas tarzı): saf kurallar, UI main.js'te.
 // Alarm tek seferliktir: tetiklenince listeden düşer, kullanıcı isterse yenisini kurar.
+//
+// DENETİM 2027-01-01 (W8): koşul/kayıt kuralları shared/alert-contract.js'e taşındı.
+// Bulut tarafı (Worker Durable Object → sweepAlarms) yedeklenmiş alarmları aynı
+// modülle değerlendirir; böylece "uygulamanın kurmadığı bir koşul bulutta ters
+// yönde tetiklenir" sınıfı hata kapalı tutulur. Parite testi:
+// borsam/test/alert-parity.test.mjs
+import {
+  ALERT_CONDITIONS, ALERT_PROTOCOL_VERSION, alertText as sharedAlertText,
+  checkAlerts as sharedCheckAlerts, isTriggered as sharedIsTriggered,
+  isValidAlertCondition, makeAlert as sharedMakeAlert, normalizeAlert as sharedNormalizeAlert,
+} from '../../shared/alert-contract.js';
 
-const validCondition = (condition) => condition === 'above' || condition === 'below';
-const newAlertId = () => `al_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+export { ALERT_CONDITIONS, ALERT_PROTOCOL_VERSION, isValidAlertCondition };
 
-export function makeAlert({ assetId, condition, price }) {
-  const id = String(assetId ?? '').trim();
-  const p = Number(price);
-  if (!id || !validCondition(condition) || !Number.isFinite(p) || p <= 0) return null;
-  return { id: newAlertId(), assetId: id, condition, price: p, createdAt: Date.now() };
-}
+export const makeAlert = (input) => sharedMakeAlert({ ...input, now: input?.now ?? Date.now() });
 
-/** Bulut yedeğinden gelen alarmı da aynı kurallarla normalize eder; bozuk kayıtları sessizce kabul etmez. */
-export function normalizeAlert(alert, { isAssetValid = () => true } = {}) {
-  if (!alert || typeof alert !== 'object') return null;
-  const assetId = String(alert.assetId ?? '').trim();
-  const condition = alert.condition;
-  const price = Number(alert.price);
-  if (!assetId || !validCondition(condition) || !Number.isFinite(price) || price <= 0 || !isAssetValid(assetId)) return null;
-  const base = makeAlert({ assetId, condition, price });
-  const id = typeof alert.id === 'string' && alert.id.trim() ? alert.id.trim() : base.id;
-  const createdAt = Number.isFinite(Number(alert.createdAt)) && Number(alert.createdAt) > 0 ? Number(alert.createdAt) : base.createdAt;
-  return { ...base, id, createdAt };
-}
+/**
+ * Bulut yedeğinden gelen alarmı da aynı kurallarla normalize eder; bozuk kayıtları
+ * sessizce kabul etmez.
+ */
+export const normalizeAlert = (alert, options = {}) => sharedNormalizeAlert(alert, {
+  now: options?.now ?? Date.now(),
+  isAssetValid: options?.isAssetValid,
+});
 
-export function isTriggered(alert, price) {
-  const p = Number(price), threshold = Number(alert?.price);
-  if (!alert || !validCondition(alert.condition) || !Number.isFinite(p) || p <= 0 || !Number.isFinite(threshold) || threshold <= 0) return false;
-  return alert.condition === 'above' ? p >= threshold : p <= threshold;
-}
+export const isTriggered = sharedIsTriggered;
 
-/** Fiyat haritasına ({assetId: fiyat}) göre tetiklenenleri ayırır: {fired, remaining}. */
-export function checkAlerts(alerts, prices = {}) {
-  const fired = [], remaining = [];
-  for (const a of alerts ?? []) {
-    const p = prices[a.assetId];
-    if (p != null && isTriggered(a, p)) fired.push({ ...a, seenPrice: +p });
-    else remaining.push(a);
-  }
-  return { fired, remaining };
-}
+/** Fiyat haritasına ({assetId: fiyat}) göre tetiklenenleri ayırır: {fired, remaining, invalid}. */
+export const checkAlerts = sharedCheckAlerts;
 
-export const alertText = (a, nameOf) => {
-  const arrow = a.condition === 'above' ? '≥' : '≤';
-  return `Alarm: ${nameOf(a.assetId)} fiyatı ${a.price} seviyesine ulaştı (görülen: ${a.seenPrice}).`;
-};
+export const alertText = (a, nameOf) => sharedAlertText(a, nameOf);
 
 /** İki fiyat anlık görüntüsü arasında hızlı hareketleri bulur.
  *  prev/curr: {assetId: {price, change}} — günlük % değişimdeki fark eşiği aşanlar döner. */

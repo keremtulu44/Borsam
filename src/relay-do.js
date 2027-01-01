@@ -7,6 +7,7 @@ import { userBlobError } from './lib/user-state.js';
 import {
   APPROVAL_PROTOCOL_VERSION, canonicalProposalPayload, isApprovalRequiredPayload,
 } from '../shared/approval-contract.js';
+import { alarmEvent, checkAlerts } from '../shared/alert-contract.js';
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const MIN_TIMEOUT_MS = 2_000;
@@ -243,6 +244,11 @@ export class PhoneRelay {
    * Kaçırılmış alarm taraması (P2-12): yedeklenmiş alarmları BIST şu anki
    * kotayla karşılaştırır; tetiklenenleri alarmEvents'e yazar ve kaldırır.
    * Seans kapalıyken kota çekmez (bütçe disiplini). Hata sessizce yutulur.
+   *
+   * DENETİM 2027-01-01 (W8): koşul değerlendirmesi artık paylaşılı sözleşmeden
+   * gelir (shared/alert-contract.js) — bulut, uygulamanın kabul etmediği bir koşulu
+   * "below" sanıp ters yönde tetikleyemiyor ve geçersiz kaydı yedekten silemiyor.
+   * Kota çekmeleri 4'lü havuzda: bulutun eşzamanlı alt-istek tavanına çarpmayız.
    */
   async sweepAlarms() {
     if (!bistStatus().open) return;
@@ -251,29 +257,24 @@ export class PhoneRelay {
     if (!alarms.length) return;
     const ids = [...new Set(alarms.map((a) => a?.assetId).filter(Boolean))];
     const prices = {};
-    await Promise.all(ids.map(async (id) => {
-      try { const q = await getQuote(id); if (q?.price != null) prices[id] = q.price; } catch { /* kota atlanır */ }
-    }));
-    const fired = [];
-    const remaining = alarms.filter((a) => {
-      const seen = prices[a?.assetId];
-      if (seen == null || !(a?.price > 0)) return true;
-      const hit = a.condition === 'above' ? seen >= a.price : seen <= a.price;
-      if (hit) {
-        fired.push({
-          id: a.id ?? `${a.assetId}:${a.condition}:${a.price}`,
-          assetId: a.assetId, condition: a.condition, price: a.price, seenPrice: seen,
-          at: new Date().toISOString(),
-        });
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < ids.length) {
+        const id = ids[cursor++];
+        try { const q = await getQuote(id); if (q?.price != null) prices[id] = q.price; } catch { /* kota atlanır */ }
       }
-      return !hit;
-    });
+    };
+    await Promise.all(Array.from({ length: Math.min(4, ids.length) }, worker));
+    const { fired, remaining, invalid } = checkAlerts(alarms, prices);
     if (!fired.length) return;
+    const events = fired.map((a) => alarmEvent(a, a.seenPrice));
     const prev = await this.ctx.storage.get(ALARM_EVENTS_KEY).catch(() => null);
-    const events = [...(Array.isArray(prev) ? prev : []), ...fired].slice(-50);
-    await this.ctx.storage.put(ALARM_EVENTS_KEY, events);
+    const merged = [...(Array.isArray(prev) ? prev : []), ...events].slice(-50);
+    await this.ctx.storage.put(ALARM_EVENTS_KEY, merged);
     state.blob.alerts = remaining;
     await this.ctx.storage.put(USER_STATE_KEY, state);
+    // Tetiklenmeyen/bozuk kayıtlar kullanıcı durumuna dokunulmadan kalır.
+    return { fired: events.length, remaining: remaining.length, invalid: invalid.length };
   }
 
   async fetch(request) {
@@ -534,6 +535,10 @@ export class PhoneRelay {
     const tag = ws.deserializeAttachment()?.wsTag ?? '';
     await this.closeProposalRecordsForSocket(tag);
     for (const [id, p] of this.pending.entries()) {
+      // DENETİM 2027-01-01 (W9): attachment okunamazsa tag boş gelir. Eskiden boş
+      // tag "hepsi benim" anlamına geliyordu ve yeni soketin bekleyen komutlarını
+      // de iptal edip sahte "telefon bağlantısı kapandı" üretiyordu.
+      if (!tag && p.wsTag) continue;   // sahipliği bilinen komuta dokunma
       if (tag && p.wsTag && p.wsTag !== tag) continue; // başka (yeni) soketin komutuna dokunma
       if (p.timer) clearTimeout(p.timer);
       this.pending.delete(id);
