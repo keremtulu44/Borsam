@@ -162,7 +162,7 @@ test('Mobile Design: güvenli alan, tek parmak hedefleri ve dar ekran uyarlamas�
   assert.match(CSS, /#bnav\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*1fr\)/);
   assert.match(CSS, /\.pulse-row\s*\{[^}]*scroll-snap-type:\s*x proximity/);
   const coarse = CSS.match(/@media \(pointer: coarse\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
-  for (const sel of ['\\.icon, \\.mini-ic', '\\.btn \\{ min-height: 44px', '\\.wrow-star', '\\.cat-pills button', '\\.radar-btn']) {
+  for (const sel of ['\\.icon, \\.mini-ic', '\\.btn \\{ min-height: var\\(--ctl-lg\\)', '\\.wrow-star', '\\.cat-pills button', '\\.radar-btn']) {
     assert.match(coarse, new RegExp(sel), `dokunmatik hedef büyütülmemiş: ${sel}`);
   }
   const narrow = CSS.match(/@media \(max-width: 400px\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';

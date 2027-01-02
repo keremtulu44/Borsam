@@ -62,6 +62,12 @@
   --r-sm: 6px;
   --r-md: 8px;
   --r-lg: 10px;
+  /* Kontrol yükseklik basamakları (tek kaynak): 32 kompakt · 36 ikincil · 40 birincil/giriş · 44 dokunma minimumu.
+     Yuvarlatma: r-xs = buton/giriş/çip · r-sm = kart/satır · r-md = panel · r-lg = büyük yüzey. */
+  --ctl-xs: 32px;
+  --ctl-sm: 36px;
+  --ctl-md: 40px;
+  --ctl-lg: 44px;
   --sp-1: 4px;
   --sp-2: 8px;
   --sp-3: 12px;
@@ -167,17 +173,17 @@ svg {
 /* ---------- Ortak ilkel bileşenler ---------- */
 .icon {
   display: grid; place-items: center;
-  min-width: 36px; height: 36px;
+  min-width: var(--ctl-sm); height: var(--ctl-sm);
   border-radius: var(--r-sm);
   color: var(--text-2); position: relative;
   transition: background var(--dur) var(--ease), color var(--dur) var(--ease), transform 120ms var(--ease);
 }
 .icon:hover { background: var(--surface-2); color: var(--text); }
 .icon:active { background: var(--surface-3); transform: scale(0.94); }
-.mini-ic { min-width: 32px; height: 32px; border-radius: var(--r-xs); }
+.mini-ic { min-width: var(--ctl-xs); height: var(--ctl-xs); border-radius: var(--r-xs); }
 .mini-ic svg { width: 17px; height: 17px; }
 .icon-btn {
-  width: 36px; height: 36px; display: grid; place-items: center;
+  width: var(--ctl-sm); height: var(--ctl-sm); display: grid; place-items: center;
   border: 1px solid var(--line); border-radius: var(--r-xs);
   background: var(--surface); color: var(--text-2);
 }
@@ -254,7 +260,7 @@ svg {
 
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  min-height: 38px; padding: 0 14px;
+  min-height: var(--ctl-md); padding: 0 14px;
   border-radius: var(--r-sm);
   border: 1px solid var(--line-strong);
   background: var(--surface-2);
@@ -321,7 +327,7 @@ svg {
 }
 .search-trigger {
   display: flex; align-items: center; gap: 9px;
-  width: 100%; height: 42px; padding: 0 12px;
+  width: 100%; height: var(--ctl-md); padding: 0 12px;
   border-radius: var(--r-md);
   background: var(--surface);
   border: 1px solid var(--line);
@@ -414,10 +420,10 @@ svg {
   font-size: 20px; font-weight: 600; letter-spacing: -0.035em; line-height: 1.08;
   font-variant-numeric: tabular-nums; color: var(--text);
 }
-.pulse-card .pc-price.pending { color: transparent; background: var(--surface-3); border-radius: 4px; animation: skelBar 1.4s ease-in-out infinite; }
-.hero-price.pending { color: transparent; background: var(--surface-3); border-radius: 6px; display: inline-block; min-width: 170px; animation: skelBar 1.4s ease-in-out infinite; }
+.pulse-card .pc-price.pending { color: transparent; background: var(--surface-3); border-radius: var(--r-xs); animation: skelBar 1.4s ease-in-out infinite; }
+.hero-price.pending { color: transparent; background: var(--surface-3); border-radius: var(--r-sm); display: inline-block; min-width: 170px; animation: skelBar 1.4s ease-in-out infinite; }
 .hero.no-data .hero-spark, .hero.no-data .hero-anno { display: none; }
-.wrow-num strong.pending { color: transparent; background: var(--surface-3); border-radius: 4px; display: block; min-width: 62px; height: 17px; animation: skelBar 1.4s ease-in-out infinite; }
+.wrow-num strong.pending { color: transparent; background: var(--surface-3); border-radius: var(--r-xs); display: block; min-width: 62px; height: 17px; animation: skelBar 1.4s ease-in-out infinite; }
 .chg-pill.pending { color: transparent !important; background: var(--surface-3) !important; border-color: transparent !important; display: inline-block; min-width: 54px; height: 15px; animation: skelBar 1.4s ease-in-out infinite; }
 @keyframes skelBar { 0%, 100% { opacity: 0.5; } 50% { opacity: 1; } }
 @keyframes pulsePend { 50% { opacity: 0.45; } }
@@ -544,7 +550,7 @@ svg {
 .chg-pill.up::before { content: "▲"; display: inline; font-size: 10.5px; line-height: 0.8; }
 .chg-pill.down::before { content: "▼"; display: inline; font-size: 10.5px; line-height: 0.8; }
 .wrow-star {
-  flex: none; width: 40px; height: 40px;
+  flex: none; width: var(--ctl-md); height: var(--ctl-md);
   display: grid; place-items: center;
   border-radius: var(--r-sm); color: var(--mute);
   transition: color var(--dur), background var(--dur);
@@ -574,7 +580,7 @@ svg {
 }
 .search-box {
   display: flex; align-items: center; gap: 8px;
-  height: 42px; padding: 0 11px;
+  height: var(--ctl-md); padding: 0 11px;
   border-radius: var(--r-md);
   background: var(--bg);
   border: 1px solid var(--line);
@@ -593,13 +599,13 @@ svg {
   background: var(--bg); border: 1px solid var(--line);
 }
 .seg-mini button {
-  position: relative; height: 30px; padding: 0 11px; border-radius: var(--r-xs);
+  position: relative; height: var(--ctl-xs); padding: 0 11px; border-radius: var(--r-xs);
   font-size: 11.5px; font-weight: 700; color: var(--mute);
   transition: color var(--dur) var(--ease), background var(--dur) var(--ease);
 }
 .seg-mini button[aria-pressed="true"] { background: var(--surface-3); color: var(--accent-2); box-shadow: inset 0 1px 0 var(--accent-line); }
 .radar-btn {
-  min-height: 38px; padding: 0 13px; border-radius: var(--r-xs);
+  min-height: var(--ctl-md); padding: 0 13px; border-radius: var(--r-xs);
   font-size: 12.5px; font-weight: 650;
   background: var(--surface-2); border: 1px solid var(--line-strong);
   color: var(--text); white-space: nowrap;
@@ -812,7 +818,7 @@ svg {
 }
 .asset-pill {
   display: inline-flex; align-items: center; gap: 8px;
-  min-height: 38px; padding: 0 12px;
+  min-height: var(--ctl-sm); padding: 0 12px;
   border-radius: var(--r-xs);
   background: var(--surface-2);
   border: 1px solid var(--line-strong);
@@ -826,7 +832,7 @@ svg {
 }
 .ai-hub-acts { margin-left: auto; display: flex; align-items: center; gap: 4px; }
 .ai-hub-acts select, #model {
-  height: 30px; max-width: 130px; padding: 0 7px;
+  height: var(--ctl-xs); max-width: 130px; padding: 0 7px;
   border-radius: var(--r-xs);
   background: var(--bg); border: 1px solid var(--line);
   font-size: 11.5px; color: var(--text-2);
@@ -1148,7 +1154,7 @@ svg {
 #tape {
   display: flex; align-items: stretch; gap: 2px;
   overflow-x: auto; scrollbar-width: none;
-  padding: 0 8px; height: 38px;
+  padding: 0 8px; height: var(--ctl-sm);
   background: var(--surface);
   border-bottom: 1px solid var(--line);
   min-width: 0; max-width: 100%;
@@ -1198,7 +1204,7 @@ svg {
 @keyframes indicatorIn { from { transform: scaleX(0.2); opacity: 0; } }
 .mbar-acts { display: flex; align-items: center; gap: 2px; flex: none; }
 .mbar-acts button {
-  width: 34px; height: 30px; padding: 0;
+  width: 36px; height: var(--ctl-xs); padding: 0;
   border: 0; border-radius: var(--r-xs);
   background: transparent; color: var(--text-2);
   display: grid; place-items: center; cursor: pointer;
@@ -1301,9 +1307,9 @@ main { position: relative; min-height: 0; min-width: 0; display: flex; }
 }
 #imgchip[hidden] { display: none; }
 #imgchip img { width: 36px; height: 36px; object-fit: cover; border-radius: var(--r-xs); border: 1px solid var(--line-strong); }
-#imgchip button { margin-left: auto; width: 30px; height: 30px; font-size: 18px; color: var(--mute); border-radius: var(--r-xs); }
+#imgchip button { margin-left: auto; width: var(--ctl-xs); height: var(--ctl-xs); font-size: 18px; color: var(--mute); border-radius: var(--r-xs); }
 #imgthumb { width: 34px; height: 34px; object-fit: cover; border-radius: var(--r-xs); }
-#btn-img-remove { margin-left: auto; font-size: 18px; min-width: 30px; height: 30px; color: var(--text-2); }
+#btn-img-remove { margin-left: auto; font-size: 18px; min-width: var(--ctl-xs); height: var(--ctl-xs); color: var(--text-2); }
 
 /* Komut çubuğu */
 #dock {
@@ -1337,7 +1343,7 @@ main { position: relative; min-height: 0; min-width: 0; display: flex; }
 #ask:focus { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); outline: none; }
 #ask::placeholder { color: var(--mute); opacity: 1; }
 #btn-send {
-  min-width: 40px; height: 40px;
+  min-width: var(--ctl-md); height: var(--ctl-md);
   border-radius: var(--r-xs);
   background: var(--btn-primary); color: var(--on-primary);
 }
@@ -1379,7 +1385,7 @@ main { position: relative; min-height: 0; min-width: 0; display: flex; }
   height: 100%; min-height: 52px; margin-top: 0; gap: 3px; padding: 0 8px;
 }
 #bnav .bnav-ai-orb {
-  width: 36px; height: 36px; flex: none;
+  width: var(--ctl-sm); height: var(--ctl-sm); flex: none;
   border: 1px solid var(--line-strong); border-radius: var(--r-xs);
   display: grid; place-items: center;
   background: var(--surface-2); color: var(--text-2);
@@ -1432,7 +1438,7 @@ body[data-view="ai"] .orch-bar, body[data-view="ai"] .wait { box-shadow: none; }
 #toast small { display: block; color: var(--text-2); font-weight: 400; font-size: 11.5px; margin-top: 1px; }
 #toast[data-action] { pointer-events: auto; padding-right: 8px; }
 .toast-action {
-  margin-left: 10px; min-height: 30px; padding: 0 10px;
+  margin-left: 10px; min-height: var(--ctl-xs); padding: 0 10px;
   border: 1px solid var(--accent-line); border-radius: var(--r-xs);
   background: var(--accent-soft); color: var(--accent-2);
   font: inherit; font-size: 11.5px; font-weight: 700;
@@ -1469,7 +1475,7 @@ body[data-view="ai"] #toast { bottom: calc(122px + var(--bottom)); }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 #alarm-banner .ab-close {
-  flex: none; width: 30px; height: 30px; border-radius: var(--r-xs);
+  flex: none; width: var(--ctl-xs); height: var(--ctl-xs); border-radius: var(--r-xs);
   font-size: 18px; line-height: 1; color: var(--mute);
   display: grid; place-items: center;
 }
@@ -1517,7 +1523,7 @@ dialog.has-foot #sheet-body { padding-bottom: 10px; }
   border-bottom: 1px solid var(--line);
 }
 .find input {
-  width: 100%; height: 42px; border-radius: var(--r-md);
+  width: 100%; height: var(--ctl-md); border-radius: var(--r-md);
   border: 1px solid var(--line); background: var(--bg);
   padding: 0 12px; font-size: 14.5px;
 }
@@ -1568,7 +1574,7 @@ dialog.has-foot #sheet-body { padding-bottom: 10px; }
 .row .tick { width: 18px; height: 18px; color: var(--up); visibility: hidden; flex: none; }
 .row[aria-pressed="true"] { background: var(--up-soft); }
 .row[aria-pressed="true"] .tick { visibility: visible; }
-.row .mini { min-width: 36px; height: 36px; color: var(--mute); }
+.row .mini { min-width: var(--ctl-sm); height: var(--ctl-sm); color: var(--mute); }
 .row .mini svg { width: 16px; height: 16px; }
 .row .mini.on { color: var(--accent-2); }
 .av {
@@ -1613,7 +1619,7 @@ dialog.has-foot #sheet-body { padding-bottom: 10px; }
 .pad { padding: 8px 16px; }
 .pad label { display: block; font-weight: 650; margin: 12px 0 6px; font-size: 12.5px; color: var(--text-2); }
 .pad input:not([type=checkbox]), .pad select {
-  width: 100%; height: 42px; border-radius: var(--r-sm);
+  width: 100%; height: var(--ctl-md); border-radius: var(--r-sm);
   border: 1px solid var(--line); background: var(--bg);
   padding: 0 12px; font-size: 14.5px;
 }
@@ -1638,7 +1644,7 @@ dialog.has-foot #sheet-body { padding-bottom: 10px; }
 .set-card input:focus { border-color: var(--accent); outline: none; }
 .set-card .check-row {
   display: flex; align-items: center; gap: 9px;
-  min-height: 42px; margin-top: 2px;
+  min-height: var(--ctl-md); margin-top: 2px;
   font-size: 12.5px; color: var(--text-2); line-height: 1.35;
 }
 .set-card .check-row input[type="checkbox"] {
@@ -1868,7 +1874,7 @@ table.scr tbody tr:hover td { background: var(--surface); }
 }
 .borsam-touch-hint { flex: 1 1 auto; min-width: 0; font-size: 11.5px; line-height: 1.25; color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .borsam-touch-actions button {
-  display: inline-flex; align-items: center; gap: 5px; min-height: 38px; padding: 0 12px;
+  display: inline-flex; align-items: center; gap: 5px; min-height: var(--ctl-md); padding: 0 12px;
   border: 1px solid var(--line-strong); border-radius: var(--r-sm);
   background: var(--surface-2); color: var(--text-2);
   font: inherit; font-size: 12.5px; font-weight: 650;
@@ -1889,7 +1895,7 @@ table.scr tbody tr:hover td { background: var(--surface); }
 }
 #chart > .borsam-touch-hud[data-side="below"] { transform: translate(-50%, 10px); }
 .borsam-touch-hud-label { max-width: 104px; padding: 0 6px; font-size: 10.5px; letter-spacing: .02em; color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.borsam-touch-hud-btn { width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: var(--r-xs); background: transparent; color: var(--text-2); }
+.borsam-touch-hud-btn { width: var(--ctl-sm); height: var(--ctl-sm); display: grid; place-items: center; border: 0; border-radius: var(--r-xs); background: transparent; color: var(--text-2); }
 .borsam-touch-hud-btn svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
 .borsam-touch-hud-btn:active, .borsam-touch-hud-btn[data-state="on"] { background: var(--accent-soft); color: var(--accent-2); }
 .borsam-touch-hud-btn[data-action="delete"] { color: var(--down); }
@@ -1945,16 +1951,16 @@ table.scr tbody tr:hover td { background: var(--surface); }
 /* ---------- Dar ekran ---------- */
 @media (max-width: 480px) {
   #top { padding: 5px 6px; gap: 3px; }
-  .icon { min-width: 32px; height: 32px; }
+  .icon { min-width: var(--ctl-xs); height: var(--ctl-xs); }
   .top-acts { gap: 1px; }
   #ticker { gap: 6px; padding: 4px; }
   #brand, #t-name { display: none; }
   #t-code { font-size: 14px; }
   #t-price { font-size: 14px; }
   #t-chg { font-size: 11.5px; padding: 2px 5px; }
-  #t-score { min-width: 34px; height: 32px; padding: 0 9px; font-size: 11.5px; }
+  #t-score { min-width: var(--ctl-xs); height: var(--ctl-xs); padding: 0 9px; font-size: 11.5px; }
   #t-score .sc-lbl { display: none; }
-  #tape { height: 34px; padding: 0 6px; }
+  #tape { height: var(--ctl-sm); padding: 0 6px; }
   .chip { padding: 0 8px; gap: 5px; }
   .chip .cl { font-size: 10.5px; }
   .chip .cp { font-size: 11.5px; }
@@ -1995,7 +2001,7 @@ table.scr tbody tr:hover td { background: var(--surface); }
 }
 @media (max-width: 400px) {
   .borsam-touch-hud-label { display: none; }
-  .borsam-touch-hud-btn { width: 32px; height: 34px; }
+  .borsam-touch-hud-btn { width: var(--ctl-sm); height: var(--ctl-sm); }
   .borsam-touch-hint { display: none; }
   .mbar-tfs button { min-width: 32px; padding: 0 6px; }
   .pulse-card { flex-basis: 140px; }
@@ -2004,25 +2010,25 @@ table.scr tbody tr:hover td { background: var(--surface); }
 
 /* ---------- Dokunmatik hedefler ---------- */
 @media (pointer: coarse) {
-  .vela-dpop-btn { min-width: 40px !important; height: 40px !important; }
-  .icon, .mini-ic { min-width: 40px; height: 40px; }
-  .item > .icon { min-width: 40px; height: 40px; }
+  .vela-dpop-btn { min-width: var(--ctl-md) !important; height: var(--ctl-md) !important; }
+  .icon, .mini-ic { min-width: var(--ctl-md); height: var(--ctl-md); }
+  .item > .icon { min-width: var(--ctl-md); height: var(--ctl-md); }
   .mini-ic svg { width: 18px; height: 18px; }
-  .link-btn { min-height: 40px; }
-  .btn { min-height: 44px; }
-  .btn.sm { min-height: 40px; }
-  .row .mini { min-width: 40px; height: 40px; }
-  .chip { min-height: 34px; }
-  .cat-pills button, .seg-mini button, .radar-btn { min-height: 40px; }
-  .mbar-tfs button { height: 36px; }
-  .mbar-acts button { width: 40px; height: 34px; }
+  .link-btn { min-height: var(--ctl-md); }
+  .btn { min-height: var(--ctl-lg); }
+  .btn.sm { min-height: var(--ctl-md); }
+  .row .mini { min-width: var(--ctl-md); height: var(--ctl-md); }
+  .chip { min-height: var(--ctl-sm); }
+  .cat-pills button, .seg-mini button, .radar-btn { min-height: var(--ctl-md); }
+  .mbar-tfs button { height: var(--ctl-sm); }
+  .mbar-acts button { width: var(--ctl-md); height: var(--ctl-sm); }
   .wrow-star { width: 44px; height: 44px; }
-  .borsam-touch-hud-btn { width: 40px; height: 40px; }
+  .borsam-touch-hud-btn { width: var(--ctl-md); height: var(--ctl-md); }
   #ask, .search-box input, .find input, #markets-search { font-size: 16px; }
   /* Android/WCAG 2.5.5: küçük kontroller da en az 44 px dokunma alanı taşır. */
   .seg-mini button, .cf-reset, .radar-btn, .cat-pills button { min-height: 44px; }
-  .seg-mini button { height: 44px; }
-  .cf-reset { height: 44px; }
+  .seg-mini button { height: var(--ctl-lg); }
+  .cf-reset { height: var(--ctl-lg); }
 }
 
 /* ---------- Hareket azaltma ---------- */
@@ -2049,7 +2055,7 @@ table.scr tbody tr:hover td { background: var(--surface); }
    Renk yalnız durum taşımaz; metin/emoji de vardır (WCAG: renk + biçim). */
 .save-state {
   display: inline-flex; align-items: center; gap: 4px;
-  height: 34px; padding: 0 8px; border-radius: 999px;
+  height: var(--ctl-xs); padding: 0 8px; border-radius: 999px;
   font-size: 10.5px; font-weight: 600; letter-spacing: .02em; white-space: nowrap;
   color: var(--mute); background: transparent;
 }

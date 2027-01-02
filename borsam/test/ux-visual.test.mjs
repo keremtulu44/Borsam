@@ -287,11 +287,11 @@ test('kontrast: açık tema birincil düğme gradyanı beyaz metinle AA', () => 
 test('dokunmatik: parmak hedefleri 40px, ana eylemler 44px', () => {
   const css = read('../src/styles.css');
   const coarse = css.match(/@media \(pointer: coarse\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
-  assert.match(coarse, /\.icon, \.mini-ic \{[^}]*min-width: 40px/, 'ikon hedefi 40px değil');
-  assert.match(coarse, /\.btn \{ min-height: 44px; \}/, 'ana düğme 44px değil');
-  assert.match(coarse, /\.chip \{ min-height: 34px; \}/, 'çip hedefi büyütülmemiş');
-  assert.match(coarse, /\.row \.mini \{[^}]*min-width: 40px/, 'liste mini düğmesi küçük');
-  assert.match(coarse, /\.mbar-acts button \{[^}]*height: 34px/, 'grafik araç çubuğu küçük');
+  assert.match(coarse, /\.icon, \.mini-ic \{[^}]*min-width: var\(--ctl-md\)/, 'ikon hedefi 40px (--ctl-md) değil');
+  assert.match(coarse, /\.btn \{ min-height: var\(--ctl-lg\); \}/, 'ana düğme 44px (--ctl-lg) değil');
+  assert.match(coarse, /\.chip \{ min-height: var\(--ctl-sm\); \}/, 'çip hedefi büyütülmemiş');
+  assert.match(coarse, /\.row \.mini \{[^}]*min-width: var\(--ctl-md\)/, 'liste mini düğmesi küçük');
+  assert.match(coarse, /\.mbar-acts button \{[^}]*height: var\(--ctl-sm\)/, 'grafik araç çubuğu küçük');
 });
 
 test('tipografi: 10.5px altı yazı boyutu kalmadı', () => {
@@ -319,7 +319,7 @@ test('taşma: seçim çubuğu genişliği sınırlı, dar ekranda sıkışıyor'
   assert.match(hud, /max-width: calc\(100% - 12px\)/, 'HUD genişlik sınırı yok (360px ekranda taşar)');
   const narrow = css.match(/@media \(max-width: 400px\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
   assert.match(narrow, /\.borsam-touch-hud-label \{ display: none; \}/, 'dar ekranda etiket gizlenmiyor');
-  assert.match(narrow, /\.borsam-touch-hud-btn \{ width: 32px/, 'dar ekranda düğmeler daralmıyor');
+  assert.match(narrow, /\.borsam-touch-hud-btn \{ width: var\(--ctl-sm\)/, 'dar ekranda düğmeler daralmıyor');
 });
 
 test('palet: arayüzde sabit indigo/menekşe gölge kalıntısı yok', () => {

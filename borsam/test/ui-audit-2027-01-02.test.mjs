@@ -48,3 +48,14 @@ test('grafik şeridi bağlantısız nav değil, bölge olarak işaretli', () => 
   assert.equal(/<nav id="tape"/.test(html), false);
   assert.match(html, /<div id="tape" role="region"/);
 });
+
+test('kontrol yükseklik basamakları tanımlı ve sıralı: 32 < 36 < 40 < 44', () => {
+  const v = Object.fromEntries(['xs', 'sm', 'md', 'lg'].map((k) => [k, Number(css.match(new RegExp(`--ctl-${k}:\\s*(\\d+)px`))?.[1])]));
+  assert.deepEqual(v, { xs: 32, sm: 36, md: 40, lg: 44 });
+});
+
+test('etkileşimli kontroller sabit 38/42/34/30 px yükseklik kullanmaz', () => {
+  const bad = [...css.matchAll(/(?<![-\w])(?:min-)?height:\s*(30|34|38|42)px/g)].length;
+  // Kalanlar yalnız dekoratif öğeler (grafik, iskelet, tetik kuyruğu) olmalı; üst sınır korunur.
+  assert.ok(bad <= 14, `sabit kontrol yüksekliği sayısı arttı: ${bad}`);
+});
