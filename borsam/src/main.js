@@ -2870,7 +2870,7 @@ async function runAiStockPicker(query, signal = null) {
   } catch (e) {
     bar.stop();
     if (e?.name === 'AbortError') say('Tarama durduruldu.', 'note');
-    else say(e.message || 'Tarama sırasında hata oluştu.', 'err');
+    else say(humanizeError(e, 'Tarama sırasında hata oluştu.'), 'err');
   }
 }
 
@@ -3068,7 +3068,7 @@ function buildTape() {
     const b = el('button', { className: 'chip', ariaLabel: `${a.name} grafiğini aç` },
       el('span', { className: 'cl', textContent: TAPE_SHORT[a.code] ?? a.code }),
       cp, cc);
-    b.onclick = () => openAsset(id, { switchToChart: true }).catch((e) => { openChat(); say(e.message, 'err'); });
+    b.onclick = () => openAsset(id, { switchToChart: true }).catch((e) => { openChat(); say(humanizeError(e), 'err'); });
     tapeEls.set(id, b);
     tape.append(b);
   }
@@ -3808,7 +3808,7 @@ async function submit(text) {
     await askAi(text || 'Görseli incele', done, image, { hasCardAlready, wantSketch: sketch, signal: ac.signal });
   } catch (e) {
     if (e?.name === 'AbortError') say('İşlem durduruldu ve yarım çizimler geri alındı.', 'note');
-    else say(e.message || 'Bir şey ters gitti. Tekrar dene.', 'err');
+    else say(humanizeError(e, 'Bir şey ters gitti. Tekrar dene.'), 'err');
   } finally {
     busy = false; currentAbort = null; $('btn-send').disabled = false;
     getCursor()?.clear();
@@ -4024,7 +4024,7 @@ async function fix(code, msg) {
   if (busy) return;
   busy = true; $('btn-send').disabled = true;
   try { await askAi(`Şu Pine kodu "${msg}" hatası verdi. Kodu düzeltip tamamını yeniden yaz:\n${code}`, []); }
-  catch (e) { say(e.message, 'err'); } finally { busy = false; $('btn-send').disabled = false; }
+  catch (e) { say(humanizeError(e), 'err'); } finally { busy = false; $('btn-send').disabled = false; }
 }
 
 $('dock').onsubmit = (e) => { e.preventDefault(); submit($('ask').value); };
@@ -4285,7 +4285,7 @@ async function showDraw() {
         try {
           const r = await executeManualDrawingOperation({ type: activeNow ? 'erase' : 'draw', tool: t.id });
           if (!activeNow) { openChat(); say(r); } else showToast(`${t.title} kaldırıldı`);
-        } catch (e) { openChat(); say(e.message, 'err'); }
+        } catch (e) { openChat(); say(humanizeError(e), 'err'); }
       };
       aiDetails.append(b);
     }
@@ -4516,7 +4516,7 @@ function showAlarms(presetId = assetId()) {
         }),
         el('div', { className: 'acts' }, ackBtn));
     } catch (e) {
-      cloudBox.replaceChildren(el('p', { className: 'note', textContent: `Bulut alarmları alınamadı: ${e.message}` }));
+      cloudBox.replaceChildren(el('p', { className: 'note', textContent: `Bulut alarmları alınamadı: ${humanizeError(e)}` }));
     }
   })();
 
@@ -5571,7 +5571,7 @@ function showSettings() {
       pill.textContent = 'Bağlı'; pill.className = 'status-pill live';
       refreshAiStatus();
     } catch (e) {
-      state.className = 'err'; state.textContent = e.message;
+      state.className = 'err'; state.textContent = humanizeError(e);
       refreshAiStatus();
     } finally { go.disabled = false; }
   };
@@ -5642,7 +5642,7 @@ function showSettings() {
         backupMsg.textContent = `Yedeklendi (${r.updatedAt ?? 'şimdi'}). Alarmlar bulutta da izlenir; tetiklenirse "Kaçırılmış Alarmlar"da görünür.`;
       } catch (e) {
         backupMsg.className = 'err';
-        backupMsg.textContent = `${e.message} (Yazma için tam MCP_TOKEN gerekir; readonly token okuma içindir.)`;
+        backupMsg.textContent = `${humanizeError(e)} (Yazma için tam MCP_TOKEN gerekir; readonly token okuma içindir.)`;
       } finally { backupBtn.disabled = false; }
     },
   });
@@ -5671,7 +5671,7 @@ function showSettings() {
       backupMsg.textContent = `Geri yüklendi (yedek: ${state.updatedAt ?? '?'}).`;
       showToast('Bulut yedeği geri yüklendi');
     } catch (e) {
-      backupMsg.className = 'err'; backupMsg.textContent = e.message;
+      backupMsg.className = 'err'; backupMsg.textContent = humanizeError(e);
     } finally { restoreBtn.disabled = false; }
   };
 
@@ -5879,7 +5879,7 @@ function renderAnalysisCard({ asset: a, tf: curTf, full, health, conf, series, c
           line('Ort. MAE %', r.avgMaePct == null ? '—' : `%${fmtVal(r.avgMaePct)}`),
           r.note ? el('p', { className: 'note', textContent: r.note }) : '');
       } catch (e) {
-        out.replaceChildren(el('p', { className: 'err', textContent: e.message }));
+        out.replaceChildren(el('p', { className: 'err', textContent: humanizeError(e) }));
       } finally { run.disabled = false; }
     };
     blocks.push(el('div', { className: 'set-card' },
@@ -5912,7 +5912,7 @@ async function showAnalysis() {
       restTool(cfg, 'get_full_analysis', { symbol: a.id, timeframe: curTf }),
       restTool(cfg, 'get_data_health', { symbol: a.id, timeframe: curTf }),
     ]);
-  } catch (e) { state.className = 'err'; state.textContent = e.message; return; }
+  } catch (e) { state.className = 'err'; state.textContent = humanizeError(e); return; }
   if (!sheet.open) return;
   let conf = null, series = null;
   try { conf = await restTool(cfg, 'get_confluence', { symbol: a.id, timeframes: [...new Set(['D', curTf, '60'])] }); } catch { /* kart yine de render */ }
@@ -6023,7 +6023,7 @@ function showAgentConsole() {
             el('small', { textContent: `${r.ms ?? r.durationMs ?? ''} ms · ${r.at ?? r.time ?? ''}` }))),
           ...sug.map((s) => el('p', { className: 'note', textContent: `• ${s}` })));
       } catch (e) {
-        digestHost.replaceChildren(el('p', { className: 'err', textContent: e.message }));
+        digestHost.replaceChildren(el('p', { className: 'err', textContent: humanizeError(e) }));
       }
     },
   });
