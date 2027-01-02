@@ -4891,8 +4891,8 @@ const mcpBridge = new McpBridgeClient({
       const res = await ensureSymbolAndTf(symbol, timeframe);
       const bs = res.bars;
       if (!bs.length) throw new Error('Grafik verisi henüz yüklenmedi.');
-      // P0: MCP çiziminde imleç animasyonu renderFrame'i kilitlemesin!
-      getCursor()?.clear();
+      // Anlık çizimde imleç temizlenir; animasyonlu çizimde imleç gösterilir (draw.js şekil sınırını uygular).
+      if (instant) getCursor()?.clear();
       const opts = {
         minTouches, exclude, maxDistancePct, barsBack, barsForward, color, semantic,
         sharedZones: Array.isArray(sharedZones) ? sharedZones : null,
@@ -4909,7 +4909,7 @@ const mcpBridge = new McpBridgeClient({
           summary: 'Yeterli geçmiş veri yok (en az 60 mum gerekir).',
         };
       }
-      const text = await auto.runAnimated(key, bs, null, {
+      const text = await auto.runAnimated(key, bs, instant ? null : getCursor(), {
         clipToViewport: clipToViewport !== false,
         options: opts,
         instant: instant !== false,
@@ -4995,12 +4995,11 @@ const mcpBridge = new McpBridgeClient({
       const res = await ensureSymbolAndTf(symbol, timeframe);
       const bs = res.bars;
       if (!bs.length) throw new Error('Grafik verisi henüz yüklenmedi.');
-      // P0: imleç animasyonunu durdur ki renderFrame engellenmesin!
-      getCursor()?.clear();
+      if (instant) getCursor()?.clear();
       const norm = normalizeSketch(items, points, bs, { barsBack, barsForward });
       const before = (auto.owned.ozel ?? []).length;
       const said = await auto.sketch(norm.items, norm.points, bs, () => sleep(0), {
-        instant: instant === true, cursor: null, replace: doReplace, append: !doReplace,
+        instant: instant === true, cursor: instant === true || norm.items.length > 4 ? null : getCursor(), replace: doReplace, append: !doReplace,
       });
       getCursor()?.clear();
       auto.forceFramePaint();

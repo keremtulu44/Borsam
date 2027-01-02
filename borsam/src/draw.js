@@ -4,6 +4,9 @@
 import * as A from './analysis.js';
 import { animateAnchors, createMotionPolicy } from './drawing-motion.js';
 
+/** MCP/ajan çizimlerinde imleç animasyonunun uygulanacağı en fazla şekil sayısı (performans). */
+export const CURSOR_MAX_SHAPES = 4;
+
 // Ayrık semantik renk paleti — farklı çizim aileleri üst üste gelince karışmaz.
 // v7.9: neon tonlar matlaştırıldı — grafik renkleri de arayüz kimliğiyle aynı ailede.
 export const UP = '#2fbb8b', DOWN = '#e26274';            // Destek / Direnç / Yapı
@@ -1682,11 +1685,13 @@ export class AutoDraw {
     const grows = [];
     let growCount = 0;
     try {
-      const useCursor = !instant && Boolean(cursor);
+      // Performans sınırı: imleç animasyonu en fazla CURSOR_MAX_SHAPES şekilde kullanılır;
+      // daha yoğun çizimde şekiller yalnızca yumuşak büyüme ile açılır (Vela her karede güncellenmez).
+      const useCursor = !instant && Boolean(cursor) && shapes.length <= CURSOR_MAX_SHAPES;
       if (useCursor && shapes.length) {
-        const scanPts = shapes.map((s) => s.anchors[0]).filter(Boolean);
+        const scanPts = shapes.map((s) => s.anchors[0]).filter(Boolean).slice(0, 4);
         onProgress?.({ stage: 'scan', done: 0, total: shapes.length });
-        await cursor.scan(scanPts, bars, { label: `${toolTitle(tool)} tespit edildi`, signal, perMs: 95 });
+        await cursor.scan(scanPts, bars, { label: `${toolTitle(tool)} tespit edildi`, signal, perMs: 70 });
       }
 
       for (let i = 0; i < shapes.length; i++) {
@@ -2135,7 +2140,7 @@ export class AutoDraw {
           else if (cursor && anchors[0]) await cursor.moveTo(anchors[0], bars, { label: j.name || `Çizim ${idx + 1}`, duration: 160, signal });
           const x = put(type, anchors, style, nativeText);
           ok = !!x;
-          if (x && hooks?.instant !== true && type !== 'text') grows.push(this._growIn(x, anchors, { index: growCount++, count: jobs.length, signal }));
+          if (x && hooks?.instant !== true && !cursor && type !== 'text') grows.push(this._growIn(x, anchors, { index: growCount++, count: jobs.length, signal }));
           if (x) specs.push({ type, anchors, style: style ?? {}, text: specText, extra: { labelPosition: j.labelPosition }, velaId: x.id, kind: j.kind });
         }
       }

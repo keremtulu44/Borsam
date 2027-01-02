@@ -75,3 +75,23 @@ test('instant çizim: ara kare yazılmaz, şekil doğrudan hedefte eklenir', asy
   assert.equal(anchorWrites.length, 0, 'instant modda anchor güncellemesi olmamalı');
   assert.equal(drawn.filter((d) => d.type === 'box').length, 1);
 });
+
+test('imleçli çizim: hooks.cursor verilince imleç şekli sürükler, ara kare büyütmesi yapılmaz', async () => {
+  const bars = makeBars();
+  const { chart, drawn, anchorWrites } = fakeChart(bars);
+  const draw = new AutoDraw(() => chart);
+  const calls = [];
+  const cursor = {
+    calm: false,
+    clear() {},
+    async moveTo() { calls.push('moveTo'); return true; },
+    async dragShape() { calls.push('dragShape'); return true; },
+    async scan() { calls.push('scan'); },
+  };
+  const norm = zoneItem(bars);
+  await draw.sketch(norm.items, norm.points, bars, async () => {}, { instant: false, cursor });
+  assert.ok(calls.includes('dragShape') || calls.includes('moveTo'), 'imleç kullanılmalı');
+  const boxId = drawn.find((d) => d.type === 'box')?.id;
+  const collapsed = anchorWrites.filter((w) => w.id === boxId && w.anchors.length >= 2 && w.anchors.every((p) => p.price === w.anchors[0].price));
+  assert.equal(collapsed.length, 0, 'imleçli yolda çökmüş ara kare (büyütme) yazılmamalı');
+});
