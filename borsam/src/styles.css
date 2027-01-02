@@ -251,7 +251,7 @@ svg {
 .status-pill:empty { display: none; }
 .link-btn {
   display: inline-flex; align-items: center;
-  min-height: 36px; padding: 4px 10px;
+  min-height: var(--ctl-sm); padding: 4px 10px;
   font-size: 12.5px; font-weight: 650; color: var(--ai-2);
   border-radius: var(--r-xs);
   transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
@@ -474,7 +474,7 @@ svg {
 .resume-chg.down { color: var(--down); }
 .resume-acts { display: flex; gap: 7px; flex: none; align-items: center; }
 .resume-btn {
-  min-height: 40px; padding: 0 13px;
+  min-height: var(--ctl-md); padding: 0 13px;
   border-radius: var(--r-xs);
   font-size: 12.5px; font-weight: 650;
   border: 1px solid var(--line-strong);
@@ -1180,7 +1180,7 @@ svg {
 .vela-mobilebar, [data-layout='mobile'] .vela-mobilebar { display: none !important; }
 #mbar {
   display: none;
-  flex: none; height: 40px;
+  flex: none; height: var(--ctl-md);
   padding: 0 8px; align-items: center; justify-content: space-between; gap: 6px;
   background: var(--bg);
   border-bottom: 1px solid var(--line-strong);
@@ -1321,7 +1321,7 @@ main { position: relative; min-height: 0; min-width: 0; display: flex; }
 }
 #btn-draw {
   display: inline-flex; align-items: center; gap: 5px;
-  height: 40px; padding: 0 12px;
+  height: var(--ctl-md); padding: 0 12px;
   border-radius: var(--r-xs);
   border: 1px solid transparent;
   background: transparent;
@@ -1334,7 +1334,7 @@ main { position: relative; min-height: 0; min-width: 0; display: flex; }
 #btn-draw:active { transform: scale(0.96); }
 #ask {
   flex: 1; min-width: 0;
-  height: 40px; border-radius: var(--r-xs);
+  height: var(--ctl-md); border-radius: var(--r-xs);
   border: 1px solid var(--line-strong);
   background: var(--bg);
   padding: 0 12px; font-size: 14.5px; color: var(--text);
@@ -1637,7 +1637,7 @@ dialog.has-foot #sheet-body { padding-bottom: 10px; }
 }
 .set-card label { display: block; font-weight: 650; margin: 10px 0 5px; font-size: 12.5px; color: var(--text-2); }
 .set-card input:not([type=checkbox]) {
-  width: 100%; height: 40px; border-radius: var(--r-sm);
+  width: 100%; height: var(--ctl-md); border-radius: var(--r-sm);
   border: 1px solid var(--line); background: var(--bg);
   padding: 0 11px; font-size: 14px;
 }
@@ -1651,7 +1651,7 @@ dialog.has-foot #sheet-body { padding-bottom: 10px; }
   flex: none; width: 22px; height: 22px; accent-color: var(--accent);
 }
 .seg { display: flex; gap: 6px; }
-.seg .btn { flex: 1; min-height: 36px; padding: 0 8px; font-size: 12.5px; }
+.seg .btn { flex: 1; min-height: var(--ctl-sm); padding: 0 8px; font-size: 12.5px; }
 .seg .btn[aria-pressed="true"] {
   border-color: var(--accent-line); background: var(--accent-soft);
   color: var(--accent-2); font-weight: 700;
@@ -1838,7 +1838,7 @@ table.scr tbody tr:hover td { background: var(--surface); }
   padding: 7px 8px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface);
 }
 .object-tree-item.selected { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent-soft); }
-.object-tree-item > input[type="checkbox"] { width: 40px; height: 40px; flex: none; margin: 0; accent-color: var(--accent); }
+.object-tree-item > input[type="checkbox"] { width: var(--ctl-md); height: var(--ctl-md); flex: none; margin: 0; accent-color: var(--accent); }
 .object-tree-swatch { width: 4px; align-self: stretch; min-height: 32px; border-radius: 2px; background: var(--accent); }
 .object-tree-swatch[data-empty="1"] { background: var(--line-strong); }
 .object-tree-icon { flex: none; width: 22px; height: 22px; display: grid; place-items: center; color: var(--text-2); }
