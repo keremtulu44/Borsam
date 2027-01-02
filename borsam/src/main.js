@@ -382,7 +382,7 @@ const drawingTemplateStore = new DrawingTemplateStore({
   saveNative: (type, name, value) => {
     const drawings = chart()?.drawings;
     if (typeof drawings?.saveToolTemplate === 'function') return drawings.saveToolTemplate(type, name, value);
-    if (typeof drawings?.setToolTemplates !== 'function') throw Object.assign(new Error('Vela tool template write API’sı yok.'), { code: 'template_save_unsupported' });
+    if (typeof drawings?.setToolTemplates !== 'function') throw Object.assign(new Error('Bu çizim şablonu bu sürumde kaydedilemiyor.'), { code: 'template_save_unsupported' });
     const native = drawings.toolTemplates?.() ?? {};
     const list = Array.isArray(native[type]) ? native[type] : [];
     const entry = { name, settings: value };
@@ -393,7 +393,7 @@ const drawingTemplateStore = new DrawingTemplateStore({
   removeNative: (type, name) => {
     const drawings = chart()?.drawings;
     if (typeof drawings?.removeToolTemplate === 'function') return drawings.removeToolTemplate(type, name);
-    if (typeof drawings?.setToolTemplates !== 'function') throw Object.assign(new Error('Vela tool template delete API’sı yok.'), { code: 'template_delete_unsupported' });
+    if (typeof drawings?.setToolTemplates !== 'function') throw Object.assign(new Error('Bu çizim şablonu bu sürumde silinemiyor.'), { code: 'template_delete_unsupported' });
     const native = drawings.toolTemplates?.() ?? {};
     const list = Array.isArray(native[type]) ? native[type] : [];
     const nextNative = { ...native };
@@ -3242,7 +3242,7 @@ async function handleDrawingAction(action, ids = []) {
       if (created.length) {
         touchDrawings?.select(created, { open: false });
         showToast(created.length > 1 ? `${created.length} çizim kopyalandı` : 'Çizim kopyalandı', 'Kopya 5 bar sağa taşındı');
-      } else showToast('Kopyalanamadı', 'Çizim Vela store’a eklenemedi');
+      } else showToast('Kopyalanamadı', 'Çizim kaydedilemedi');
       return;
     }
     case 'lock': {
@@ -3992,7 +3992,7 @@ async function askAi(text, done, image = null, { hasCardAlready = false, wantSke
     scrollChatEnd();
   }
   if (result.pine) offerPine(result.pine);
-  if (!result.text && !result.drawnReport && !result.pine) say('Yanıt boş geldi. Soruyu biraz daha açık yazar mısın?', 'err');
+  if (!result.text && !result.drawnReport && !result.pine) say('Asistan boş yanıt verdi. Soruyu biraz daha açık yazıp tekrar dener misin?', 'err');
 }
 
 function offerPine(code) {
@@ -4996,7 +4996,7 @@ const mcpBridge = new McpBridgeClient({
      * `replace:true` (veya `append:false`) bilinçli olarak eski katmanı temizler.
      */
     async draw_custom_sketch({ items, points, barsBack, barsForward, symbol, timeframe, append = true, replace = false, instant = false } = {}) {
-      if (!Array.isArray(items) || !items.length) throw new Error('Geçerli çizim öğesi yok.');
+      if (!Array.isArray(items) || !items.length) throw new Error('Uygulanacak çizim bulunamadı.');
       const doReplace = replace === true || append === false;
       const res = await ensureSymbolAndTf(symbol, timeframe);
       const bs = res.bars;
@@ -5665,7 +5665,7 @@ function showSettings() {
     backupMsg.className = 'note'; backupMsg.textContent = 'Geri yükleniyor…';
     try {
       const state = await restUserStateGet(cfg);
-      if (!state?.blob) { backupMsg.textContent = 'Bulutta kayıtlı yedek yok.'; return; }
+      if (!state?.blob) { backupMsg.textContent = 'Kayıtlı bir yedek bulunamadı.'; return; }
       applyUserBlob(state.blob);
       renderHome();
       backupMsg.textContent = `Geri yüklendi (yedek: ${state.updatedAt ?? '?'}).`;
@@ -5980,7 +5980,7 @@ function showAgentConsole() {
       tile('ort. süre', st.avgMs == null ? '—' : `${st.avgMs} ms`));
 
     if (!mcpBridge.logs.length) {
-      logHost.replaceChildren(el('p', { className: 'note', textContent: 'Bu oturumda henüz araç çağrısı yok. Ajan bağlandığında çağrılar burada listelenir.' }));
+      logHost.replaceChildren(el('p', { className: 'note', textContent: 'Bu oturumda henüz işlem yok. Asistan bağlandığında işlemler burada listelenir.' }));
     } else {
       logHost.replaceChildren(...mcpBridge.logs.map((l) => el('div', { className: `ac-row ${l.ok ? 'ok' : 'bad'}` },
         el('span', { className: 'ac-dot', textContent: l.ok ? '●' : '×' }),
@@ -6016,7 +6016,7 @@ function showAgentConsole() {
         const rows = Array.isArray(d?.recent) ? d.recent : [];
         const sug = Array.isArray(d?.suggestions) ? d.suggestions : [];
         digestHost.replaceChildren(
-          el('p', { className: 'note', textContent: rows.length ? `Son ${rows.length} çağrı:` : 'Bu oturumda henüz araç çağrısı yok.' }),
+          el('p', { className: 'note', textContent: rows.length ? `Son ${rows.length} çağrı:` : 'Bu oturumda henüz işlem yok.' }),
           ...rows.map((r) => el('div', { className: 'ac-row' },
             el('code', { className: 'ac-tool', textContent: r.tool ?? r.name ?? '?' }),
             el('span', { className: r.ok === false ? 'down' : 'up', textContent: r.ok === false ? 'hata' : 'ok' }),
