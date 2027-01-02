@@ -1,7 +1,7 @@
 // Borsam MCP Worker & Android App sürüm / şema / derleme meta verisi (P3).
-export const APP_VERSION = '7.9.3';
-export const WORKER_VERSION = '7.9.3';
-export const APP_BUILD = 25;
+export const APP_VERSION = '7.9.4';
+export const WORKER_VERSION = '7.9.4';
+export const APP_BUILD = 26;
 export const SCHEMA_VERSION = '2026-12-26.v7';
 export const MIN_COMPAT_APP_VERSION = '7.0';
 
