@@ -35,3 +35,16 @@ test('kullanıcıya görünen metinlerde "worker" teknik terimi yok', () => {
   assert.equal(/textContent: '[^']*worker/.test(main), false);
   assert.equal(/worker'da yedeklenebilir/.test(main), false);
 });
+
+test('küçük yazı boyutları ölçeğe oturur (11/12/13 px kullanılmaz)', () => {
+  assert.equal(/font-size:\s*(11|12|13)px\b/.test(css), false);
+});
+
+test('ana menü ikonları ortak ikon kalınlığı token\'ını kullanır', () => {
+  assert.match(css, /#bnav button svg \{[^}]*stroke-width: var\(--icon-stroke\)/);
+});
+
+test('grafik şeridi bağlantısız nav değil, bölge olarak işaretli', () => {
+  assert.equal(/<nav id="tape"/.test(html), false);
+  assert.match(html, /<div id="tape" role="region"/);
+});
