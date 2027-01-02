@@ -2574,7 +2574,39 @@ async function ensureMarketsScan({ force = false, notify = false } = {}) {
   return runRadarScan(scanUniv, { force, notify });
 }
 
+
+// Piyasalar filtre durumu (02.01.2027): evren, ön ayar, arama ve özel filtre değerleri
+// uygulama yeniden açılınca da korunur. Geçersiz/bozuk kayıtlar varsayılana düşer.
+const RADAR_PREF_KEY = 'radarPrefs';
+let radarPrefsRestored = false;
+function restoreRadarPrefs() {
+  const p = load(RADAR_PREF_KEY, null);
+  if (!p || typeof p !== 'object') return;
+  if (p.univ === 'bist30' || p.univ === 'bist50') {
+    scanUniv = p.univ;
+    for (const x of document.querySelectorAll('[data-univ]')) x.setAttribute('aria-pressed', String(x.dataset.univ === scanUniv));
+  }
+  if (PRESETS.some(([id]) => id === p.preset)) scanPreset = p.preset;
+  if (typeof p.search === 'string') $('markets-search').value = p.search.slice(0, 60);
+  const cf = p.cf && typeof p.cf === 'object' ? p.cf : {};
+  for (const [id, key] of [['cf-min-rsi', 'minRsi'], ['cf-max-rsi', 'maxRsi'], ['cf-min-vol', 'minVol'], ['cf-min-score', 'minScore']]) {
+    $(id).value = typeof cf[key] === 'string' ? cf[key].slice(0, 12) : '';
+  }
+  if (p.cfOpen === true) {
+    $('custom-filter-panel').hidden = false;
+    $('btn-custom-filter').setAttribute('aria-expanded', 'true');
+  }
+}
+function saveRadarPrefs() {
+  saveStorage(RADAR_PREF_KEY, {
+    univ: scanUniv, preset: scanPreset, search: $('markets-search')?.value ?? '',
+    cf: customFilterValues(), cfOpen: !$('custom-filter-panel')?.hidden,
+  });
+}
+
 function renderMarkets() {
+  if (!radarPrefsRestored) { radarPrefsRestored = true; restoreRadarPrefs(); }
+  saveRadarPrefs();
   initRadarPresets();
   const q = plain($('markets-search').value.trim());
   $('markets-clear').hidden = !q;
@@ -2709,6 +2741,7 @@ $('btn-custom-filter').onclick = () => {
   const open = p.hidden;
   p.hidden = !open;
   $('btn-custom-filter').setAttribute('aria-expanded', String(open));
+  saveRadarPrefs();
 };
 for (const id of ['cf-min-rsi', 'cf-max-rsi', 'cf-min-vol', 'cf-min-score']) $(id).oninput = renderMarkets;
 $('btn-cf-reset').onclick = () => {
@@ -2854,7 +2887,18 @@ function showAssetPicker(onPick) {
   const draw = () => {
     const q = plain(box.value.trim());
     const pool = q ? ALL_ASSETS.filter((a) => plain(a.code).includes(q) || plain(a.name).includes(q)).slice(0, 40) : [...new Set([...watch, ...TAPE])].map((id) => findAsset(id)).filter(Boolean);
-    list.replaceChildren(...pool.map((a) => rowOf(a)));
+    if (q) {
+      list.replaceChildren(...pool.map((a) => rowOf(a)));
+    } else {
+      // Boş sorgu: önce son görüntülenen varlıklar (grafikten hızlı geçiş), sonra takip/piyasa.
+      const recentRows = recent.map((id) => findAsset(id)).filter(Boolean).slice(0, 6);
+      const recentIds = new Set(recentRows.map((a) => a.id));
+      const rest = pool.filter((a) => !recentIds.has(a.id));
+      list.replaceChildren(
+        ...(recentRows.length ? [el('p', { className: 'pad note', textContent: 'Son görüntülenen' }), ...recentRows.map((a) => rowOf(a, a.id === activeAssetId ? 'Açık' : ''))] : []),
+        ...(rest.length ? [el('p', { className: 'pad note', textContent: 'Takip listesi ve piyasa' }), ...rest.map((a) => rowOf(a))] : []),
+      );
+    }
     // v7.7 canlı arama (P0-4): yerel liste anında; worker kataloğu (630+) geriden eklenir.
     const cfg = cfgFrom(settings);
     if (q && box.value.trim().length >= 2 && cfg) {
@@ -4123,6 +4167,13 @@ function enterDrawingSurface() {
   $('ask').blur();
 }
 
+const DRAW_RECENT_KEY = 'drawRecent';
+// Son kullanılan çizim araçları (en yeni başta, en çok 8).
+function rememberDrawTool(type) {
+  const prev = loadList(DRAW_RECENT_KEY).filter((t) => t !== type);
+  saveStorage(DRAW_RECENT_KEY, [type, ...prev].slice(0, 8));
+}
+
 async function showDraw() {
   try { await ensureChart(assetId()); } catch (error) { showToast('Grafik açılamadı', humanizeError(error)); return; }
   if (!touchDrawings || !vela) { showToast('Dokunmatik çizim katmanı hazır değil'); return; }
@@ -4170,7 +4221,7 @@ async function showDraw() {
     const query = search.value.trim().toLocaleLowerCase('tr');
     const items = catalog.filter((tool) => (group.value === 'all' || tool.group === group.value)
       && (!query || `${tool.label} ${tool.type} ${tool.groupLabel}`.toLocaleLowerCase('tr').includes(query)));
-    grid.replaceChildren(...items.map((tool) => {
+    const makeToolButton = (tool) => {
       const iconEl = svg(tool.icon ?? ICONS.line);
       for (const [ax, ay] of vela.TOOL_ANCHORS?.[tool.type] ?? []) {
         const dot = document.createElementNS(SVG_NS, 'circle');
@@ -4185,6 +4236,7 @@ async function showDraw() {
       button.title = `${tool.label} · ${tool.groupLabel}`;
       button.onclick = () => {
         try {
+          rememberDrawTool(tool.type);
           sheet.close();
           enterDrawingSurface();
           touchDrawings.arm(tool.type);
@@ -4192,7 +4244,15 @@ async function showDraw() {
         } catch (error) { showToast('Araç açılamadı', humanizeError(error)); }
       };
       return button;
-    }));
+    };
+    // Son kullanılan araçlar (yalnız boş arama ve "Tüm araçlar" görünümünde) en üstte, hızlı erişim için.
+    const recents = !query && group.value === 'all'
+      ? loadList(DRAW_RECENT_KEY).map((t) => catalog.find((c) => c.type === t)).filter(Boolean).slice(0, 5)
+      : [];
+    const recentIds = new Set(recents.map((t) => t.type));
+    grid.replaceChildren(
+      ...(recents.length ? [el('div', { className: 'touch-tool-sect', textContent: 'Son kullanılanlar' }), ...recents.map(makeToolButton), el('div', { className: 'touch-tool-sect', textContent: 'Tüm araçlar' })] : []),
+      ...items.filter((tool) => !recentIds.has(tool.type)).map(makeToolButton));
     if (!items.length) grid.replaceChildren(emptyState('Eşleşen araç yok', 'Farklı bir anahtar kelime deneyin ya da aramayı temizleyin.'));
   };
   search.oninput = renderTools;
@@ -5618,7 +5678,7 @@ function showSettings() {
   };
   const baseForCopy = () => cleanBaseUrl(mcpUrl.value || settings.mcp.url) || 'https://borsam-mcp.workers.dev';
 
-  show('Ayarlar',
+  const mcpCard = (
     el('div', { className: 'set-card', id: 'mcp-settings-card' },
       el('div', { className: 'sc-title' }, el('span', { textContent: 'MCP Köprüsü (AI Ajanlar)' }), mcpPill),
       el('label', { htmlFor: 'm-url', textContent: 'Cloudflare Worker URL' }), mcpUrl,
@@ -5642,7 +5702,8 @@ function showSettings() {
       backupMsg,
       el('div', { className: 'acts' },
         el('button', { type: 'button', className: 'btn sm gold', id: 'btn-agent-console', textContent: 'Ajan Konsolu', onclick: () => showAgentConsole() }),
-        el('span', { className: 'note', textContent: 'Ajanın ne yaptığını, süresini ve çizim doğrulamasını gösterir.' }))),
+        el('span', { className: 'note', textContent: 'Ajanın ne yaptığını, süresini ve çizim doğrulamasını gösterir.' }))));
+  show('Ayarlar',
     el('div', { className: 'set-card' },
       el('div', { className: 'sc-title' }, el('span', { textContent: 'Yapay Zekâ Bağlantısı' }), pill),
       el('label', { htmlFor: 's-url', textContent: 'Servis adresi' }), url,
@@ -5675,6 +5736,10 @@ function showSettings() {
           },
         }),
         el('span', { textContent: 'Uygulama açılınca radar taraması arka planda başlasın (kapalıysa veri/pil harcanmaz).' }))),
+    el('details', { className: 'adv-group', open: settings.advOpen === true, ontoggle: (e) => { settings.advOpen = e.currentTarget.open; save('settings', settings); } },
+      el('summary', { textContent: 'Gelişmiş · MCP köprüsü ve bulut yedeği' }),
+      el('p', { className: 'note', textContent: 'AI ajanlarını (MCP) bağlamak ve verileri buluta yedeklemek için. Çoğu kullanıcının bu bölüme ihtiyacı yoktur.' }),
+      mcpCard),
     el('p', { className: 'pad note', style: 'margin:8px 4px', textContent: `Borsam v${APP_VERSION} (derleme ${APP_BUILD} · şema ${SCHEMA_VERSION}) · Fiyatlar Yahoo Finance üzerinden ~15 dk gecikmeli gelir. Gram altın ons × kur hesabıdır. Yatırım tavsiyesi değildir. Grafik: Vela™ (LuxAlgo).` }));
 }
 $('btn-settings').onclick = showSettings;
