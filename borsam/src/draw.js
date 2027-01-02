@@ -1001,6 +1001,19 @@ const TOOLS = {
   },
 };
 
+/**
+ * Bir AI çizim aracının çizim planını (yalnızca veri, çizim yok) döndürür.
+ * Test ve önizleme amaçlıdır; bilinmeyen araç boş plan verir.
+ */
+export function planTool(id, bars = [], opts = {}) {
+  const tool = TOOLS[id];
+  if (!tool || typeof tool.run !== 'function') return [];
+  const out = [];
+  const add = (type, anchors, style = {}, extra = {}) => out.push({ type, anchors, style, extra });
+  tool.run(bars, add, [], null, null, opts);
+  return out;
+}
+
 export const tools = Object.entries(TOOLS).map(([id, t]) => ({ id, title: t.title, hint: t.hint }));
 export const isTool = (id) => Object.hasOwn(TOOLS, id);
 export const toolTitle = (id) => TOOLS[id]?.title ?? (id === 'ozel' ? 'Hisseye özel çizim' : 'Seviye');
