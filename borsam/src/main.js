@@ -1,4 +1,13 @@
 import { App } from '@capacitor/app';
+import { humanizeError } from './user-errors.js';
+
+/** Ortak boş durum: ne olmadığını, neden olmadığını ve bir sonraki adımı söyler. */
+function emptyState(title, hint, action = null) {
+  return el('div', { className: 'scan-empty', role: 'status' },
+    el('strong', { textContent: title }),
+    el('p', { textContent: hint }),
+    ...(action ? [el('button', { type: 'button', className: 'btn main', textContent: action.label, onclick: action.onClick })] : []));
+}
 import { SystemBars } from '@capacitor/core';
 import { isApp, proxyYahoo } from './net.js';
 import { McpBridgeClient, PERMISSIONS, cleanBaseUrl, mcpConfigJson } from './mcp-bridge.js';
@@ -432,7 +441,7 @@ const saveWithRollback = (key, value, rollback, message = 'Değişiklik kaydedil
     return true;
   } catch (error) {
     rollback?.();
-    showToast(message, error?.message || String(error));
+    showToast(message, humanizeError(error));
     return false;
   }
 };
@@ -1691,8 +1700,8 @@ async function ensureChart(targetId = activeAssetId) {
         snap: settings.drawingSnap !== false,
         // Tek dokunuş artık panel açmaz (panel grafiği kapatıyordu); çift dokunuş
         // ve HUD'daki kalem düğmesi stili açar.
-        onOpenStyle: (id) => showDrawingStyle(id).catch((error) => showToast('Stil paneli açılamadı', error?.message || String(error))),
-        onAction: (action, ids) => handleDrawingAction(action, ids).catch((error) => showToast('Çizim işlemi', error?.message || String(error))),
+        onOpenStyle: (id) => showDrawingStyle(id).catch((error) => showToast('Stil paneli açılamadı', humanizeError(error))),
+        onAction: (action, ids) => handleDrawingAction(action, ids).catch((error) => showToast('Çizim işlemi', humanizeError(error))),
         onNotice: (kind, message) => {
           if (kind === 'snap') { settings.drawingSnap = touchDrawings?.snapEnabled !== false; save('settings', settings); }
           showToast(kind === 'locked' ? 'Kilitli çizim' : 'Mıknatıs', message);
@@ -1706,10 +1715,10 @@ async function ensureChart(targetId = activeAssetId) {
           if (meta?.edited) return;
           showToast('Çizim eklendi', type);
           if (['text', 'callout', 'note', 'pricenote', 'comment', 'signpost', 'pricelabel'].includes(type)) {
-            showDrawingStyle(id).catch((error) => showToast('Not düzenlenemedi', error?.message || String(error)));
+            showDrawingStyle(id).catch((error) => showToast('Not düzenlenemedi', humanizeError(error)));
           }
         },
-        onError: (error) => showToast('Dokunmatik çizim', error?.message || String(error)),
+        onError: (error) => showToast('Dokunmatik çizim', humanizeError(error)),
       }).attach();
     } catch (error) {
       touchDrawings = null;
@@ -1743,7 +1752,7 @@ async function ensureChart(targetId = activeAssetId) {
     });
     chart().on('drawing:click', ({ id }) => {
       if (!id || penArmed || drawingPersistenceDepth > 0 || drawingTransaction?.active?.size) return;
-      showDrawingStyle(id).catch((error) => showToast('Stil paneli açılamadı', error?.message || String(error)));
+      showDrawingStyle(id).catch((error) => showToast('Stil paneli açılamadı', humanizeError(error)));
     });
     chart().on('indicator:removed', ({ id }) => { if (scripts.delete(id)) keepScripts(); });
     chart().on('indicator:removed', ({ id }) => { agentPineRuns.delete(id); });
@@ -1846,7 +1855,7 @@ function goView(next) {
     renderMarkets();
     // Piyasalar sekmesinin açılışı: taze önbellek varsa ağ isteği oluşturmaz;
     // yoksa tek bir otomatik tarama kuyruğa alınır.
-    ensureMarketsScan().catch((error) => showToast('Tarama başlatılamadı', error?.message || String(error)));
+    ensureMarketsScan().catch((error) => showToast('Tarama başlatılamadı', humanizeError(error)));
   } else if (next === 'ai') {
     syncAiAssetPill();
     refreshAiStatus();
@@ -2058,7 +2067,7 @@ function makeWatchRow(a, { live = true } = {}) {
   const mainBtn = el('button', {
     type: 'button',
     className: 'wrow-main',
-    onclick: () => openAsset(a.id, { switchToChart: true }).catch((e) => showToast('Hata', e.message)),
+    onclick: () => openAsset(a.id, { switchToChart: true }).catch((e) => showToast('Hata', humanizeError(e))),
   },
   avIcon(a),
   el('span', { className: 'wrow-id' },
@@ -2191,7 +2200,7 @@ function renderPulse() {
       type: 'button',
       className: 'pulse-card',
       dataset: { tone: q?.change != null ? (down ? 'down' : 'up') : '' },
-      onclick: () => openAsset(id, { switchToChart: true }).catch((e) => showToast('Hata', e.message)),
+      onclick: () => openAsset(id, { switchToChart: true }).catch((e) => showToast('Hata', humanizeError(e))),
     },
     el('span', { className: 'pc-top' },
       el('span', { className: 'pc-name', textContent: TAPE_SHORT[a?.code] ?? a?.code ?? id }),
@@ -2249,7 +2258,7 @@ function renderResumeCard() {
     el('button', {
       type: 'button',
       className: 'resume-main',
-      onclick: () => openAsset(a.id, { switchToChart: true }).catch((e) => showToast('Hata', e.message)),
+      onclick: () => openAsset(a.id, { switchToChart: true }).catch((e) => showToast('Hata', humanizeError(e))),
     },
     el('span', { className: 'resume-kicker', textContent: 'Açık Grafik' }),
     strongEl,
@@ -2259,7 +2268,7 @@ function renderResumeCard() {
         type: 'button',
         className: 'resume-btn',
         textContent: 'Grafik',
-        onclick: () => openAsset(a.id, { switchToChart: true }).catch((e) => showToast('Hata', e.message)),
+        onclick: () => openAsset(a.id, { switchToChart: true }).catch((e) => showToast('Hata', humanizeError(e))),
       }),
       el('button', {
         type: 'button',
@@ -2333,7 +2342,7 @@ async function paintHero() {
   painted = paintBars(cached?.bars) || painted;
   box.classList.toggle('no-data', !painted);
 }
-$('hero-open').onclick = () => openAsset(HERO_ID, { switchToChart: true }).catch((e) => showToast('Hata', e.message));
+$('hero-open').onclick = () => openAsset(HERO_ID, { switchToChart: true }).catch((e) => showToast('Hata', humanizeError(e)));
 
 function renderHome() {
   paintHero().catch(() => {});
@@ -2453,7 +2462,7 @@ function makeRadarRow(r, rank = null) {
   const mainBtn = el('button', {
     type: 'button',
     className: 'wrow-main',
-    onclick: () => openAsset(r.id, { switchToChart: true }).catch((e) => showToast('Hata', e.message)),
+    onclick: () => openAsset(r.id, { switchToChart: true }).catch((e) => showToast('Hata', humanizeError(e))),
   },
   score,
   el('span', { className: 'wrow-id' },
@@ -2580,7 +2589,7 @@ function renderMarkets() {
     const seen = new Set();
     const hits = [...starts, ...rest].filter((a) => (seen.has(a.id) ? false : (seen.add(a.id), true))).slice(0, 50);
     if (!hits.length) {
-      box.replaceChildren(el('p', { className: 'note', style: 'text-align:center;padding:24px 8px', textContent: 'Eşleşen varlık bulunamadı.' }));
+      box.replaceChildren(emptyState('Eşleşen varlık bulunamadı', 'Kodu (ör. THYAO) veya adı (ör. altın) kontrol edin.'));
       return;
     }
     box.replaceChildren(...hits.map((a, i) => makeWatchRow(a, { live: i < 16 })));
@@ -2648,7 +2657,7 @@ for (const b of document.querySelectorAll('[data-univ]')) {
     for (const x of document.querySelectorAll('[data-univ]')) x.setAttribute('aria-pressed', String(x === b));
     scanState = loadScanCache(scanUniv, undefined, 'local');
     renderMarkets();
-    ensureMarketsScan().catch((error) => showToast('Tarama başlatılamadı', error?.message || String(error)));
+    ensureMarketsScan().catch((error) => showToast('Tarama başlatılamadı', humanizeError(error)));
   };
 }
 $('btn-scan-run').onclick = () => runRadarScan(scanUniv, { force: true });
@@ -2688,7 +2697,7 @@ $('btn-scan-cloud')?.addEventListener('click', async (ev) => {
     renderMarkets();
     showToast('Bulut taraması tamam', `${rows.length} hisse bulut sunucusundan geldi`);
   } catch (e) {
-    showToast('Bulut taraması hatası', e.message);
+    showToast('Bulut taraması hatası', humanizeError(e));
   } finally {
     btn.disabled = false;
     btn.textContent = old;
@@ -2739,7 +2748,7 @@ function renderOpportunityCards(picks, rowsByCode, summary = '', meta = '') {
             await openAsset(row.id, { switchToChart: true });
             await submit(`${row.code} destek ve direnç çiz`);
           } catch (error) {
-            showToast('Grafik açılamadı', error?.message || String(error));
+            showToast('Grafik açılamadı', humanizeError(error));
           }
         },
       })));
@@ -2884,7 +2893,7 @@ $('ai-asset-pill').onclick = () => showAssetPicker(async (a) => {
   syncAiAssetPill();
   showToast('Analiz varlığı değişti', a.name);
 });
-$('btn-ai-open-chart').onclick = () => openAsset(assetId(), { switchToChart: true }).catch((e) => showToast('Hata', e.message));
+$('btn-ai-open-chart').onclick = () => openAsset(assetId(), { switchToChart: true }).catch((e) => showToast('Hata', humanizeError(e)));
 
 // ---------- Grafik Üst Satır, Tape & #mbar ----------
 let day = { key: null };
@@ -2949,10 +2958,10 @@ function paint(p, c, q, a = asset()) {
   if (q.change != null) { c.textContent = pct(q.change); c.className = q.change < 0 ? 'down' : 'up'; }
   else if (c) { c.textContent = ''; c.className = ''; }
 }
-$('ticker').onclick = () => showAssetPicker((a) => openAsset(a.id, { switchToChart: true }).catch((e) => showToast('Hata', e.message)));
+$('ticker').onclick = () => showAssetPicker((a) => openAsset(a.id, { switchToChart: true }).catch((e) => showToast('Hata', humanizeError(e))));
 $('t-score').onclick = () => {
   // v7.7: Worker yapılandırıldıysa zengin analiz kartı; değilse yerel skor anlatımı.
-  if (cfgFrom(settings)) showAnalysis().catch((e) => showToast('Analiz hatası', e.message));
+  if (cfgFrom(settings)) showAnalysis().catch((e) => showToast('Analiz hatası', humanizeError(e)));
   else submit('Teknik skorumu göster');
 };
 $('btn-star').onclick = () => toggleWatch(assetId());
@@ -2990,10 +2999,10 @@ $('btn-mbar-undo').onclick = async () => {
   try {
     await executeManualDrawingOperation({ method: 'undo_drawing' }, () => auto.undo());
     showToast('Son çizim geri alındı');
-  } catch (error) { showToast('Geri alma başarısız', error?.message || String(error)); }
+  } catch (error) { showToast('Geri alma başarısız', humanizeError(error)); }
 };
 $('btn-mbar-style')?.addEventListener('click', () => {
-  showDrawingStyle().catch((error) => showToast('Stil paneli açılamadı', error?.message || String(error)));
+  showDrawingStyle().catch((error) => showToast('Stil paneli açılamadı', humanizeError(error)));
 });
 
 // ---------- İnce Piyasa Şeridi & Canlı Nabız Yenileme ----------
@@ -3176,7 +3185,7 @@ async function handleDrawingAction(action, ids = []) {
   const locked = docs.some((doc) => doc.locked);
   switch (action) {
     case 'style':
-      showDrawingStyle(list[0]).catch((error) => showToast('Stil paneli açılamadı', error?.message || String(error)));
+      showDrawingStyle(list[0]).catch((error) => showToast('Stil paneli açılamadı', humanizeError(error)));
       return;
     case 'copy': {
       const created = duplicateDrawings(list);
@@ -4115,7 +4124,7 @@ function enterDrawingSurface() {
 }
 
 async function showDraw() {
-  try { await ensureChart(assetId()); } catch (error) { showToast('Grafik açılamadı', error?.message || String(error)); return; }
+  try { await ensureChart(assetId()); } catch (error) { showToast('Grafik açılamadı', humanizeError(error)); return; }
   if (!touchDrawings || !vela) { showToast('Dokunmatik çizim katmanı hazır değil'); return; }
   const on = new Set(auto ? auto.active() : []);
   const byId = new Map(tools.map((t) => [t.id, t]));
@@ -4127,7 +4136,7 @@ async function showDraw() {
     svg(ICONS.chevron));
   styleEntry.onclick = () => {
     sheet.close();
-    showDrawingStyle().catch((error) => showToast('Stil paneli açılamadı', error?.message || String(error)));
+    showDrawingStyle().catch((error) => showToast('Stil paneli açılamadı', humanizeError(error)));
   };
   body.push(styleEntry);
   const smart = el('button', { className: 'row lead' },
@@ -4180,11 +4189,11 @@ async function showDraw() {
           enterDrawingSurface();
           touchDrawings.arm(tool.type);
           showToast(`${tool.label} aktif`, tool.hint);
-        } catch (error) { showToast('Araç açılamadı', error?.message || String(error)); }
+        } catch (error) { showToast('Araç açılamadı', humanizeError(error)); }
       };
       return button;
     }));
-    if (!items.length) grid.replaceChildren(el('p', { className: 'note', textContent: 'Eşleşen araç bulunamadı.' }));
+    if (!items.length) grid.replaceChildren(emptyState('Eşleşen araç yok', 'Farklı bir anahtar kelime deneyin ya da aramayı temizleyin.'));
   };
   search.oninput = renderTools;
   group.onchange = renderTools;
@@ -4218,7 +4227,7 @@ async function showDraw() {
   body.push(aiDetails);
   const count = hasChart() ? chart().drawings.all().length : 0;
   const foot = el('div', {},
-    el('button', { className: `btn ${count ? 'danger' : ''}`, textContent: count ? `Tüm çizimleri temizle (${count})` : 'Grafikte çizim yok', disabled: !count, onclick: () => { executeManualDrawingOperation({ type: 'clear' }).then(() => sheet.close()).catch((e) => showToast('Çizimler temizlenemedi', e.message)); } }));
+    el('button', { className: `btn ${count ? 'danger' : ''}`, textContent: count ? `Tüm çizimleri temizle (${count})` : 'Grafikte çizim yok', disabled: !count, onclick: () => { executeManualDrawingOperation({ type: 'clear' }).then(() => sheet.close()).catch((e) => showToast('Çizimler temizlenemedi', humanizeError(e))); } }));
   foot.dataset.foot = '1';
   body.push(foot);
   renderTools();
@@ -4243,7 +4252,7 @@ async function showIndicators() {
     b.onclick = async () => {
       sheet.close();
       try { await perform({ type: 'indicator', id: 'moving-average', inputs: pr }, { silent: true }); }
-      catch (e) { showToast('Hata', e.message); }
+      catch (e) { showToast('Hata', humanizeError(e)); }
     };
     maSeg.append(b);
   }
@@ -4264,7 +4273,7 @@ async function showIndicators() {
           const onNow = activeIds().has(it.id);
           await perform({ type: onNow ? 'remove_indicator' : 'indicator', id: it.id }, { silent: true });
           row.setAttribute('aria-pressed', String(!onNow));
-        } catch (e) { showToast('Hata', e.message); }
+        } catch (e) { showToast('Hata', humanizeError(e)); }
       };
       body.push(row);
     }
@@ -4293,7 +4302,7 @@ async function showIndicators() {
               if (h) agentIndicators.set(h.id, { type: sp.type, title: h.title ?? null, inputs: sp.inputs ?? {} });
             }
             showToast(isOn ? 'Ajan indikatörü kaldırıldı' : 'Ajan indikatörü açıldı');
-          } catch (e) { showToast('Hata', e.message); }
+          } catch (e) { showToast('Hata', humanizeError(e)); }
         };
         body.push(row);
       }
@@ -4310,7 +4319,7 @@ async function showIndicators() {
             showToast('Ajan scripti çalıştırılıyor…');
             const r = await execAgentPine(sp.code);
             showToast(r.ok ? 'Ajan scripti çalışıyor' : 'Çalışmadı', r.ok ? undefined : r.error);
-          } catch (e) { showToast('Hata', e.message); }
+          } catch (e) { showToast('Hata', humanizeError(e)); }
         };
         body.push(row);
       }
@@ -4330,14 +4339,14 @@ async function showIndicators() {
           }
           sheet.close();
           showToast('Ajan öğeleri temizlendi');
-        } catch (e) { showToast('Hata', e.message); }
+        } catch (e) { showToast('Hata', humanizeError(e)); }
       };
       body.push(el('div', { className: 'pad' }, cleanBtn));
     }
   } catch { /* ajan bölümü kritik değil */ }
   show('İndikatörler', ...body);
 }
-$('btn-ind').onclick = () => showIndicators().catch((error) => showToast('İndikatörler açılamadı', error?.message || String(error)));
+$('btn-ind').onclick = () => showIndicators().catch((error) => showToast('İndikatörler açılamadı', humanizeError(error)));
 $('btn-draw').onclick = showDraw;
 
 // ---------- Alarmlar ----------
@@ -4427,7 +4436,7 @@ function showAlarms(presetId = assetId()) {
             }
           } catch (error) {
             ackBtn.disabled = false;
-            showToast('Alarm onayı başarısız', error?.message || String(error));
+            showToast('Alarm onayı başarısız', humanizeError(error));
           }
         },
       });
@@ -4455,7 +4464,7 @@ function showAlarms(presetId = assetId()) {
       ...(presets ? [presets] : []),
       el('div', { className: 'acts' }, saveBtn, testBtn), state),
     el('div', { className: 'sect' }, 'Bu Varlık', mine.length ? el('span', { className: 's-badge', textContent: `${mine.length}` }) : ''),
-    ...(mine.length ? mine.map(rowOf) : [el('p', { className: 'pad note', textContent: 'Bu varlık için alarm yok.' })]),
+    ...(mine.length ? mine.map(rowOf) : [emptyState('Bu varlık için alarm yok', 'Grafikte bir fiyat seviyesine dokunarak alarm kurabilirsin.', { label: 'Grafiğe git', onClick: () => goView('chart') })]),
     ...(others.length ? [el('div', { className: 'sect' }, 'Diğer Alarmlar', el('span', { className: 's-badge', textContent: `${others.length}` })), ...others.map(rowOf)] : []),
     el('div', { className: 'sect' }, 'Kaçırılmış Alarmlar (Bulut)'),
     cloudBox);
@@ -4658,19 +4667,19 @@ function paintProposalCard(proposal, result = null, { append = false } = {}) {
       try {
         if (p.source === 'mcp') await mcpBridge.approveProposal(p.id, { scopeKey: storeKey() });
         else await assistantActionService.approve(p.id, { scopeKey: storeKey() });
-      } catch (e) { showToast('Onay uygulanamadı', e?.message || String(e)); }
+      } catch (e) { showToast('Onay uygulanamadı', humanizeError(e)); }
     },
     onReject: (p) => {
       try {
         if (p.source === 'mcp') mcpBridge.rejectProposal(p.id, 'Kullanıcı onay kartından reddetti.');
         else assistantActionService.reject(p.id, 'Kullanıcı onay kartından reddetti.');
-      } catch (e) { showToast('Proposal reddedilemedi', e?.message || String(e)); }
+      } catch (e) { showToast('Proposal reddedilemedi', humanizeError(e)); }
     },
     onCancel: (p) => {
       try {
         if (p.source === 'mcp') mcpBridge.cancelProposal(p.id, 'Kullanıcı iptal etti.');
         else assistantActionService.cancel(p.id, 'Kullanıcı iptal etti.');
-      } catch (e) { showToast('Proposal iptal edilemedi', e?.message || String(e)); }
+      } catch (e) { showToast('Proposal iptal edilemedi', humanizeError(e)); }
     },
   });
   if (!card) return null;
@@ -4815,7 +4824,7 @@ const mcpBridge = new McpBridgeClient({
     async draw_layer({
       layer, symbol, timeframe, clipToViewport = true,
       minTouches, exclude, maxDistancePct, barsBack, barsForward, color, semantic,
-      zones: sharedZones, sharedPlan, instant = true,
+      zones: sharedZones, sharedPlan, instant = false,
     } = {}) {
       const key = String(layer || '').toLowerCase();
       if (!isTool(key)) throw new Error(`Bilinmeyen çizim katmanı: ${layer}`);
@@ -4920,7 +4929,7 @@ const mcpBridge = new McpBridgeClient({
      * `append` varsayılan TRUE: önceki 'ozel' çizimler SİLİNMEZ, yenileri eklenir ve yanıtta id'leri döner.
      * `replace:true` (veya `append:false`) bilinçli olarak eski katmanı temizler.
      */
-    async draw_custom_sketch({ items, points, barsBack, barsForward, symbol, timeframe, append = true, replace = false } = {}) {
+    async draw_custom_sketch({ items, points, barsBack, barsForward, symbol, timeframe, append = true, replace = false, instant = false } = {}) {
       if (!Array.isArray(items) || !items.length) throw new Error('Geçerli çizim öğesi yok.');
       const doReplace = replace === true || append === false;
       const res = await ensureSymbolAndTf(symbol, timeframe);
@@ -4931,7 +4940,7 @@ const mcpBridge = new McpBridgeClient({
       const norm = normalizeSketch(items, points, bs, { barsBack, barsForward });
       const before = (auto.owned.ozel ?? []).length;
       const said = await auto.sketch(norm.items, norm.points, bs, () => sleep(0), {
-        instant: true, cursor: null, replace: doReplace, append: !doReplace,
+        instant: instant === true, cursor: null, replace: doReplace, append: !doReplace,
       });
       getCursor()?.clear();
       auto.forceFramePaint();
@@ -5471,7 +5480,7 @@ function applyUserBlob(blob) {
   syncAlarmBadge();
   if (settingsChanged) {
     try { paintTheme(); if (ws) ws.setTheme(settings.theme); }
-    catch (error) { showToast('Yedek yüklendi; tema güncellenemedi', error?.message || String(error)); }
+    catch (error) { showToast('Yedek yüklendi; tema güncellenemedi', humanizeError(error)); }
   }
   return { ok: true, applied: true, keys: entries.map(([key]) => key) };
 }
@@ -5522,7 +5531,7 @@ function showSettings() {
     mcpMsg.className = st.state === 'error' ? 'err' : 'note';
     mcpMsg.textContent = st.lastError || (st.state === 'connected' ? `AI ajanlar şimdi grafik ve araçlara erişebilir (v${APP_VERSION}).` : `Split screen veya arka planda Foreground Service canlı tutar (v${APP_VERSION}).`);
     if (!st.logs?.length) {
-      mcpLogBox.replaceChildren(el('span', { className: 'note', textContent: 'Henüz gelen ajan isteği yok.' }));
+      mcpLogBox.replaceChildren(emptyState('Henüz ajan isteği yok', 'Bağlı bir AI ajanı çağrı yaptığında istekler burada görünür.'));
     } else {
       mcpLogBox.replaceChildren(...st.logs.slice(0, 8).map((l) =>
         el('div', { className: 'mcp-log-row' },
@@ -5841,7 +5850,7 @@ async function showAnalysis() {
   if (!sheet.open) return;
   host.replaceChildren(renderAnalysisCard({ asset: a, tf: curTf, full, health, conf, series, cfg }));
 }
-$('btn-hub-analysis')?.addEventListener('click', () => showAnalysis().catch((e) => showToast('Analiz hatası', e.message)));
+$('btn-hub-analysis')?.addEventListener('click', () => showAnalysis().catch((e) => showToast('Analiz hatası', humanizeError(e))));
 
 // ---------- Ajan Konsolu (v7.5.0) ----------
 // v7.9: izin profillerinin ne anlama geldiği Ayarlar'da açıkça yazılır (onay davranışı profille değişir).
@@ -5987,7 +5996,7 @@ goView('home');
 // akışını kullanır. loadScanCache taze kaydı döndürürse ağ isteği oluşmaz.
 // Ayarlar → Görünüm → "Açılışta tarama" kapalıysa açılışta hiç ağ isteği yapılmaz.
 if (settings.autoScan !== false) {
-  ensureMarketsScan().catch((error) => showToast('Tarama başlatılamadı', error?.message || String(error)));
+  ensureMarketsScan().catch((error) => showToast('Tarama başlatılamadı', humanizeError(error)));
 }
 // Yakalanmamış hatalar sessizce kaybolmaz: konsola yazılır, kullanıcıya ölçülü toast.
 function installGlobalErrorReporter() {

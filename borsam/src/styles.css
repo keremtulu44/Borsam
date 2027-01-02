@@ -53,6 +53,8 @@
   /* --- Birincil eylem: tek eksenli metal, dekoratif gradyan değil --- */
   --btn-primary: linear-gradient(180deg, #dcbd82, #bd9a52);
   --on-primary: #171106;
+  /* Yön/uyarı dolgusu (--down) üstündeki metin: koyu temada açık zemin yoktur, koyu metin kullanılır (WCAG AA). */
+  --on-down: #1a0f0c;
   --on-accent: #171106;
 
   /* --- Gölge yalnız gerçekten üstte duran katmanda --- */
@@ -117,6 +119,7 @@
   --ai-grad: var(--surface-2);
   --btn-primary: linear-gradient(180deg, #8a641d, #6d4d11);
   --on-primary: #ffffff;
+  --on-down: #ffffff;
   --on-accent: #ffffff;
   --shadow: 0 18px 42px rgba(61, 45, 18, 0.16), 0 2px 10px rgba(61, 45, 18, 0.08);
   --shadow-soft: 0 4px 12px rgba(61, 45, 18, 0.09);
@@ -199,7 +202,7 @@ svg {
 .badge {
   position: absolute; top: 3px; right: 3px;
   min-width: 15px; height: 15px; padding: 0 4px;
-  border-radius: 999px; background: var(--down); color: #fff;
+  border-radius: 999px; background: var(--down); color: var(--on-down);
   font-size: 10.5px; font-weight: 700; line-height: 15px; text-align: center;
   font-variant-numeric: tabular-nums;
 }
@@ -208,7 +211,7 @@ svg {
   position: absolute; top: 4px; right: 4px;
   min-width: 16px; height: 16px; padding: 0 4px;
   border-radius: 999px;
-  background: var(--down); color: #fff;
+  background: var(--down); color: var(--on-down);
   font-size: 10.5px; font-weight: 700;
   display: grid; place-items: center;
   box-shadow: 0 0 0 2px var(--surface);
@@ -1169,7 +1172,6 @@ svg {
   transition: background var(--dur), border-color var(--dur);
 }
 .chip:hover { background: var(--surface-2); }
-.chip { opacity: 0.62; }
 .chip.on { border-bottom-color: var(--accent); background: transparent; opacity: 1; }
 .chip .cl { font-family: var(--font-num); font-size: 11.5px; font-weight: 600; color: var(--mute); letter-spacing: 0.05em; }
 .chip.on .cl { color: var(--accent-2); }

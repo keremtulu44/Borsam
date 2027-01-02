@@ -2,6 +2,7 @@
 // P0: diyagonal geometriler (line, arrow, channel, fib, scenario, path, note) her zaman mum üstü (zIndex: 10000)
 // piksel-hassas vektörel katmanda çizilir ve aynı karede nesne/piksel doğrulaması yapılır (verified:true|false).
 import * as A from './analysis.js';
+import { animateAnchors, createMotionPolicy } from './drawing-motion.js';
 
 // Ayrık semantik renk paleti — farklı çizim aileleri üst üste gelince karışmaz.
 // v7.9: neon tonlar matlaştırıldı — grafik renkleri de arayüz kimliğiyle aynı ailede.
@@ -1490,6 +1491,31 @@ export class AutoDraw {
   }
 
   /** Üst katmanlı (zIndex: 10000) Vela çizimi ekler. */
+  /**
+   * Ajan/MCP çizimleri için yumuşak giriş: şekil önce çökmüş (tek noktada) oluşturulur,
+   * sonra hedef uçlara ease-out ile büyür. `index` ile kademeli gecikme verilir; toplam
+   * süre ~600 ms ile sınırlıdır. Hareket azaltma tercihinde animasyon yapılmaz (null döner).
+   */
+  _growIn(x, anchors, { index = 0, count = 1, signal = null } = {}) {
+    if (!x || !Array.isArray(anchors) || !anchors.length) return null;
+    const policy = createMotionPolicy();
+    if (policy.prefersReduced()) return null;
+    const to = anchors.map(({ time, price }) => ({ time, price }));
+    const from = to.map(() => ({ ...to[0] }));
+    const d = this.getChart().drawings;
+    try { d.update(x.id, { anchors: from }); } catch { return null; }
+    const stagger = Math.min(80, Math.floor(600 / Math.max(1, count)));
+    const delay = Math.min(index * stagger, 600);
+    return (async () => {
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+      if (signal?.aborted) return;
+      await animateAnchors({
+        from, to, duration: 260, signal, policy,
+        onFrame: (anchors2) => { try { d.update(x.id, { anchors: anchors2 }); } catch { /* silinmiş nesne */ } },
+      });
+    })().catch(() => { /* iptal veya silinmiş nesne: son kare zaten hedefte */ });
+  }
+
   _addVela(type, payload) {
     const d = this.getChart().drawings;
     const extra = payload.extra ? { ...payload.extra } : null;
@@ -1653,6 +1679,8 @@ export class AutoDraw {
     const specs = [];
     const d = () => this.getChart().drawings;
 
+    const grows = [];
+    let growCount = 0;
     try {
       const useCursor = !instant && Boolean(cursor);
       if (useCursor && shapes.length) {
@@ -1713,10 +1741,14 @@ export class AutoDraw {
         } else {
           if (useCursor && s.anchors[0]) await cursor.moveTo(s.anchors[0], bars, { label: dragLabel, duration: 180, signal, tone });
           const x = this._addVela(s.type, { anchors: s.anchors, ...(s.style ? { style: s.style } : {}), ...(s.extra ? { extra: s.extra } : {}) });
-          if (x) { ids.push(x.id); specs.push({ ...s, kind: s.type, velaId: x.id }); }
+          if (x) {
+            ids.push(x.id); specs.push({ ...s, kind: s.type, velaId: x.id });
+            if (!instant && !useCursor) grows.push(this._growIn(x, s.anchors, { index: growCount++, count: shapes.length, signal }));
+          }
         }
       }
 
+      await Promise.all(grows.filter(Boolean));
       if (signal?.aborted) { this.rollbackIds(ids); this.lastReport = { drawn: 0, rendered: 0, verified: false, aborted: true }; return 'Çizim durduruldu.'; }
       for (const l of labels) {
         const x = this._addVela(l.type, { anchors: l.anchors, ...(l.style ? { style: l.style } : {}), ...(l.extra ? { extra: l.extra } : {}) });
@@ -1821,6 +1853,8 @@ export class AutoDraw {
     };
 
     const jobs = [];
+    const grows = [];
+    let growCount = 0;
     (Array.isArray(items) ? items : []).slice(0, 12).forEach((it, index) => {
       if (!it || !it.kind) {
         report.skipped++;
@@ -2101,6 +2135,7 @@ export class AutoDraw {
           else if (cursor && anchors[0]) await cursor.moveTo(anchors[0], bars, { label: j.name || `Çizim ${idx + 1}`, duration: 160, signal });
           const x = put(type, anchors, style, nativeText);
           ok = !!x;
+          if (x && hooks?.instant !== true && type !== 'text') grows.push(this._growIn(x, anchors, { index: growCount++, count: jobs.length, signal }));
           if (x) specs.push({ type, anchors, style: style ?? {}, text: specText, extra: { labelPosition: j.labelPosition }, velaId: x.id, kind: j.kind });
         }
       }
@@ -2118,6 +2153,7 @@ export class AutoDraw {
       }
     }
 
+    await Promise.all(grows.filter(Boolean));
     // P0: Aynı karede ekran koordinatına çevir, EKRAN DIŞI doğrulama tuvaline boya ve piksel/nesne doğrula!
     this.owned[toolKey] = [...previousIds, ...ids];
     const ver = this.verifyAndPaintFrame(toolKey, specs, bars, {
