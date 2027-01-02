@@ -37,3 +37,16 @@
 `apk-yap.sh` şunları gerektirir: JDK 21, Android SDK (`ANDROID_HOME`), Gradle 9.8.2 dağıtımı ve Google/Maven Central bağımlılıkları. Bu ortamda JDK ve SDK yok; `services.gradle.org`, `dl.google.com`, `repo.maven.apache.org` ve `api.adoptium.net` erişilemiyor (HTTP 000). Bu nedenle APK derlenemedi ve imzalanamadı.
 
 **APK'yı kendi makinenizde üretmek için:** `borsam/` klasöründe `SURUM=2 ./apk-yap.sh` (JDK 21 + Android SDK gerekli). Çıktı `borsam/apk/borsam.apk` olur. Not: bu betik `imza/borsam.jks` anahtarını kullanır; anahtar değişecekse önce bulgu 1 çözülmelidir.
+
+## Ek: İmza anahtarı zaman karşılaştırması (02.01.2027)
+Anahtar dosyaları (`borsam/imza/borsam.jks`, `imza.properties`) repoya ilk olarak `c0391813` commit'i ile eklendi. Commit mesajı: "İmza anahtarı repoya eklendi (kişisel kullanım kararı)". Bu dosyaların blob'u `main`'deki HEAD ile aynıdır (`c1318dc5`), yani anahtar o günden beri değişmedi.
+
+| Kaynak | Zaman (UTC) | Farkı (repo commit'ine göre) |
+|---|---|---|
+| Drive `Borsam-imza-secretlari.txt` | 26.12.2026 16:23:59 | −11 dk 14 sn (en yakın) |
+| Repo commit `c0391813` (anahtar eklendi) | 26.12.2026 16:35:13 | — |
+| Drive `borsam-imza.zip` | 23.12.2026 18:46:45 | −3 gün |
+
+En yakın kayıt Drive'daki `Borsam-imza-secretlari.txt`. Zaman eşleşmesi aynı anahtar setine işaret ediyor; içerik eşleşmesi doğrulanmadı.
+
+**Kritik:** Depo herkese açık (`isPrivate: false`). Anahtar ve parola dosyası (`imza.properties`) bu nedenle herkese açık durumda. Kullanıcı kararıyla anahtar kaldırılmadı; ancak bu durum, anahtarın güvenliğini yeniden değerlendirmeyi gerektirir.
