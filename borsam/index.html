@@ -97,8 +97,8 @@
       <div id="radar-presets" class="cat-pills" role="tablist" aria-label="Tarayıcı filtreleri"></div>
       <div class="radar-filter-row">
         <span id="scan-meta" class="hub-meta">Hazır · önbellekli istek üzerine tarama</span>
-        <button type="button" id="btn-scan-cloud" class="link-btn" aria-label="Bulut taraması (worker)">Bulut</button>
-        <button type="button" id="btn-custom-filter" class="link-btn" aria-expanded="false" aria-label="Özel indikatör filtresi">Özel Filtre ▾</button>
+        <button type="button" id="btn-scan-cloud" class="link-btn" aria-label="Bulut taraması">Bulut</button>
+        <button type="button" id="btn-custom-filter" class="link-btn" aria-expanded="false">Özel Filtre ▾</button>
       </div>
       <div id="custom-filter-panel" class="cf-panel" hidden>
         <label><span>RSI min</span><input id="cf-min-rsi" type="number" inputmode="numeric" placeholder="0" min="0" max="100"></label>
@@ -123,7 +123,7 @@
     </button>
     <span id="ai-status-pill" class="status-pill local">Yerel mod</span>
     <div class="ai-hub-acts">
-      <select id="model-hub" aria-label="Model seçimi"></select>
+      <select id="model-hub" aria-label="AI modeli (ana ekran)"></select>
       <button type="button" class="icon mini-ic" id="btn-ai-open-chart" aria-label="Grafiği aç" title="Grafiği aç"><svg viewBox="0 0 24 24"><path d="M4 18V6M8 15l4-4 3 3 5-6"/></svg></button>
       <button type="button" class="icon mini-ic" id="btn-ai-clear" aria-label="Sohbeti temizle" title="Temizle"><svg viewBox="0 0 24 24"><path d="M3 6h18M9 6V4h6v2M7 6l1 14h8l1-14"/></svg></button>
     </div>
@@ -178,7 +178,7 @@
           <span id="chat-sub" class="status-pill"></span>
         </div>
         <div class="chat-controls">
-          <select id="model" aria-label="Model seçimi"></select>
+          <select id="model" aria-label="AI modeli (grafik asistanı)"></select>
           <button type="button" class="icon mini-ic" id="btn-chat-clear" aria-label="Sohbeti temizle" title="Sohbeti temizle"><svg viewBox="0 0 24 24"><path d="M3 6h18M9 6V4h6v2M7 6l1 14h8l1-14"/></svg></button>
           <button type="button" class="icon mini-ic" id="btn-chat-close" aria-label="Sohbeti kapat"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
         </div>

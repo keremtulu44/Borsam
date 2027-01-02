@@ -2019,6 +2019,10 @@ table.scr tbody tr:hover td { background: var(--surface); }
   .wrow-star { width: 44px; height: 44px; }
   .borsam-touch-hud-btn { width: 40px; height: 40px; }
   #ask, .search-box input, .find input, #markets-search { font-size: 16px; }
+  /* Android/WCAG 2.5.5: küçük kontroller da en az 44 px dokunma alanı taşır. */
+  .seg-mini button, .cf-reset, .radar-btn, .cat-pills button { min-height: 44px; }
+  .seg-mini button { height: 44px; }
+  .cf-reset { height: 44px; }
 }
 
 /* ---------- Hareket azaltma ---------- */
@@ -2047,14 +2051,14 @@ table.scr tbody tr:hover td { background: var(--surface); }
   display: inline-flex; align-items: center; gap: 4px;
   height: 34px; padding: 0 8px; border-radius: 999px;
   font-size: 10.5px; font-weight: 600; letter-spacing: .02em; white-space: nowrap;
-  color: var(--muted, #8b8b8b); background: transparent;
+  color: var(--mute); background: transparent;
 }
 .save-state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; opacity: .55; }
-.save-state[data-state="saved"] { color: var(--up, #2f9e6b); }
+.save-state[data-state="saved"] { color: var(--up); }
 .save-state[data-state="saved"]::before { opacity: 1; }
-.save-state[data-state="pending"] { color: var(--muted, #8b8b8b); }
+.save-state[data-state="pending"] { color: var(--mute); }
 .save-state[data-state="pending"]::before { animation: savePulse 1.2s ease-in-out infinite; }
-.save-state[data-state="failed"] { color: var(--down, #e76b7d); }
+.save-state[data-state="failed"] { color: var(--down); }
 .save-state[data-state="failed"]::before { opacity: 1; }
 @keyframes savePulse { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .save-state[data-state="pending"]::before { animation: none; } }

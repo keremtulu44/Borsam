@@ -2529,9 +2529,6 @@ function renderMarketDashboard(rows) {
       for (const button of document.querySelectorAll('#radar-presets button')) {
         button.setAttribute('aria-selected', String(button.textContent === (PRESETS.find(([id]) => id === preset)?.[1] ?? '')));
       }
-      for (const button of document.querySelectorAll('.market-stat')) {
-        button.setAttribute('aria-pressed', 'false');
-      }
       for (const b of document.querySelectorAll('.market-stat')) b.setAttribute('aria-pressed', 'false');
       button.setAttribute('aria-pressed', 'true');
       renderMarkets();
@@ -2546,7 +2543,7 @@ function renderMarketDashboard(rows) {
       stat('yükselen', rising, 'gainers', 'up'),
       stat(`RSI ≤ ${PRESET_CONFIG.oversoldRsi}`, oversold, 'oversold', 'ai'),
       stat(`hacim ≥ ${String(PRESET_CONFIG.volumeRatio).replace('.', ',')}×`, volume, 'volume')),
-    el('div', { className: 'market-dashboard-note', textContent: scanState?.source === 'cloud' ? 'Bulut taraması · worker sonuçları' : 'Yerel tarama · kapanmış günlük barlar' }),
+    el('div', { className: 'market-dashboard-note', textContent: scanState?.source === 'cloud' ? 'Bulut taraması · sunucu sonuçları' : 'Yerel tarama · kapanmış günlük barlar' }),
   );
   wrap.hidden = false;
 }
@@ -2689,7 +2686,7 @@ $('btn-scan-cloud')?.addEventListener('click', async (ev) => {
     saveScanCache(scanUniv, scanState, 'cloud');
     scanError = null;
     renderMarkets();
-    showToast('Bulut taraması tamam', `${rows.length} hisse worker'dan geldi`);
+    showToast('Bulut taraması tamam', `${rows.length} hisse bulut sunucusundan geldi`);
   } catch (e) {
     showToast('Bulut taraması hatası', e.message);
   } finally {
@@ -2867,7 +2864,7 @@ function showAssetPicker(onPick) {
             extra.push(findAsset(id) ?? { id, code: r.code, name: r.name ?? r.code, market: r.market ?? 'BIST', kind: r.type ?? 'stock', currency: r.currency ?? 'TRY', decimals: 2 });
           }
           if (extra.length) {
-            list.append(el('p', { className: 'pad note', textContent: 'Bulut sonuçları · worker kataloğu' }), ...extra.map((a) => rowOf(a, '☁')));
+            list.append(el('p', { className: 'pad note', textContent: 'Bulut sonuçları · sunucu kataloğu' }), ...extra.map((a) => rowOf(a, '☁')));
           }
         } catch { /* yerel sonuçlar kalır */ }
       }, 350);
@@ -5553,7 +5550,7 @@ function showSettings() {
   };
 
   // --- Bulut yedeği (v7.7, P2-11/13): yazma tam token ister; okuma her rolde.
-  const backupMsg = el('p', { className: 'note', role: 'status', textContent: remoteInfoText() || 'İzleme, alarmlar ve Pine kütüphanesi worker\'da yedeklenebilir (tam token gerekir).' });
+  const backupMsg = el('p', { className: 'note', role: 'status', textContent: remoteInfoText() || 'İzleme, alarmlar ve Pine kütüphanesi bulut sunucusunda yedeklenebilir (tam token gerekir).' });
   const backupCfg = () => {
     const base = cleanBaseUrl(mcpUrl.value || settings.mcp.url);
     const token = (mcpTok.value || settings.mcp.token || '').trim();
