@@ -2507,7 +2507,7 @@ async function runRadarScan(universe = scanUniv, { force = true, notify = true }
     scanState = res;
     scanError = null;
   } catch (e) {
-    scanError = e?.name === 'AbortError' ? 'Tarama durduruldu.' : (e?.message || 'Tarama tamamlanamadı.');
+    scanError = e?.name === 'AbortError' ? 'Tarama durduruldu.' : humanizeError(e, 'Tarama tamamlanamadı. Tekrar deneyin.');
   } finally {
     scanRunning = false;
     scanAbort = null;
@@ -2597,11 +2597,17 @@ function restoreRadarPrefs() {
     $('btn-custom-filter').setAttribute('aria-expanded', 'true');
   }
 }
+let lastRadarPrefJson = '';
 function saveRadarPrefs() {
-  saveStorage(RADAR_PREF_KEY, {
+  const prefs = {
     univ: scanUniv, preset: scanPreset, search: $('markets-search')?.value ?? '',
     cf: customFilterValues(), cfOpen: !$('custom-filter-panel')?.hidden,
-  });
+  };
+  // Değişmeyen tercihler yeniden yazılmaz (arama tuşlarında gereksiz depolama yazımı önlenir).
+  const json = JSON.stringify(prefs);
+  if (json === lastRadarPrefJson) return;
+  lastRadarPrefJson = json;
+  saveStorage(RADAR_PREF_KEY, prefs);
 }
 
 function renderMarkets() {

@@ -194,9 +194,15 @@ function rememberBars(key, data) {
   barsCache.set(key, data);
   if (barsCache.size > 160) barsCache.delete(barsCache.keys().next().value);
 }
+// Taze fiyat önbelleği: aynı varlık için ana ekran, bant, kart ve alarm döngüsü kısa sürede
+// tekrar tekrar ağa çıkmasın diye başarılı yanıt QUOTE_FRESH_MS boyunca yeniden kullanılır.
+const QUOTE_FRESH_MS = 15_000;
+const freshQuotes = new Map(); // assetId -> { q, at }
 function rememberQuote(id, q) {
   if (q?.price == null) return;
   quoteCache.set(id, q);
+  freshQuotes.set(id, { q, at: Date.now() });
+  while (freshQuotes.size > 512) freshQuotes.delete(freshQuotes.keys().next().value);
   while (quoteCache.size > 512) quoteCache.delete(quoteCache.keys().next().value);
 }
 const sliceLimit = (data, limit) => (limit && data.length > limit ? data.slice(-limit) : data);
@@ -415,6 +421,8 @@ async function yahooQuoteAsset(a) {
 export async function quoteAsset(assetOrId) {
   const a = typeof assetOrId === 'string' ? findAsset(assetOrId) : assetOrId;
   if (!a) return { price: null, change: null };
+  const fresh = freshQuotes.get(a.id);
+  if (fresh && Date.now() - fresh.at < QUOTE_FRESH_MS) return fresh.q;
   return dedupe(`q:${a.id}`, async () => {
     if (chainCfg) {
       try {
